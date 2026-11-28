@@ -32,6 +32,22 @@ jobs:
       - name: Pre-commit hooks (ruff check and format, bandit, uv lock, file hygiene)
         run: uv run pre-commit run --all-files --show-diff-on-failure
 
+  rust:
+    name: rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test --workspace
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Format
+        run: cargo fmt --all --check
+
   manifest:
     name: plugin manifest
     runs-on: ubuntu-latest
@@ -50,7 +66,7 @@ jobs:
   version:
     name: version bump into the PR
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    needs: [test, manifest]
+    needs: [test, rust, manifest]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -1,0 +1,453 @@
+//! Project-level state: config schema, artifact home, git and JSONL helpers, the Blocked verdict.
+
+use crate::pyjson;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const CONFIG_NAME: &str = ".sdlc.toml";
+pub const DEFAULT_CONFIG: &str = include_str!("default_config.toml");
+
+/// A verdict: the JSON object one CLI call prints.
+pub type Verdict = Map<String, Value>;
+
+/// A gate refused; `verdict` is the JSON object the CLI prints.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Blocked {
+    pub verdict: Verdict,
+}
+
+impl std::fmt::Display for Blocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.verdict.get("reason").and_then(Value::as_str).unwrap_or("blocked"))
+    }
+}
+
+impl std::error::Error for Blocked {}
+
+pub type Res<T = Verdict> = Result<T, Blocked>;
+
+/// The verdict `{ok: false, reason, ...extra}`; `extra` is a JSON object (or null).
+pub fn blocked(reason: impl Into<String>, extra: Value) -> Blocked {
+    let mut verdict = Map::new();
+    verdict.insert("ok".into(), Value::Bool(false));
+    verdict.insert("reason".into(), Value::String(reason.into()));
+    if let Value::Object(more) = extra {
+        verdict.extend(more);
+    }
+    Blocked { verdict }
+}
+
+pub fn fail<T>(reason: impl Into<String>) -> Res<T> {
+    Err(blocked(reason, Value::Null))
+}
+
+pub fn fail_with<T>(reason: impl Into<String>, extra: Value) -> Res<T> {
+    Err(blocked(reason, extra))
+}
+
+/// Run a side mechanic without letting it decide the caller's verdict: a Blocked becomes its reported verdict.
+pub fn attempt(mechanic: impl FnOnce() -> Res) -> Verdict {
+    mechanic().unwrap_or_else(|b| b.verdict)
+}
+
+/// A verdict object from `json!({...})`.
+pub fn verdict(value: Value) -> Verdict {
+    match value {
+        Value::Object(map) => map,
+        other => panic!("a verdict is a JSON object, not {other}"),
+    }
+}
+
+/// The environment every mechanic reads: the process env in the binary, an explicit value in tests.
+#[derive(Debug, Clone, Default)]
+pub struct Env(BTreeMap<String, String>);
+
+impl Env {
+    pub fn process() -> Self {
+        Self(std::env::vars().collect())
+    }
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key).map(String::as_str)
+    }
+
+    /// The value when set and non-empty (Python's `os.environ.get(k) or ...`).
+    pub fn nonempty(&self, key: &str) -> Option<&str> {
+        self.get(key).filter(|v| !v.is_empty())
+    }
+
+    pub fn set(&mut self, key: impl Into<String>, value: impl Into<String>) {
+        self.0.insert(key.into(), value.into());
+    }
+
+    pub fn remove(&mut self, key: &str) {
+        self.0.remove(key);
+    }
+
+    /// `SDLC_<NAME>=off` switches a layer off.
+    pub fn off(&self, key: &str) -> bool {
+        self.get(key) == Some("off")
+    }
+
+    pub fn vars(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.0.iter()
+    }
+}
+
+/// The project root and the environment: what every mechanic receives.
+#[derive(Debug, Clone)]
+pub struct Ctx {
+    pub root: PathBuf,
+    pub env: Env,
+}
+
+impl Ctx {
+    pub fn new(root: impl Into<PathBuf>, env: Env) -> Self {
+        Self { root: root.into(), env }
+    }
+
+    /// The plugin directory: `CLAUDE_PLUGIN_ROOT`, else the directory above the binary's own (`plugin/bin/sdlc`).
+    pub fn plugin_root(&self) -> PathBuf {
+        if let Some(dir) = self.env.nonempty("CLAUDE_PLUGIN_ROOT") {
+            return PathBuf::from(dir);
+        }
+        plugin_root_of(&std::env::current_exe().unwrap_or_default())
+    }
+
+    pub fn templates(&self) -> PathBuf {
+        self.plugin_root().join("templates")
+    }
+
+    /// Where Claude Code keeps skills: CLAUDE_CONFIG_DIR, else ~/.claude.
+    pub fn claude_dir(&self) -> PathBuf {
+        match self.env.nonempty("CLAUDE_CONFIG_DIR") {
+            Some(dir) => PathBuf::from(dir),
+            None => self.home_dir().join(".claude"),
+        }
+    }
+
+    pub fn home_dir(&self) -> PathBuf {
+        PathBuf::from(self.env.get("HOME").unwrap_or("/"))
+    }
+}
+
+/// The plugin directory for a binary at `<plugin>/bin/sdlc`.
+pub fn plugin_root_of(exe: &Path) -> PathBuf {
+    exe.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default()
+}
+
+pub fn merge(base: &Value, over: &Value) -> Value {
+    match (base, over) {
+        (Value::Object(b), Value::Object(o)) => {
+            let mut out = b.clone();
+            for (key, value) in o {
+                let merged = match out.get(key) {
+                    Some(existing @ Value::Object(_)) if value.is_object() => merge(existing, value),
+                    _ => value.clone(),
+                };
+                out.insert(key.clone(), merged);
+            }
+            Value::Object(out)
+        }
+        _ => over.clone(),
+    }
+}
+
+pub fn parse_toml(text: &str, name: &str) -> Res<Value> {
+    let table: toml::Table = text.parse().or_else(|e: toml::de::Error| fail(format!("{name} is not valid TOML: {}", e.message())))?;
+    Ok(serde_json::to_value(table).expect("TOML values are JSON values"))
+}
+
+/// DEFAULT_CONFIG deep-merged with .sdlc.toml, so every key is always present.
+pub fn config(ctx: &Ctx) -> Res<Value> {
+    let defaults = parse_toml(DEFAULT_CONFIG, "DEFAULT_CONFIG")?;
+    let path = ctx.root.join(CONFIG_NAME);
+    let user = match fs::read_to_string(&path) {
+        Ok(text) => parse_toml(&text, CONFIG_NAME)?,
+        Err(_) => json!({}),
+    };
+    Ok(merge(&defaults, &user))
+}
+
+pub fn ensure_config(ctx: &Ctx) -> Res<()> {
+    let path = ctx.root.join(CONFIG_NAME);
+    if !path.exists() {
+        write_text(&path, DEFAULT_CONFIG)?;
+    }
+    Ok(())
+}
+
+pub fn home(ctx: &Ctx) -> PathBuf {
+    ctx.root.join(ctx.env.get("SDLC_HOME").unwrap_or("sdlc"))
+}
+
+/// Every feature directory (one holding an intent.md), sorted by name.
+pub fn features(ctx: &Ctx) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(home(ctx)) else { return vec![] };
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|d| d.join("intent.md").exists()).collect();
+    dirs.sort();
+    dirs
+}
+
+fn mtime(path: &Path) -> SystemTime {
+    fs::metadata(path).and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH)
+}
+
+/// The named feature directory, or the most recently modified one; Blocked when none exists.
+pub fn feature(ctx: &Ctx, slug: Option<&str>) -> Res<PathBuf> {
+    match slug {
+        Some(slug) => {
+            let target = home(ctx).join(slug);
+            if target.join("intent.md").exists() {
+                return Ok(target);
+            }
+        }
+        None => {
+            let mut best: Option<(SystemTime, PathBuf)> = None;
+            for dir in features(ctx) {
+                let t = mtime(&dir);
+                if best.as_ref().is_none_or(|(bt, _)| t > *bt) {
+                    best = Some((t, dir));
+                }
+            }
+            if let Some((_, dir)) = best {
+                return Ok(dir);
+            }
+        }
+    }
+    fail("no feature found; run /sdlc:plan new first")
+}
+
+/// A finished external command: Python's `subprocess.CompletedProcess`.
+#[derive(Debug, Clone, Default)]
+pub struct Output {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Options for `run_cmd`: extra env, a timeout, stdin text.
+#[derive(Debug, Clone, Default)]
+pub struct Opts<'a> {
+    pub env: &'a [(&'a str, &'a str)],
+    pub timeout: Option<Duration>,
+    pub input: Option<&'a str>,
+}
+
+/// Run an external tool without a shell; never fails on a non-zero exit. A timeout is exit 124 with the reason in stderr.
+pub fn run_cmd(ctx: &Ctx, argv: &[&str], opts: Opts) -> Output {
+    let mut cmd = Command::new(argv[0]);
+    cmd.args(&argv[1..]).current_dir(&ctx.root).env_clear().envs(ctx.env.vars()).envs(opts.env.iter().copied());
+    spawn(cmd, argv[0], opts)
+}
+
+/// Run a `[commands]` string from .sdlc.toml through `sh -c`.
+pub fn run_shell(ctx: &Ctx, line: &str, opts: Opts) -> Output {
+    run_cmd(ctx, &["sh", "-c", line], opts)
+}
+
+fn spawn(mut cmd: Command, name: &str, opts: Opts) -> Output {
+    cmd.stdin(if opts.input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Output { code: 127, stdout: String::new(), stderr: format!("{name} not found on PATH") },
+        Err(e) => return Output { code: 126, stdout: String::new(), stderr: e.to_string() },
+    };
+    if let (Some(text), Some(mut stdin)) = (opts.input, child.stdin.take()) {
+        let text = text.to_owned();
+        std::thread::spawn(move || stdin.write_all(text.as_bytes()));
+    }
+    let pipe = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut buf);
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    };
+    let out = pipe(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let err = pipe(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let deadline = opts.timeout.map(|t| Instant::now() + t);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if deadline.is_some_and(|d| Instant::now() >= d) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Err(_) => break None,
+        }
+    };
+    let stdout = out.join().unwrap_or_default();
+    let stderr = err.join().unwrap_or_default();
+    match status {
+        Some(status) => Output { code: status.code().unwrap_or(-1), stdout, stderr },
+        None => Output { code: 124, stdout, stderr: format!("timed out after {}s", opts.timeout.map_or(0.0, |t| t.as_secs_f64())) },
+    }
+}
+
+pub fn run_git(ctx: &Ctx, args: &[&str]) -> Output {
+    let mut argv = vec!["git"];
+    argv.extend_from_slice(args);
+    run_cmd(ctx, &argv, Opts::default())
+}
+
+/// `git <args>` stdout without its trailing newlines.
+pub fn git(ctx: &Ctx, args: &[&str]) -> String {
+    run_git(ctx, args).stdout.trim_end_matches('\n').to_owned()
+}
+
+pub fn head_commit(ctx: &Ctx) -> String {
+    git(ctx, &["rev-parse", "HEAD"])
+}
+
+pub fn author(ctx: &Ctx) -> String {
+    let name = git(ctx, &["config", "user.name"]);
+    if !name.is_empty() {
+        return name;
+    }
+    ctx.env.get("USER").unwrap_or("unknown").to_owned()
+}
+
+/// Staged, unstaged and untracked paths in one git call, limited to `paths` when given.
+pub fn changed_files(ctx: &Ctx, paths: &[&str]) -> Vec<String> {
+    let mut args = vec!["status", "--porcelain", "--untracked-files=all"];
+    if !paths.is_empty() {
+        args.push("--");
+        args.extend_from_slice(paths);
+    }
+    let mut out: Vec<String> = git(ctx, &args).lines().filter(|l| l.len() > 3).map(|l| l[3..].rsplit(" -> ").next().unwrap_or("").to_owned()).collect();
+    out.sort();
+    out
+}
+
+/// Days since 1970-01-01 to (year, month, day), proleptic Gregorian.
+fn civil(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+pub fn iso(secs: i64) -> String {
+    let (y, m, d) = civil(secs.div_euclid(86_400));
+    let s = secs.rem_euclid(86_400);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", s / 3600, s / 60 % 60, s % 60)
+}
+
+pub fn now_iso() -> String {
+    iso(now_secs())
+}
+
+pub fn today() -> String {
+    now_iso()[..10].to_owned()
+}
+
+pub fn read_text(path: &Path) -> Res<String> {
+    fs::read_to_string(path).or_else(|e| fail(format!("cannot read {}: {e}", path.display())))
+}
+
+pub fn write_text(path: &Path, text: &str) -> Res<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).or_else(|e| fail(format!("cannot create {}: {e}", dir.display())))?;
+    }
+    fs::write(path, text).or_else(|e| fail(format!("cannot write {}: {e}", path.display())))
+}
+
+pub fn read_jsonl(path: &Path) -> Res<Vec<Value>> {
+    let Ok(text) = fs::read_to_string(path) else { return Ok(vec![]) };
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).or_else(|e| fail_with(format!("{} is not valid JSON lines ({e})", file_name(path)), json!({"path": path}))))
+        .collect()
+}
+
+pub fn append_jsonl(path: &Path, row: &Value) -> Res<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).or_else(|e| fail(format!("cannot create {}: {e}", dir.display())))?;
+    }
+    let mut fh = fs::OpenOptions::new().create(true).append(true).open(path).or_else(|e| fail(format!("cannot write {}: {e}", path.display())))?;
+    writeln!(fh, "{}", pyjson::dumps(row)).or_else(|e| fail(format!("cannot write {}: {e}", path.display())))
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The parsed file, or `default` when it is missing; Blocked when it is not JSON.
+pub fn read_json(path: &Path, default: Value) -> Res<Value> {
+    let Ok(text) = fs::read_to_string(path) else { return Ok(default) };
+    serde_json::from_str(&text).or_else(|e| fail_with(format!("{} is not valid JSON ({} at line {}); rewrite or delete it", file_name(path), msg(&e), e.line()), json!({"path": path})))
+}
+
+fn msg(e: &serde_json::Error) -> String {
+    let text = e.to_string();
+    text.split(" at line ").next().unwrap_or(&text).to_owned()
+}
+
+/// Written to a sibling temp file, then renamed into place: a reader never sees half a file.
+pub fn write_json(path: &Path, data: &Value) -> Res<()> {
+    let tmp = path.with_file_name(format!(".{}.tmp", file_name(path)));
+    write_text(&tmp, &(pyjson::dumps_pretty(data) + "\n"))?;
+    fs::rename(&tmp, path).or_else(|e| fail(format!("cannot write {}: {e}", path.display())))
+}
+
+/// `path` relative to the root, as a string.
+pub fn rel(ctx: &Ctx, path: &Path) -> String {
+    path.strip_prefix(&ctx.root).unwrap_or(path).to_string_lossy().into_owned()
+}
+
+/// A config value as a string (empty when missing or not a string).
+pub fn s<'a>(v: &'a Value, path: &[&str]) -> &'a str {
+    get(v, path).and_then(Value::as_str).unwrap_or("")
+}
+
+pub fn get<'a>(v: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    path.iter().try_fold(v, |v, k| v.get(k))
+}
+
+/// Python truthiness of a config value.
+pub fn truthy(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64() != Some(0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Object(o)) => !o.is_empty(),
+    }
+}
+
+/// A config list of strings.
+pub fn strings(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn iso_matches_known_dates() {
+        assert_eq!(iso(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso(1_764_288_000), "2025-11-28T00:00:00Z");
+        assert_eq!(iso(951_782_400), "2000-02-29T00:00:00Z");
+    }
+}
