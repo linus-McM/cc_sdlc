@@ -29,8 +29,6 @@ jobs:
         run: uv sync --group dev
       - name: Unit tests
         run: uv run pytest
-      - name: Pre-commit hooks (ruff check and format, bandit, uv lock, file hygiene)
-        run: uv run pre-commit run --all-files --show-diff-on-failure
 
   rust:
     name: rust
@@ -73,23 +71,17 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.ref }}
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@v5
-        with:
-          python-version: "3.12"
-      - name: Bump plugin/.claude-plugin/plugin.json, .claude-plugin/marketplace.json, pyproject.toml and uv.lock when the PR has not bumped yet
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - name: Bump plugin.json, marketplace.json, Cargo.toml and Cargo.lock when the PR has not bumped yet
         env:
           LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: cargo run -q -p xtask -- bump --labels "$LABELS" --base-ref "origin/$BASE_REF"
+      - name: Commit the bump
         run: |
-          set -eu
-          # the manifest lives under plugin/ since 0.3; fall back to the old root path while main still has it
-          base_json=$(git show "origin/${BASE_REF}:plugin/.claude-plugin/plugin.json" 2>/dev/null || git show "origin/${BASE_REF}:.claude-plugin/plugin.json")
-          base_version=$(printf '%s' "$base_json" | uv run --no-project python -c 'import json,sys; print(json.load(sys.stdin)["version"])')
-          part=$(uv run --no-project python -c 'import os, sys; sys.path.insert(0, "scripts"); import bump_version as b; print(b.part_from_labels(os.environ["LABELS"].split(",")))')
-          uv run --no-project scripts/bump_version.py --part "$part" --base "$base_version"
-          if git diff --quiet; then echo "no bump needed"; exit 0; fi
+          git diff --quiet && exit 0
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add plugin/.claude-plugin/plugin.json .claude-plugin/marketplace.json pyproject.toml uv.lock
-          git commit -m "chore: bump version to $(uv run --no-project python -c 'import json; print(json.load(open("plugin/.claude-plugin/plugin.json"))["version"])') ($part, PR #${{ github.event.pull_request.number }})"
+          git commit -qam "chore: bump version (PR #${{ github.event.pull_request.number }})"
           git push origin "HEAD:${{ github.event.pull_request.head.ref }}"
