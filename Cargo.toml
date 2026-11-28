@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/sdlc"]
+members = ["crates/sdlc", "xtask"]
 resolver = "3"
 
 [workspace.package]
