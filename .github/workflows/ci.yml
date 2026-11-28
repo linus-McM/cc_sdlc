@@ -3,6 +3,7 @@ name: CI
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]  # a label added after opening still sets the bump part
   push:
     branches: [dev]
 
@@ -16,7 +17,8 @@ concurrency:
 
 jobs:
   rust:
-    name: rust
+    # `test` is the status context main's branch protection requires
+    name: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

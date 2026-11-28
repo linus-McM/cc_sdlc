@@ -204,3 +204,19 @@ fn release_never_replaces_published_assets() {
     assert!(guard < draft.find("gh release upload").unwrap(), "the check runs before any upload:\n{draft}");
     assert!(draft.contains("is already published"), "a published version refuses the job:\n{draft}");
 }
+
+/// main's branch protection requires the status context `test`, and a release label added after opening must rerun the bump.
+#[test]
+fn ci_reports_the_required_test_check() {
+    let text = std::fs::read_to_string(common::plugin_dir().join("../.github/workflows/ci.yml")).unwrap();
+    assert!(text.contains("    types: [opened, synchronize, reopened, labeled, unlabeled]"), "pull_request types:\n{text}");
+    let jobs = &text[text.find("\njobs:\n").expect("a jobs table")..];
+    let starts: Vec<usize> = jobs.match_indices("\n  ").filter(|(i, _)| jobs[i + 3..].chars().next().is_some_and(|c| c != ' ')).map(|(i, _)| i).collect();
+    let job = starts
+        .iter()
+        .zip(starts.iter().skip(1).chain(std::iter::once(&jobs.len())))
+        .map(|(a, b)| &jobs[*a..*b])
+        .find(|j| j.contains("run: cargo test --workspace"))
+        .expect("a job runs cargo test");
+    assert!(job.lines().any(|l| l.trim() == "name: test"), "the job running cargo test reports as `test`:\n{job}");
+}
