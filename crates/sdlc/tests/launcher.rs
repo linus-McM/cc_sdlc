@@ -232,3 +232,13 @@ fn publish_skips_a_released_version() {
 fn workflow(name: &str) -> String {
     std::fs::read_to_string(common::plugin_dir().join("../.github/workflows").join(name)).unwrap()
 }
+
+/// A push made with GITHUB_TOKEN starts no workflow, so a bump CI pushed would never get its release build or the required
+/// `test` check. The version job only checks: it fails with the command the PR author runs and pushes.
+#[test]
+fn ci_checks_the_version_bump_and_never_pushes_it() {
+    let text = workflow("ci.yml");
+    let job = &text[text.find("\n  version:\n").expect("a version job")..];
+    assert!(!job.contains("git push") && !job.contains("git commit"), "the version job never commits or pushes:\n{job}");
+    assert!(job.contains("::error::") && job.contains("cargo run -q -p xtask -- bump --labels"), "it fails with the bump command to run:\n{job}");
+}
