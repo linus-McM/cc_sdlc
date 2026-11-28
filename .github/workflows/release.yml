@@ -87,5 +87,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -eu
           V=$(jq -r .version plugin/.claude-plugin/plugin.json)
+          # No release at all (a merge that skipped the release PR build) fails here, loudly.
+          draft=$(gh release view "v$V" --json isDraft -q .isDraft)
+          if [ "$draft" = false ]; then echo "v$V already released"; exit 0; fi
           gh release edit "v$V" --draft=false --target "$GITHUB_SHA"

@@ -220,3 +220,17 @@ fn ci_reports_the_required_test_check() {
         .expect("a job runs cargo test");
     assert!(job.lines().any(|l| l.trim() == "name: test"), "the job running cargo test reports as `test`:\n{job}");
 }
+
+/// A push to main publishes the draft its release PR built; a version that is already published is left alone, and a
+/// version with no release at all fails the job rather than passing silently.
+#[test]
+fn publish_skips_a_released_version() {
+    let text = std::fs::read_to_string(common::plugin_dir().join("../.github/workflows/release.yml")).unwrap();
+    let publish = &text[text.find("  publish:").expect("a publish job")..];
+    let view = publish.lines().find(|l| l.contains("gh release view")).expect("publish reads the release");
+    assert!(view.contains("--json isDraft") && !view.contains("|| true") && !view.contains("2>/dev/null"), "a missing release exits non-zero: {view}");
+    let skip = publish.find("already released").expect("a published version is a no-op");
+    let edit = publish.find(r#"gh release edit "v$V" --draft=false --target "$GITHUB_SHA""#).expect("the draft is published at the merge commit");
+    assert!(publish.find("--json isDraft").unwrap() < skip && skip < edit, "check, then skip, then publish:\n{publish}");
+    assert!(publish[skip..edit].contains("exit 0"), "the skip ends the job successfully:\n{publish}");
+}
