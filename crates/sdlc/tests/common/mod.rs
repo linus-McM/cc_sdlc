@@ -7,6 +7,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use tempfile::TempDir;
 
 /// Layers the tests switch off unless a test turns one back on (conftest.py's defaults).
@@ -187,4 +188,134 @@ impl Repo {
         let out = self.run(&["build", "green", step]);
         assert_eq!(out["ok"], true, "{out}");
     }
+}
+
+/// Tools the plugin looks for; only the fakes provide them.
+pub const PROBED: &[&str] = &["node", "npm", "npx", "uv", "uvx", "graphify", "repomix", "bandit", "archify", "curl"];
+
+/// Symlinks to the system tools (git and the system dirs) minus PROBED, made once per test process.
+pub fn system_bin() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let out = std::env::temp_dir().join(format!("sdlc-system-bin-{}", std::process::id()));
+        fs::create_dir_all(&out).unwrap();
+        let git = String::from_utf8_lossy(&Command::new("sh").args(["-c", "command -v git"]).output().unwrap().stdout).trim().to_owned();
+        let git_dir = PathBuf::from(git).parent().unwrap().to_path_buf();
+        for dir in [git_dir, PathBuf::from("/usr/bin"), PathBuf::from("/bin")] {
+            for exe in fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let name = exe.file_name();
+                let link = out.join(&name);
+                if !PROBED.contains(&name.to_string_lossy().as_ref()) && fs::symlink_metadata(&link).is_err() {
+                    let _ = std::os::unix::fs::symlink(exe.path(), &link);
+                }
+            }
+        }
+        out
+    })
+}
+
+/// The sandbox: `bin/` holds the fake tools and their call log, `config_dir` is CLAUDE_CONFIG_DIR.
+pub struct FakeTools {
+    pub bin: PathBuf,
+    pub config_dir: PathBuf,
+}
+
+impl FakeTools {
+    pub fn calls(&self) -> Vec<String> {
+        fs::read_to_string(self.bin.join("calls.log")).map(|t| t.lines().map(str::to_owned).collect()).unwrap_or_default()
+    }
+
+    pub fn skill_dir(&self) -> PathBuf {
+        self.config_dir.join("skills/archify")
+    }
+
+    pub fn install(&self, name: &str, body: &str) {
+        let path = self.bin.join(name);
+        fs::write(&path, body).unwrap();
+        Command::new("chmod").args(["755", path.to_str().unwrap()]).status().unwrap();
+    }
+
+    pub fn uninstall(&self, name: &str) {
+        if name == "archify" {
+            let _ = fs::remove_dir_all(self.skill_dir());
+        } else {
+            let _ = fs::remove_file(self.bin.join(name));
+        }
+    }
+}
+
+pub const FAKE_NODE: &str = r#"#!/bin/sh
+BIN=$(dirname "$0")
+case "$1" in
+  --version) echo v20.11.0; exit 0 ;;
+esac
+SCRIPT=$(basename "$1"); shift
+echo "node $SCRIPT $* update_check=${ARCHIFY_UPDATE_CHECK_DISABLED:-unset}" >> "$BIN/calls.log"
+case "$SCRIPT $1" in
+  "archify.mjs deliver")
+    IN=$3; OUT=$4
+    if grep -q '"fail": true' "$IN"; then echo "composition error: node budget" >&2; exit 1; fi
+    printf '<!doctype html><title>fake</title>' > "$OUT"
+    SIN=$(shasum -a 256 "$IN" | cut -d' ' -f1); SOUT=$(shasum -a 256 "$OUT" | cut -d' ' -f1)
+    echo "delivering $2"
+    printf '{\n  "schemaVersion": 1,\n  "ok": true,\n  "command": "deliver",\n  "specification": {\n    "sha256": "%s",\n    "bytes": %s\n  },\n  "artifact": {\n    "sha256": "%s",\n    "bytes": %s\n  },\n  "validation": {\n    "checksPassed": 9,\n    "checkCount": 9,\n    "compositionProfile": "showcase",\n    "compositionStatus": "pass",\n    "errors": 0,\n    "warnings": 0\n  }\n}\n' "$SIN" "$(wc -c < "$IN" | tr -d ' ')" "$SOUT" "$(wc -c < "$OUT" | tr -d ' ')" ;;
+  "open-artifact.mjs "*) exit 0 ;;
+  *) echo "fake node: $SCRIPT $*" >&2; exit 1 ;;
+esac
+"#;
+
+pub const FAKE_NPX: &str = r#"#!/bin/sh
+echo "npx $*" >> "$(dirname "$0")/calls.log"
+case "$*" in
+  *"skills add tt-a1i/archify"*) mkdir -p "$CLAUDE_CONFIG_DIR/skills/archify/bin"; echo "// fake" > "$CLAUDE_CONFIG_DIR/skills/archify/bin/archify.mjs"; echo '{"version": "2.17.0-dev.1"}' > "$CLAUDE_CONFIG_DIR/skills/archify/skill-release.json" ;;
+  *) echo "fake npx: $*" >&2; exit 1 ;;
+esac
+"#;
+
+impl Repo {
+    /// A bare PATH (a temp `bin/` plus the system tools minus PROBED), temp HOME and CLAUDE_CONFIG_DIR.
+    pub fn sandbox(&mut self) -> FakeTools {
+        let base = self.tmp.path();
+        let (bin, home, config_dir) = (base.join("bin"), base.join("home"), base.join("claude"));
+        for d in [&bin, &home, &config_dir] {
+            fs::create_dir_all(d).unwrap();
+        }
+        self.ctx.env.set("PATH", format!("{}:{}", bin.display(), system_bin().display()));
+        self.ctx.env.set("HOME", home.to_string_lossy());
+        self.ctx.env.set("CLAUDE_CONFIG_DIR", config_dir.to_string_lossy());
+        FakeTools { bin, config_dir }
+    }
+
+    /// Stage documents on, with fake `node` and `npx` in the sandbox and a fake Archify skill installed.
+    pub fn docs_tools(&mut self) -> FakeTools {
+        self.on("SDLC_DOCS");
+        self.ctx.env.remove("CI");
+        let tools = self.sandbox();
+        tools.install("node", FAKE_NODE);
+        tools.install("npx", FAKE_NPX);
+        install_fake_archify(&tools.config_dir);
+        tools
+    }
+}
+
+pub fn install_fake_archify(config_dir: &Path) -> PathBuf {
+    let skill = config_dir.join("skills/archify");
+    fs::create_dir_all(skill.join("bin")).unwrap();
+    fs::write(skill.join("bin/archify.mjs"), "// fake\n").unwrap();
+    fs::write(skill.join("bin/open-artifact.mjs"), "// fake\n").unwrap();
+    fs::write(skill.join("skill-release.json"), "{\"version\": \"2.17.0-dev.1\"}\n").unwrap();
+    skill
+}
+
+pub fn sha256(chunks: &[&[u8]]) -> String {
+    use std::io::Write as _;
+    let mut child = Command::new("shasum").args(["-a", "256"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        for c in chunks {
+            stdin.write_all(c).unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&out.stdout).split_whitespace().next().unwrap().to_owned()
 }

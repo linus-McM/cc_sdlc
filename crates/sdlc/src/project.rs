@@ -300,6 +300,18 @@ fn spawn(mut cmd: Command, name: &str, opts: Opts) -> Output {
     }
 }
 
+/// The first executable called `name` on the env's PATH (Python's `shutil.which`).
+pub fn which(ctx: &Ctx, name: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    ctx.env
+        .get("PATH")
+        .unwrap_or("")
+        .split(':')
+        .filter(|d| !d.is_empty())
+        .map(|d| Path::new(d).join(name))
+        .find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+}
+
 pub fn run_git(ctx: &Ctx, args: &[&str]) -> Output {
     let mut argv = vec!["git"];
     argv.extend_from_slice(args);

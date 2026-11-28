@@ -65,9 +65,12 @@ pub fn check(ctx: &Ctx, feature: &Path, env: &str) -> Res {
     Ok(verdict(json!({"ok": true, "env": env, "tier": tier, "decision": if tier == "free" { "allow" } else { "ask" }})))
 }
 
+/// A fresh directory name per call: the pid, a per-process counter and the time, so parallel rehearsals never collide.
 fn scratch_dir() -> std::path::PathBuf {
+    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    std::env::temp_dir().join(format!("sdlc-rehearsal-{}-{nanos}", std::process::id()))
+    std::env::temp_dir().join(format!("sdlc-rehearsal-{}-{n}-{nanos}", std::process::id()))
 }
 
 /// Run deploy.rollback in a throwaway detached worktree of HEAD; the checkout itself is never touched.

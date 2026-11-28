@@ -4,7 +4,7 @@
 //! needed); `dispatch` maps each to its mechanic.
 
 use crate::project::{self, Ctx, Env, Res, Verdict};
-use crate::{build, checkpoint, deploy, evals, handover, knowledge, maintain, pyjson, stages, testing, workflows};
+use crate::{build, checkpoint, deploy, docs, evals, handover, knowledge, maintain, pyjson, stages, testing, workflows};
 use clap::{Arg, ArgMatches, Command, value_parser};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -172,9 +172,13 @@ fn route(stage: &str, action: Option<&str>) -> Option<Mechanic> {
         ("maintain", "propose") => |c, _, ns| maintain::propose(c, arg(ns)),
         ("maintain", "ingest") => |c, _, ns| maintain::ingest(c, arg(ns), ns.value),
         ("maintain", "lesson") => |c, _, ns| maintain::lesson(c, arg(ns).unwrap_or("")),
-        ("docs", "draft" | "render" | "check" | "open")
-        | ("knowledge", "bootstrap" | "status" | "refresh" | "check" | "unhook" | "pack")
-        | ("workflows", "list" | "env") => not_ported,
+        ("docs", "draft") => |c, _, ns| docs::mechanic(c, "draft", arg(ns), ns.slug.as_deref()),
+        ("docs", "render") => |c, _, ns| docs::mechanic(c, "render", arg(ns), ns.slug.as_deref()),
+        ("docs", "check") => |c, _, ns| docs::mechanic(c, "check", arg(ns), ns.slug.as_deref()),
+        ("docs", "open") => |c, _, ns| docs::mechanic(c, "open", arg(ns), ns.slug.as_deref()),
+        ("workflows", "list") => |c, _, _| workflows::catalog(c),
+        ("workflows", "env") => |c, _, _| workflows::env(c),
+        ("knowledge", "bootstrap" | "status" | "refresh" | "check" | "unhook" | "pack") => not_ported,
         _ => return None,
     })
 }

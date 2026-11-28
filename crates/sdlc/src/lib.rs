@@ -6,6 +6,7 @@ pub mod checkpoint;
 pub mod cli;
 pub mod deploy;
 pub mod docs;
+pub mod drafts;
 pub mod evals;
 pub mod graph;
 pub mod handover;
