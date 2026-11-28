@@ -339,3 +339,18 @@ fn commands_call_launcher_not_uv() {
         }
     }
 }
+
+/// build runs /simplify, test runs Claude Code's built-in reviews and records them, deploy points at the user-typed ones.
+#[test]
+fn stage_commands_carry_the_builtin_passes() {
+    let (build, test, deploy) = (command("build"), command("test"), command("deploy"));
+    assert!(build.contains(r#"Skill({skill: "simplify"})"#));
+    let front = test.split("\n---\n").next().unwrap();
+    assert!(front.lines().any(|l| l.starts_with("allowed-tools:") && l.contains(" Skill,")), "test.md allows Skill: {front}");
+    let workflow = test.find("run `sdlc:review`").expect("the review workflow step");
+    let code_review = test.find(r#"Skill({skill: "code-review", args: "high <branch>"})"#).expect("/code-review high over the branch");
+    assert!(workflow < code_review, "the built-in passes run after the review workflow");
+    assert!(test.contains(r#"Skill({skill: "security-review"})"#) && test.contains("## Built-in review"));
+    assert!(deploy.contains("/steward") && deploy.contains("/ship"));
+    assert!(deploy.lines().any(|l| l.contains("For production") && l.contains("/code-review ultra <PR#>")), "production readiness offers ultra");
+}
