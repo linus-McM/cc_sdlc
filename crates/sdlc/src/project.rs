@@ -188,7 +188,9 @@ pub fn home(ctx: &Ctx) -> PathBuf {
 
 /// Every feature directory (one holding an intent.md), sorted by name.
 pub fn features(ctx: &Ctx) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(home(ctx)) else { return vec![] };
+    let Ok(entries) = fs::read_dir(home(ctx)) else {
+        return vec![];
+    };
     let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|d| d.join("intent.md").exists()).collect();
     dirs.sort();
     dirs
@@ -255,8 +257,12 @@ fn spawn(mut cmd: Command, name: &str, opts: Opts) -> Output {
     cmd.stdin(if opts.input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(child) => child,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Output { code: 127, stdout: String::new(), stderr: format!("{name} not found on PATH") },
-        Err(e) => return Output { code: 126, stdout: String::new(), stderr: e.to_string() },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Output { code: 127, stdout: String::new(), stderr: format!("{name} not found on PATH") };
+        }
+        Err(e) => {
+            return Output { code: 126, stdout: String::new(), stderr: e.to_string() };
+        }
     };
     if let (Some(text), Some(mut stdin)) = (opts.input, child.stdin.take()) {
         let text = text.to_owned();
@@ -372,7 +378,9 @@ pub fn write_text(path: &Path, text: &str) -> Res<()> {
 }
 
 pub fn read_jsonl(path: &Path) -> Res<Vec<Value>> {
-    let Ok(text) = fs::read_to_string(path) else { return Ok(vec![]) };
+    let Ok(text) = fs::read_to_string(path) else {
+        return Ok(vec![]);
+    };
     text.lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).or_else(|e| fail_with(format!("{} is not valid JSON lines ({e})", file_name(path)), json!({"path": path}))))
@@ -393,8 +401,12 @@ fn file_name(path: &Path) -> String {
 
 /// The parsed file, or `default` when it is missing; Blocked when it is not JSON.
 pub fn read_json(path: &Path, default: Value) -> Res<Value> {
-    let Ok(text) = fs::read_to_string(path) else { return Ok(default) };
-    serde_json::from_str(&text).or_else(|e| fail_with(format!("{} is not valid JSON ({} at line {}); rewrite or delete it", file_name(path), msg(&e), e.line()), json!({"path": path})))
+    let Ok(text) = fs::read_to_string(path) else {
+        return Ok(default);
+    };
+    serde_json::from_str(&text).or_else(|e| {
+        fail_with(format!("{} is not valid JSON ({} at line {}); rewrite or delete it", file_name(path), msg(&e), e.line()), json!({"path": path}))
+    })
 }
 
 fn msg(e: &serde_json::Error) -> String {

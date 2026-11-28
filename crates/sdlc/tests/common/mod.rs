@@ -19,7 +19,8 @@ pub fn plugin_dir() -> PathBuf {
 /// The process env minus anything that would leak a real session or repo into the test, plus the off switches.
 pub fn base_env() -> Env {
     let mut env = Env::process();
-    let leaked: Vec<String> = env.vars().map(|(k, _)| k.clone()).filter(|k| k.starts_with("GIT_") || k.starts_with("SDLC_") || k.starts_with("CLAUDE")).collect();
+    let leaked: Vec<String> =
+        env.vars().map(|(k, _)| k.clone()).filter(|k| k.starts_with("GIT_") || k.starts_with("SDLC_") || k.starts_with("CLAUDE")).collect();
     for key in leaked {
         env.remove(&key);
     }

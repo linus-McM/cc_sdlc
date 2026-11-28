@@ -68,7 +68,10 @@ fn common() -> [Arg; 4] {
         Arg::new("slug").long("slug").help("feature slug (default: most recent)"),
         Arg::new("value").long("value").allow_negative_numbers(true).value_parser(value_parser!(f64)).help("metric value (maintain ingest)"),
         Arg::new("only").long("only").help("test selector for [commands] test_one (build red|green), e.g. tests/test_x.py::test_y"),
-        Arg::new("max-tokens").long("max-tokens").value_parser(value_parser!(i64)).help("context-pack token budget (knowledge pack); overrides [knowledge] pack_max_tokens"),
+        Arg::new("max-tokens")
+            .long("max-tokens")
+            .value_parser(value_parser!(i64))
+            .help("context-pack token budget (knowledge pack); overrides [knowledge] pack_max_tokens"),
     ]
 }
 
