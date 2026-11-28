@@ -106,3 +106,32 @@ pub fn dumps(value: &Value) -> String {
 pub fn dumps_pretty(value: &Value) -> String {
     render(value, Some(b"  "))
 }
+
+/// Python's `repr(float)` for the values a verdict shows: `20.0`, `0.5`.
+pub fn float(f: f64) -> String {
+    if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e16 { format!("{f:.1}") } else { format!("{f}") }
+}
+
+/// A JSON number as Python prints it: an int as an int, a float as `repr`.
+pub fn number(v: &Value) -> String {
+    match v {
+        Value::Number(n) if n.is_f64() => float(n.as_f64().unwrap_or(0.0)),
+        Value::Number(n) => n.to_string(),
+        Value::Null => "None".into(),
+        other => other.to_string(),
+    }
+}
+
+/// Python's `repr(str)`.
+pub fn repr(s: &str) -> String {
+    if s.contains('\'') && !s.contains('"') {
+        format!("\"{}\"", s.replace('\\', "\\\\"))
+    } else {
+        format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+    }
+}
+
+/// Python's `repr(list_of_str)`.
+pub fn repr_list<S: AsRef<str>>(items: &[S]) -> String {
+    format!("[{}]", items.iter().map(|s| repr(s.as_ref())).collect::<Vec<_>>().join(", "))
+}

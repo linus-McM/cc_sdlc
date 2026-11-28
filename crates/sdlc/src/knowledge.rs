@@ -1,8 +1,10 @@
 //! The knowledge layer: the code graph plus the OKF v0.2 bundle under sdlc/knowledge/.
 
-use crate::project::{self, Ctx, Res, Verdict, verdict};
+use crate::project::{self, Ctx, Res, Verdict, fail, verdict};
+use regex::Regex;
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::LazyLock;
 
 pub fn skipped() -> Verdict {
     verdict(json!({"ok": true, "skipped": "knowledge disabled"}))
@@ -47,4 +49,19 @@ pub fn check(ctx: &Ctx) -> Res {
         return Ok(skipped());
     }
     unimplemented!("knowledge::check")
+}
+
+static BUNDLE_OK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9._][A-Za-z0-9._/-]*$").expect("valid"));
+
+/// The [knowledge] table; `bundle` is validated here because it becomes a path, a grep pattern and CLAUDE.md text.
+pub fn cfg(ctx: &Ctx) -> Res<Value> {
+    let conf = project::get(&project::config(ctx)?, &["knowledge"]).cloned().unwrap_or_default();
+    let bundle = project::s(&conf, &["bundle"]);
+    if !BUNDLE_OK.is_match(bundle) || bundle.split('/').any(|p| p == "..") || bundle.ends_with('/') {
+        return fail(format!(
+            "[knowledge] bundle {} must be a relative path made of letters, digits, `.`, `_`, `-` and `/`, without `..`",
+            crate::pyjson::repr(bundle)
+        ));
+    }
+    Ok(conf)
 }

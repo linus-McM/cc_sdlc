@@ -4,7 +4,7 @@
 //! needed); `dispatch` maps each to its mechanic.
 
 use crate::project::{self, Ctx, Env, Res, Verdict};
-use crate::{build, checkpoint, handover, knowledge, pyjson, stages, testing, workflows};
+use crate::{build, checkpoint, deploy, evals, handover, knowledge, maintain, pyjson, stages, testing, workflows};
 use clap::{Arg, ArgMatches, Command, value_parser};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -163,10 +163,16 @@ fn route(stage: &str, action: Option<&str>) -> Option<Mechanic> {
         ("build", "fix") => |_, f, ns| build::fix(need(f), arg(ns).unwrap_or("on")),
         ("test", "run") => |c, f, _| testing::run(c, need(f)),
         ("test", "review") => |c, f, _| testing::review(c, need(f)),
-        ("test", "evals")
-        | ("deploy", "check" | "rehearse" | "record" | "pr")
-        | ("maintain", "watch" | "propose" | "ingest" | "lesson")
-        | ("docs", "draft" | "render" | "check" | "open")
+        ("test", "evals") => |c, _, _| evals::run(c),
+        ("deploy", "check") => |c, f, ns| deploy::check(c, need(f), arg(ns).unwrap_or("dev")),
+        ("deploy", "rehearse") => |c, f, _| deploy::rehearse(c, need(f)),
+        ("deploy", "record") => |c, f, ns| deploy::record(c, need(f), arg(ns).unwrap_or("dev")),
+        ("deploy", "pr") => |c, f, _| deploy::pr_body(c, need(f)),
+        ("maintain", "watch") => |c, _, ns| maintain::watch(c, arg(ns)),
+        ("maintain", "propose") => |c, _, ns| maintain::propose(c, arg(ns)),
+        ("maintain", "ingest") => |c, _, ns| maintain::ingest(c, arg(ns), ns.value),
+        ("maintain", "lesson") => |c, _, ns| maintain::lesson(c, arg(ns).unwrap_or("")),
+        ("docs", "draft" | "render" | "check" | "open")
         | ("knowledge", "bootstrap" | "status" | "refresh" | "check" | "unhook" | "pack")
         | ("workflows", "list" | "env") => not_ported,
         _ => return None,
