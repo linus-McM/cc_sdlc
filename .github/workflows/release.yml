@@ -69,12 +69,14 @@ jobs:
           fi
           gh release upload "v$V" dist/sdlc-* plugin/bin/SHA256SUMS --clobber
       - name: Commit the checksums into the PR
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           git diff --quiet plugin/bin/SHA256SUMS && exit 0
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -qm "chore: release checksums" plugin/bin/SHA256SUMS
-          git push origin "HEAD:${{ github.event.pull_request.head.ref }}"
+          git push origin "HEAD:$HEAD_REF"
 
   publish:
     if: github.event_name == 'push'

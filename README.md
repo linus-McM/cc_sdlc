@@ -148,7 +148,7 @@ just build                                    # release binary into plugin/bin/s
 
 The runtime is the `crates/sdlc` crate; `xtask` holds the dev and CI tasks (`bump`, `gen-launcher`, `parity`, `bench-hooks`).
 
-Releases: every PR into `main` gets its version bump from CI (`xtask bump`: the `release:patch|minor|major` label decides the part, and a label added later raises an earlier bump). The same PR builds the four binaries into a draft release `v<version>` and commits `plugin/bin/SHA256SUMS` into the PR. Merging publishes that draft at the merge commit; a version that is already released is left alone (`v<version> already released`), and a version with no draft fails the job.
+Releases: every PR into `main` carries its own version bump. CI checks it and fails with the command to run, `cargo run -q -p xtask -- bump --labels <labels> --base-ref origin/main` then `gen-launcher` (the `release:patch|minor|major` label decides the part, and a label added later raises an earlier bump); CI never pushes the bump itself, because a push made with the workflow token starts no workflow. The same PR builds the four binaries into a draft release `v<version>` and commits `plugin/bin/SHA256SUMS` into the PR; that bot commit gets no checks of its own, so push once more (an empty commit will do) to run the required `test` check before merging. Merging publishes that draft at the merge commit; a version that is already released is left alone (`v<version> already released`), and a version with no draft fails the job.
 
 ## Acknowledgements
 
