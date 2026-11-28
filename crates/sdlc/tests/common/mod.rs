@@ -357,3 +357,85 @@ impl Repo {
         self.git(&["rev-parse", "HEAD"])
     }
 }
+
+pub const FAKE_REPOMIX: &str = r#"#!/bin/sh
+BIN=$(dirname "$0")
+if [ "$*" = "--version" ]; then echo 1.18.0; exit 0; fi
+echo "repomix $*" >> "$BIN/calls.log"
+OUT=""; CONFIG=""; COMPRESS=0; PREV=""
+for a in "$@"; do
+  case "$PREV" in --output) OUT=$a ;; --config) CONFIG=$a ;; esac
+  [ "$a" = "--compress" ] && COMPRESS=1
+  PREV=$a
+done
+PARSABLE=0; DEFAULTS=1
+case " $* " in *" --parsable-style "*) PARSABLE=1 ;; esac
+if [ -n "$CONFIG" ]; then
+  grep -q '"parsableStyle": *true' "$CONFIG" && PARSABLE=1
+  grep -q '"useDefaultPatterns": *false' "$CONFIG" && DEFAULTS=0
+fi
+cat | grep -v '^$' > "$BIN/.paths"
+cat "$BIN/.paths" >> "$BIN/stdin.log"
+esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&#x27;/g"; }
+TOKENS=0; NSUS=0; : > "$BIN/.sus"; : > "$BIN/.blocks"
+while IFS= read -r p; do
+  base=$(basename "$p")
+  if [ "$DEFAULTS" = 1 ]; then case "$base" in uv.lock|package-lock.json|yarn.lock|poetry.lock) continue ;; esac; fi
+  if grep -q FAKE_SECRET "$p"; then NSUS=$((NSUS + 1)); echo "$p" >> "$BIN/.sus"; continue; fi
+  grep -q FAKE_DROP "$p" && continue
+  header=$(printf '%s' "$p" | esc)
+  if [ "$PARSABLE" = 1 ]; then body=$(esc < "$p"); else body=$(cat "$p"); fi
+  printf '<file path="%s">\n%s\n</file>\n' "$header" "$body" >> "$BIN/.blocks"
+  TOKENS=$((TOKENS + $(wc -c < "$p" | tr -d ' ')))
+  grep -q FAKE_EXTRA "$p" && printf '<file path="unrequested.txt">\nx\n</file>\n' >> "$BIN/.blocks"
+done < "$BIN/.paths"
+[ "$COMPRESS" = 1 ] && TOKENS=$((TOKENS / 2))
+{ echo "<files>"; cat "$BIN/.blocks"; echo "</files>"; } > "$OUT"
+echo "Top 5 Files by Token Count:"
+i=0; while IFS= read -r p; do i=$((i + 1)); [ $i -le 5 ] && echo "$i.  $p (1 tokens, 1 chars, 1%)"; done < "$BIN/.paths"
+echo "Security Check:"
+if [ "$NSUS" -gt 0 ]; then
+  echo "$NSUS suspicious file(s) detected and excluded from the output:"
+  i=0; while IFS= read -r p; do i=$((i + 1)); echo "$i. $p"; echo "   - 1 security issue detected"; done < "$BIN/.sus"
+  echo ""
+else
+  echo "No suspicious files detected."
+fi
+echo "Pack Summary:"
+echo " Total Tokens: $TOKENS tokens"
+exit "${FAKE_REPOMIX_EXIT:-0}"
+"#;
+
+pub const FAKE_NPM: &str = r#"#!/bin/sh
+BIN=$(dirname "$0")
+echo "npm $*" >> "$BIN/calls.log"
+if [ "$1 $2 $3" = "i -g repomix" ]; then cp "$BIN/repomix.hidden" "$BIN/repomix"; fi
+exit "${FAKE_NPM_EXIT:-0}"
+"#;
+
+/// The fixture sources the fixture graph names.
+pub const SOURCES: &[(&str, &str)] = &[
+    ("src/app/core.py", "def run(): pass\n"),
+    ("src/app/util.py", "u = 1\n"),
+    ("src/web/api.py", "a = 1\n"),
+    ("src/web/views.py", "v = 1\n"),
+    ("docs/guide.md", "g\n"),
+];
+
+impl Repo {
+    /// Context packs on (knowledge layer on too), with fake `repomix` and `npm` in the sandbox.
+    pub fn packs(&mut self) -> FakeTools {
+        let tools = self.knowledge();
+        self.on("SDLC_PACKS");
+        for (name, body) in [("repomix", FAKE_REPOMIX), ("repomix.hidden", FAKE_REPOMIX), ("npm", FAKE_NPM)] {
+            tools.install(name, body);
+        }
+        tools
+    }
+
+    /// Commit `files`, then stamp the fixture graph at the new HEAD, as the post-commit rebuild would.
+    pub fn regraph(&self, files: &[(&str, &str)]) {
+        self.commit_files("x", files);
+        self.place_graph();
+    }
+}

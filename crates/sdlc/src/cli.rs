@@ -4,7 +4,7 @@
 //! needed); `dispatch` maps each to its mechanic.
 
 use crate::project::{self, Ctx, Env, Res, Verdict};
-use crate::{build, checkpoint, deploy, docs, evals, handover, knowledge, maintain, pyjson, stages, testing, workflows};
+use crate::{build, checkpoint, deploy, docs, evals, handover, knowledge, maintain, packs, pyjson, stages, testing, workflows};
 use clap::{Arg, ArgMatches, Command, value_parser};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -122,10 +122,6 @@ fn gate_of(stage: &str, action: Option<&str>) -> Option<&'static str> {
 /// A mechanic: the root and env, the gated feature (when the command has a gate) and the parsed arguments.
 pub type Mechanic = fn(&Ctx, Option<&Path>, &Args) -> Res;
 
-fn not_ported(_: &Ctx, _: Option<&Path>, ns: &Args) -> Res {
-    project::fail(format!("not ported yet: {} {}", ns.stage, ns.action.as_deref().unwrap_or("")))
-}
-
 /// The gated feature: every command with a gate receives one.
 fn need(feature: Option<&Path>) -> &Path {
     feature.expect("a gated command has a feature")
@@ -183,7 +179,7 @@ fn route(stage: &str, action: Option<&str>) -> Option<Mechanic> {
         ("knowledge", "refresh") => |c, _, _| knowledge::refresh(c),
         ("knowledge", "check") => |c, _, _| knowledge::check(c),
         ("knowledge", "unhook") => |c, _, _| knowledge::unhook(c),
-        ("knowledge", "pack") => not_ported,
+        ("knowledge", "pack") => |c, _, ns| packs::build(c, ns.slug.as_deref(), arg(ns), ns.max_tokens),
         _ => return None,
     })
 }
