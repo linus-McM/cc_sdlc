@@ -348,3 +348,17 @@ fn hook_root_comes_from_payload_then_project_dir() {
     let via_env = Ctx::new(repo.tmp.path(), repo.ctx.env.clone());
     assert!(hooks::run("pre-edit", &edit(&repo.path("frozen/a.py")).to_string(), &via_env).is_some());
 }
+
+/// A Write that creates a protected file, named through the other side of a symlinked root, is still denied.
+#[test]
+fn pre_edit_blocks_a_new_protected_file_through_a_symlinked_root() {
+    let repo = Repo::new();
+    repo.toml_config(&[("build", &[("protected_paths", json!(["src/gen/**"]))])]);
+    std::fs::create_dir_all(repo.path("src/gen")).unwrap();
+    let link = repo.root.parent().unwrap().join("linked-root");
+    std::os::unix::fs::symlink(&repo.root, &link).unwrap();
+    let via_link = Ctx::new(&link, repo.ctx.env.clone());
+    let payload = json!({"tool_name": "Write", "tool_input": {"file_path": repo.path("src/gen/new.rs")}});
+    let out = hooks::pre_edit(&payload, &via_link).unwrap().expect("a new protected file is denied");
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+}

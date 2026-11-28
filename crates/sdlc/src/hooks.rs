@@ -61,8 +61,21 @@ pub fn rel_path(payload: &Value, root: &Path) -> Option<String> {
     if let Ok(rel) = path.strip_prefix(&base) {
         return Some(rel.to_string_lossy().into_owned());
     }
-    let (real, real_base) = (Path::new(raw).canonicalize().ok()?, root.canonicalize().ok()?);
+    let (real, real_base) = (resolved(Path::new(raw))?, root.canonicalize().ok()?);
     real.strip_prefix(&real_base).ok().map(|r| r.to_string_lossy().into_owned())
+}
+
+/// Python's non-strict `Path.resolve()`: the nearest existing ancestor canonicalized, the missing tail appended as is.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    let mut tail = vec![];
+    let mut at = path;
+    loop {
+        if let Ok(real) = at.canonicalize() {
+            return Some(tail.iter().rev().fold(real, |p, part| p.join(part)));
+        }
+        tail.push(at.file_name()?);
+        at = at.parent()?;
+    }
 }
 
 fn active_feature(ctx: &Ctx) -> Option<PathBuf> {
