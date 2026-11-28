@@ -942,3 +942,22 @@ fn pr_body_has_knowledge_section() {
     let text = section(&repo);
     assert!(text.contains("sdlc/knowledge/index.md") && text.contains("sdlc/knowledge/features/feat.md"), "{text}");
 }
+
+/// git runs the post-commit block in the checkout it committed in; CLAUDE_PROJECT_DIR (the session's root) never redirects it.
+#[test]
+fn post_commit_refreshes_the_checkout_git_ran_in() {
+    let mut repo = Repo::new();
+    repo.knowledge();
+    repo.on("SDLC_CHECKPOINT");
+    repo.write(".sdlc.toml", "");
+    repo.commit_all("config");
+    assert_eq!(repo.run(&["knowledge", "bootstrap"])["ok"], true);
+    repo.commit_all("bootstrap output");
+    repo.write("src/a.py", "def a():\n    return 1\n");
+    repo.commit_all("code");
+    let elsewhere = repo.tmp.path().join("session-root");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    repo.ctx.env.set("CLAUDE_PROJECT_DIR", elsewhere.to_str().unwrap());
+    sdlc::hooks::entry_for("post-commit", "", &repo.ctx);
+    assert!(repo.git(&["log", "-1", "--format=%s"]).starts_with("knowledge: refresh — sdlc/knowledge"), "{}", repo.git(&["log", "-3", "--format=%s"]));
+}

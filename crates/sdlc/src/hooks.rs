@@ -248,16 +248,10 @@ fn handle(event: &str, payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
 }
 
 /// The hook for `event` on a parsed payload: the root is the payload's cwd, else CLAUDE_PROJECT_DIR, else the process cwd,
-/// moved to the worktree holding the edited file. A config or state problem is context; a pre-tool hook never denies on it.
+/// moved to the worktree holding the edited file. post-commit always runs in the process cwd: the checkout git committed in. A config or state problem is context; a pre-tool hook never denies on it.
 pub fn run(event: &str, input: &str, ctx: &Ctx) -> Option<String> {
     let payload: Value = if event == "post-commit" { json!({}) } else { serde_json::from_str(input).ok()? };
-    let root = payload
-        .get("cwd")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| ctx.env.nonempty("CLAUDE_PROJECT_DIR").map(PathBuf::from))
-        .unwrap_or_else(|| ctx.root.clone());
+    let root = if event == "post-commit" { ctx.root.clone() } else { session_root(&payload, ctx) };
     let here = Ctx::new(checkout(&payload, &root), ctx.env.clone());
     let out = match handle(event, &payload, &here) {
         Ok(out) => out,
@@ -270,10 +264,22 @@ pub fn run(event: &str, input: &str, ctx: &Ctx) -> Option<String> {
     out.map(|v| pyjson::dumps(&v))
 }
 
+/// The session's root: the payload's cwd, else CLAUDE_PROJECT_DIR, else the process cwd.
+fn session_root(payload: &Value, ctx: &Ctx) -> PathBuf {
+    payload
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| ctx.env.nonempty("CLAUDE_PROJECT_DIR").map(PathBuf::from))
+        .unwrap_or_else(|| ctx.root.clone())
+}
+
 /// The cheap exits first (no .sdlc.toml; pre-bash with no `deploy` in the input and no configured release command;
 /// post-bash without `commit`), then the hook.
 pub fn entry_for(event: &str, input: &str, ctx: &Ctx) -> Option<String> {
-    let project_dir = ctx.env.nonempty("CLAUDE_PROJECT_DIR").map_or_else(|| ctx.root.clone(), PathBuf::from);
+    let project_dir =
+        if event == "post-commit" { ctx.root.clone() } else { ctx.env.nonempty("CLAUDE_PROJECT_DIR").map_or_else(|| ctx.root.clone(), PathBuf::from) };
     if !project_dir.join(project::CONFIG_NAME).exists() {
         return None;
     }
