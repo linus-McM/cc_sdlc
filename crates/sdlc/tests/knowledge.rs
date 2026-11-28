@@ -51,7 +51,7 @@ fn refreshed() -> (Repo, common::FakeTools) {
 
 const STEP_NAMES: [&str; 6] = ["archify", "hooks", "graph", "repomix", "bundle", "claude_md"];
 const GRAPHIFY_BLOCK: &str = "#!/bin/sh\n# graphify-hook-start\necho graphify\n# graphify-hook-end\n";
-const LEGACY_BLOCK: &str = "# sdlc-knowledge-start\n# Regenerates the OKF bundle after Graphify's rebuild. Installed by: sdlc knowledge bootstrap\n[ \"DOLLAR{GRAPHIFY_SKIP_HOOK:-0}\" = \"1\" ] && exit 0\ncommand -v uv >/dev/null 2>&1 || exit 0\n(\n  uv run --no-project \"/old/plugin/0.10.2/scripts/sdlc.py\" knowledge refresh\n) >>\"$HOME/.cache/sdlc-knowledge.log\" 2>&1 &\n# sdlc-knowledge-end\n";
+const LEGACY_BLOCK: &str = "# sdlc-knowledge-start\n# Regenerates the OKF bundle after Graphify's rebuild. Installed by: sdlc knowledge bootstrap\n[ \"${GRAPHIFY_SKIP_HOOK:-0}\" = \"1\" ] && exit 0\ncommand -v uv >/dev/null 2>&1 || exit 0\n(\n  uv run --no-project \"/old/plugin/0.10.2/scripts/sdlc.py\" knowledge refresh\n) >>\"$HOME/.cache/sdlc-knowledge.log\" 2>&1 &\n# sdlc-knowledge-end\n";
 
 #[test]
 fn defaults_and_disabled_verdicts() {

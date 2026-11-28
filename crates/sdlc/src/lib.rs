@@ -12,6 +12,7 @@ pub mod graph;
 pub mod handover;
 pub mod hooks;
 pub mod knowledge;
+pub mod launcher;
 pub mod maintain;
 pub mod packs;
 pub mod project;

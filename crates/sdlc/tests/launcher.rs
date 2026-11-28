@@ -1,0 +1,160 @@
+mod common;
+
+use sdlc::launcher;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// A fake curl: `-o OUT URL` copies the asset named by the URL's last segment from $STORE, else exits 22 (HTTP 404).
+const FAKE_CURL: &str = "#!/bin/sh\nOUT=\"\"; PREV=\"\"; for a in \"$@\"; do [ \"$PREV\" = \"-o\" ] && OUT=$a; PREV=$a; URL=$a; done\necho \"curl $URL\" >> \"$STORE/calls.log\"\nA=$(basename \"$URL\")\n[ -f \"$STORE/$A\" ] || exit 22\ncp \"$STORE/$A\" \"$OUT\"\n";
+
+struct Box {
+    _tmp: tempfile::TempDir,
+    plugin: PathBuf,
+    store: PathBuf,
+    bin: PathBuf,
+}
+
+fn asset() -> String {
+    let os = String::from_utf8(Command::new("uname").arg("-s").output().unwrap().stdout).unwrap();
+    let arch = String::from_utf8(Command::new("uname").arg("-m").output().unwrap().stdout).unwrap();
+    format!("sdlc-{}-{}", os.trim(), arch.trim())
+}
+
+fn sha(path: &Path) -> String {
+    let out = Command::new("shasum").args(["-a", "256"]).arg(path).output().unwrap();
+    String::from_utf8(out.stdout).unwrap().split_whitespace().next().unwrap().to_owned()
+}
+
+fn chmod(path: &Path) {
+    Command::new("chmod").args(["755", path.to_str().unwrap()]).status().unwrap();
+}
+
+/// A plugin dir with bin/SHA256SUMS, a release store holding `binary` as this host's asset (listed with `listed_sum`), and a fake curl.
+fn sandbox(binary: &str, listed_sum: Option<&str>) -> Box {
+    let tmp = tempfile::tempdir().unwrap();
+    let (plugin, store, bin) = (tmp.path().join("plugin"), tmp.path().join("store"), tmp.path().join("fakebin"));
+    for d in [&plugin.join("bin"), &store, &bin] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let asset_path = store.join(asset());
+    std::fs::write(&asset_path, binary).unwrap();
+    let sum = listed_sum.map_or_else(|| sha(&asset_path), str::to_owned);
+    std::fs::write(plugin.join("bin/SHA256SUMS"), format!("{sum}  {}\n0000  sdlc-Other-arch\n", asset())).unwrap();
+    std::fs::write(bin.join("curl"), FAKE_CURL).unwrap();
+    chmod(&bin.join("curl"));
+    Box { _tmp: tmp, plugin, store, bin }
+}
+
+fn fake_sdlc(version: &str) -> String {
+    format!("#!/bin/sh\n[ \"$1\" = --version ] && {{ echo \"sdlc {version}\"; exit 0; }}\necho \"ran $*\"\n")
+}
+
+fn run(b: &Box, line: &str, stdin: &str) -> (i32, String) {
+    use std::io::Write;
+    let path = format!("{}:{}", b.bin.display(), common::system_bin().display());
+    let mut child = Command::new("sh")
+        .args(["-c", line])
+        .env("PATH", path)
+        .env("CLAUDE_PLUGIN_ROOT", &b.plugin)
+        .env("STORE", &b.store)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn calls(b: &Box) -> Vec<String> {
+    std::fs::read_to_string(b.store.join("calls.log")).map(|t| t.lines().map(str::to_owned).collect()).unwrap_or_default()
+}
+
+#[test]
+fn binary_reports_its_version() {
+    let out = Command::new(env!("CARGO_BIN_EXE_sdlc")).arg("--version").output().unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), format!("sdlc {VERSION}"));
+}
+
+#[test]
+fn missing_binary_is_fetched_verified_and_run() {
+    let b = sandbox(&fake_sdlc(VERSION), None);
+    let (code, out) = run(&b, &launcher::hook(VERSION, "pre-edit"), "{}");
+    assert_eq!((code, out.trim()), (0, "ran hook pre-edit"));
+    assert_eq!(calls(&b), [format!("curl {}/v{VERSION}/{}", launcher::RELEASES, asset())]);
+    assert!(b.plugin.join("bin/sdlc").exists() && !b.plugin.join("bin").join(asset()).exists());
+}
+
+#[test]
+fn local_binary_skips_download() {
+    let b = sandbox("unused", None);
+    std::fs::write(b.plugin.join("bin/sdlc"), fake_sdlc(VERSION)).unwrap();
+    chmod(&b.plugin.join("bin/sdlc"));
+    let (code, out) = run(&b, &launcher::hook(VERSION, "post-bash"), "{}");
+    assert_eq!((code, out.trim()), (0, "ran hook post-bash"));
+    assert!(calls(&b).is_empty());
+}
+
+#[test]
+fn version_mismatch_refetches() {
+    let b = sandbox(&fake_sdlc(VERSION), None);
+    std::fs::write(b.plugin.join("bin/sdlc"), fake_sdlc("0.9.0")).unwrap();
+    chmod(&b.plugin.join("bin/sdlc"));
+    let (code, _) = run(&b, &launcher::hook(VERSION, "pre-edit"), "{}");
+    assert_eq!(code, 0);
+    assert_eq!(calls(&b).len(), 1);
+    let now = Command::new(b.plugin.join("bin/sdlc")).arg("--version").output().unwrap();
+    assert_eq!(String::from_utf8(now.stdout).unwrap().trim(), format!("sdlc {VERSION}"));
+}
+
+#[test]
+fn checksum_mismatch_refuses() {
+    let b = sandbox(&fake_sdlc(VERSION), Some("deadbeef"));
+    let (code, out) = run(&b, &launcher::hook(VERSION, "pre-edit"), "{}");
+    assert_eq!((code, out.as_str()), (0, ""), "a hook never blocks the tool call");
+    assert!(!b.plugin.join("bin/sdlc").exists() && !b.plugin.join("bin").join(asset()).exists(), "nothing unverified is left behind");
+    let unlisted = sandbox(&fake_sdlc(VERSION), None);
+    std::fs::write(unlisted.plugin.join("bin/SHA256SUMS"), "").unwrap();
+    run(&unlisted, &launcher::hook(VERSION, "pre-edit"), "{}");
+    assert!(!unlisted.plugin.join("bin/sdlc").exists(), "an asset the sums file does not list is never installed");
+}
+
+#[test]
+fn unsupported_host_notes_and_exits_zero() {
+    let b = sandbox(&fake_sdlc(VERSION), None);
+    std::fs::remove_file(b.store.join(asset())).unwrap();
+    let (code, out) = run(&b, &launcher::hook(VERSION, "session-start"), "{}");
+    assert_eq!(code, 0);
+    let note: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(note["hookSpecificOutput"]["hookEventName"], "SessionStart");
+    assert!(note["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("could not be installed"));
+    let (code, out) = run(&b, &launcher::hook(VERSION, "pre-bash"), "{}");
+    assert_eq!((code, out.as_str()), (0, ""));
+}
+
+#[test]
+fn command_download_failure_prints_one_blocked_verdict() {
+    let b = sandbox(&fake_sdlc(VERSION), None);
+    std::fs::remove_file(b.store.join(asset())).unwrap();
+    let (code, out) = run(&b, &format!("{} status", launcher::command(VERSION)), "");
+    assert_eq!(code, 1);
+    assert_eq!(out.lines().count(), 1);
+    let verdict: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert!(verdict["ok"] == false && verdict["reason"].as_str().unwrap().contains("could not be installed"));
+    assert!(!b.plugin.join("bin/sdlc").exists());
+    let good = sandbox(&fake_sdlc(VERSION), None);
+    let (code, out) = run(&good, &format!("{} plan new \"a title\"", launcher::command(VERSION)), "");
+    assert_eq!((code, out.trim()), (0, "ran plan new a title"));
+}
+
+#[test]
+fn line_has_no_uv_or_python() {
+    for line in [launcher::hook(VERSION, "pre-edit"), launcher::hook(VERSION, "session-start"), launcher::command(VERSION)] {
+        for word in ["uv ", "python", "grep", "case ", " if ", "sdlc.py", "hook.py"] {
+            assert!(!line.contains(word), "{word:?} in {line}");
+        }
+        assert!(!line.contains('\n'), "one line");
+    }
+}

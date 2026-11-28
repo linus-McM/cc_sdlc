@@ -77,7 +77,7 @@ fn common() -> [Arg; 4] {
 }
 
 pub fn parser() -> Command {
-    let mut ap = Command::new("sdlc").subcommand_required(true).arg_required_else_help(true);
+    let mut ap = Command::new("sdlc").version(env!("CARGO_PKG_VERSION")).subcommand_required(true).arg_required_else_help(true);
     let mut seen: Vec<&str> = vec![];
     for (stage, _, _) in COMMANDS {
         if seen.contains(stage) {
