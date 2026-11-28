@@ -1,0 +1,79 @@
+# sdlc plugin configuration (read by every stage; commit it)
+[commands]
+test = "test ! -f red.flag"          # must exit non-zero on failure
+lint = ""                   # optional
+build = ""                  # optional
+test_one = ""               # optional: one test, with {selector}, e.g. "pytest -q {selector}"; `build red|green <step> --only <selector>` runs it
+
+[build]
+require_tdd = true          # `test run` refuses unless every numbered plan.md step has a recorded red->green cycle
+require_simplify = true     # `test run` refuses until `build simplify` has recorded a /simplify pass since the last green
+commit_steps = true         # `build green` commits the step as build(<slug>): <step> once plan sync passes (never with checkpoints off)
+protected_paths = []        # globs Claude may never edit, e.g. "src/gen/**"
+test_globs = ["tests/**", "test_*.py", "*_test.py", "*.test.*", "*.spec.*"]
+
+[deploy]
+command = ""                # release command with {env}, e.g. "./deploy.sh {env}"; the pre-bash hook gates it
+rollback = ""               # single rehearsed command; a gate-tier environment is blocked until it is rehearsed
+[deploy.environments]
+dev = "free"                # agent deploys freely
+staging = "ask"             # agent asks before deploying
+production = "gate"         # asks too, and only once the rollback is configured and rehearsed
+
+[checkpoint]
+enabled = true              # commit generated artifacts at each stage boundary; SDLC_CHECKPOINT=off also disables
+handover = true             # write sdlc/<slug>/HANDOVER.md at each stage boundary, so a fresh session can pick the feature up
+paths = [".sdlc.toml", ".graphifyignore", ".claude/settings.local.json"]   # committed alongside the SDLC home directory; git-ignored entries are skipped
+
+[evals]
+threshold = 1.0             # minimum pass rate for `test evals`
+
+[maintain]
+metrics = "sdlc/metrics.jsonl"   # {"metric": str, "value": float, "ts": str} per line
+
+[knowledge]
+enabled = true              # Graphify graph + OKF bundle; SDLC_KNOWLEDGE=off also disables
+auto_install = false        # SessionStart installs missing tools only when true; stage commands always do
+bundle = "sdlc/knowledge"   # OKF bundle root, relative to the project root
+claude_md_pointer = true    # add a two-line pointer block to CLAUDE.md
+clean_every = 5             # force a clean graph rebuild after this many incremental refreshes
+max_behind = 1              # `knowledge status` fails when an index is behind HEAD by more commits
+stale_after_days = 14       # concept stale_after = generation time + this
+artifact_skew_seconds = 300 # graph.json / GRAPH_REPORT.md / graph.html mtimes may differ this much
+pack_max_tokens = 60000     # Repomix context-pack budget per pack; 0 = none (over budget: --compress, then seeds only, each step reported)
+pack_hops = 1               # graph hops from the stage's seed files (callers, callees, community)
+pack_base = "main"          # the test pack covers `git diff <pack_base>...HEAD`
+min_community_nodes = 3     # smaller Graphify communities get no Module concept
+god_nodes = 10              # Hub concepts from `graphify god-nodes --top N`
+ignore = ["sdlc/*/references/", "sdlc/*/docs/", "sdlc/docs/", "sdlc/knowledge/", "graphify-out/", ".venv/"]   # written to .graphifyignore
+[knowledge.pack_stage_tokens]   # a lower budget for a stage whose agents need structure, not bodies; never raises pack_max_tokens, ignored when that is 0
+plan = 20000
+design = 30000
+
+[docs]
+enabled = true              # Archify stage documents; SDLC_DOCS=off also disables
+dir = "docs"                # per-feature subdirectory for <stage>.json, <stage>.html, <stage>.receipt.json
+quality = "showcase"        # Archify quality profile passed to `deliver`
+open = true                 # `docs open` launches the HTML locally (never when CI is set)
+min_node = 18               # lowest Node major the archify bootstrap step accepts
+min_version = "2.17"        # `knowledge status` notes an older installed Archify skill
+[docs.types]                # stage -> Archify diagram type
+plan = "architecture"
+design = "dataflow"
+build = "workflow"
+test = "sequence"
+deploy = "lifecycle"
+maintain = "lifecycle"
+
+[workflows]
+enabled = true              # stage Workflow scripts (sdlc:<name>); SDLC_WORKFLOWS=off also disables
+auto_env = true             # session start merges [workflows.env] into .claude/settings.local.json
+[workflows.env]             # never overwrites a value already set there
+CLAUDE_CODE_WORKFLOWS = "1" # makes the Workflow tool available and on by default
+[workflows.run]             # which stages run their workflow; an off stage does the step inline
+plan = false                # intent-scout
+design = false              # design-panel
+build = true                # plan-critic: the plan is what the user approves
+test = true                 # review
+deploy = false              # release-readiness
+maintain = true             # diagnose

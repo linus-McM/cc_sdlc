@@ -1,31 +1,98 @@
 name: Release
 
+# A release PR into main builds the binary for every supported host, attaches it to a draft
+# release v<version> and commits plugin/bin/SHA256SUMS into the PR, so the tree users install
+# and the assets agree. Merging the PR tags the merge commit and publishes that draft.
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: release
+  group: release-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: tag and release the merged version
+  build:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      matrix:
+        include:
+          - { os: macos-latest, target: aarch64-apple-darwin, asset: sdlc-Darwin-arm64 }
+          - { os: macos-latest, target: x86_64-apple-darwin, asset: sdlc-Darwin-x86_64 }  # cross-compiled: the Intel runners are retired
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, asset: sdlc-Linux-x86_64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, asset: sdlc-Linux-aarch64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          targets: ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked -p sdlc --target ${{ matrix.target }}
+      - name: Name the asset
+        run: mkdir dist && cp target/${{ matrix.target }}/release/sdlc dist/${{ matrix.asset }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+
+  draft:
+    needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-      - name: Create v<version> from plugin/.claude-plugin/plugin.json when it has no release yet
+          ref: ${{ github.event.pull_request.head.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum sdlc-* > ../plugin/bin/SHA256SUMS
+      - name: Draft release with the assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(jq -r .version plugin/.claude-plugin/plugin.json)
+          # Only a draft may take assets: installed v$V trees checksum against what a published release holds.
+          if draft=$(gh release view "v$V" --json isDraft -q .isDraft 2>/dev/null); then
+            [ "$draft" = true ] || { echo "::error::v$V is already published; bump the version before building its assets"; exit 1; }
+          else
+            gh release create "v$V" --draft --title "v$V" --notes-file CHANGELOG.md
+          fi
+          gh release upload "v$V" dist/sdlc-* plugin/bin/SHA256SUMS --clobber
+      - name: Commit the checksums into the PR
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          git diff --quiet plugin/bin/SHA256SUMS && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qm "chore: release checksums" plugin/bin/SHA256SUMS
+          git push origin "HEAD:$HEAD_REF"
+
+  publish:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag the merge commit and publish the draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          version=$(python3 -c 'import json; print(json.load(open("plugin/.claude-plugin/plugin.json"))["version"])')
-          tag="v$version"
-          if gh release view "$tag" >/dev/null 2>&1; then echo "$tag already released"; exit 0; fi
-          previous=$(gh release list --limit 1 --json tagName --jq '.[0].tagName // empty')
-          gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --generate-notes --latest ${previous:+--notes-start-tag "$previous"}
+          V=$(jq -r .version plugin/.claude-plugin/plugin.json)
+          # No release at all (a merge that skipped the release PR build) fails here, loudly.
+          draft=$(gh release view "v$V" --json isDraft -q .isDraft)
+          if [ "$draft" = false ]; then echo "v$V already released"; exit 0; fi
+          gh release edit "v$V" --draft=false --target "$GITHUB_SHA"
