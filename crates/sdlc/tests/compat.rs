@@ -44,3 +44,42 @@ fn bundle_frontmatter_bytes_match() {
     }
     assert!(checked >= 7, "{checked}");
 }
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+}
+
+fn git(args: &[&str]) -> String {
+    let out = std::process::Command::new("git").args(args).current_dir(repo_root()).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Hits that are not a call: the graph output directory and fixture names, the recorded Python baseline, the markers that
+/// recognise a pre-1.0 install, and the code graph's support for parsing a project's Python sources.
+fn allowed(line: &str) -> bool {
+    let word = regex::Regex::new(r"\b(uv|uvx|python3?|graphify|bandit)\b").unwrap();
+    let stripped = line.replace("graphify-out", "").replace("graphify-graph", "").replace("bench-python", "").replace("tree-sitter-python", "");
+    !word.is_match(&stripped) || line.contains("LEGACY_GRAPHIFY") || line.contains("GRAPHIFY_SKIP_HOOK") || line.starts_with("crates/sdlc/src/graph.rs:")
+}
+
+#[test]
+fn no_python_or_shell_tracked() {
+    assert_eq!(git(&["ls-files", "*.py", "*.sh"]).trim(), "", "Python and shell files are gone");
+    let hits = git(&[
+        "grep",
+        "-nwE",
+        "uv|uvx|python3?|graphify|bandit",
+        "--",
+        ":!sdlc",
+        ":!CHANGELOG.md",
+        ":!reports",
+        ":!crates/sdlc/tests",
+        ":!README.md",
+        ":!CLAUDE.md",
+        ":!AGENTS.md",
+        ":!plugin/README.md",
+        ":!diagrams",
+    ]);
+    let left: Vec<&str> = hits.lines().filter(|l| !allowed(l)).collect();
+    assert!(left.is_empty(), "files still call the old tools:\n{}", left.join("\n"));
+}

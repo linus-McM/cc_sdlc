@@ -1,5 +1,5 @@
-//! Dev and CI tasks. `bench-hooks` times each hook event on a fixture repo; `capture-fixtures` records what the
-//! Python runtime writes, so the Rust port can be checked against it after Python is gone.
+//! Dev and CI tasks: `bench-hooks` times each hook event of a binary on a fixture repo, `parity` walks two binaries through
+//! every stage and diffs their verdicts, `bump` and `gen-launcher` keep the version and the launcher line in step.
 
 use regex::Regex;
 use serde_json::{Value, json};
@@ -93,49 +93,17 @@ pub fn payload(root: &Path, event: &str) -> Value {
 /// How each event is started.
 #[derive(Debug, Clone)]
 pub enum Runner {
-    /// The commands in a hooks.json, run through `sh -c` as Claude Code runs them; post-commit is the Python
-    /// post-commit work (Graphify's rebuild, then `sdlc knowledge refresh`).
-    Hooks { hooks: PathBuf, plugin: PathBuf },
     /// The Rust binary: `<bin> hook <event>`.
     Bin(PathBuf),
     /// A shell line with `{event}` substituted (tests).
     Shell(String),
 }
 
-const MATCHERS: &[(&str, &str, &str)] = &[
-    ("pre-edit", "PreToolUse", "Edit|Write|MultiEdit"),
-    ("pre-bash", "PreToolUse", "Bash"),
-    ("post-edit", "PostToolUse", "Edit|Write|MultiEdit"),
-    ("post-bash", "PostToolUse", "Bash"),
-];
-
 impl Runner {
     fn line(&self, event: &str) -> io::Result<String> {
         match self {
             Runner::Shell(line) => Ok(line.replace("{event}", event)),
             Runner::Bin(bin) => Ok(format!("'{}' hook {event}", bin.display())),
-            Runner::Hooks { plugin, .. } if event == "post-commit" => {
-                Ok(format!("graphify update . >/dev/null && uv run --no-project '{}/scripts/sdlc.py' knowledge refresh", plugin.display()))
-            }
-            Runner::Hooks { hooks, .. } => {
-                let doc: Value = serde_json::from_str(&fs::read_to_string(hooks)?).map_err(io::Error::other)?;
-                let (_, kind, matcher) = MATCHERS.iter().find(|(e, _, _)| *e == event).ok_or_else(|| io::Error::other(format!("unknown event {event}")))?;
-                doc["hooks"][kind]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|entry| entry["matcher"] == *matcher)
-                    .and_then(|entry| entry["hooks"][0]["command"].as_str())
-                    .map(str::to_owned)
-                    .ok_or_else(|| io::Error::other(format!("{} has no {kind} {matcher} hook", hooks.display())))
-            }
-        }
-    }
-
-    fn plugin(&self) -> PathBuf {
-        match self {
-            Runner::Hooks { plugin, .. } => plugin.clone(),
-            _ => repo_root().join("plugin"),
         }
     }
 }
@@ -148,7 +116,7 @@ fn time_once(runner: &Runner, root: &Path, event: &str) -> io::Result<f64> {
     let mut child = Command::new("sh")
         .args(["-c", &line])
         .current_dir(root)
-        .env("CLAUDE_PLUGIN_ROOT", runner.plugin())
+        .env("CLAUDE_PLUGIN_ROOT", repo_root().join("plugin"))
         .env("CLAUDE_PROJECT_DIR", root)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -225,38 +193,23 @@ pub fn table(baseline: Option<&Report>, current: &Report) -> String {
     out
 }
 
-// --- capture-fixtures: the Python runtime's output, kept for the compat tests ---
-
-const FAKE_UV: &str = r##"#!/bin/sh
-echo "uv $*" >> "$(dirname "$0")/calls.log"
-if [ "$1 $2 $3" = "tool install graphifyy" ]; then cp "$(dirname "$0")/graphify.hidden" "$(dirname "$0")/graphify"; fi"##;
-const FAKE_GRAPHIFY: &str = r##"#!/bin/sh
-BIN=$(dirname "$0")
-echo "graphify $*" >> "$BIN/calls.log"
-case "$1 $2" in
-  "install --platform") mkdir -p "$CLAUDE_CONFIG_DIR/skills/graphify" && echo skill > "$CLAUDE_CONFIG_DIR/skills/graphify/SKILL.md" ;;
-  "hook status") if grep -q graphify-hook-start .git/hooks/post-commit 2>/dev/null; then echo "post-commit: installed"; else echo "post-commit: not installed"; fi ;;
-  "hook install") mkdir -p .git/hooks; printf '#!/bin/sh\n# graphify-hook-start\necho graphify\n# graphify-hook-end\n' >> .git/hooks/post-commit; chmod +x .git/hooks/post-commit; echo installed ;;
-  "update .") mkdir -p graphify-out; sed "s/__COMMIT__/$(git rev-parse HEAD)/" "$BIN/graph.template.json" > graphify-out/graph.json; : > graphify-out/GRAPH_REPORT.md; : > graphify-out/graph.html; echo updated ;;
-  "god-nodes --top") echo '[{"id": "src_app_core_run", "label": "run()", "degree": 3}, {"id": "src_web_api_get", "label": "get()", "degree": 2}]' ;;
-  *) echo "fake graphify: $*" >&2; exit 1 ;;
-esac"##;
+// --- the stage walk the parity check runs against two binaries ---
 
 const BODIES: &[(&str, &[(&str, &str)])] = &[
     ("intent.md", &[("Problem", "p"), ("Proposed outcome", "o"), ("Affected users and systems", "u"), ("Constraints", "c"), ("Open questions", "none")]),
-    ("spec.md", &[("Requirements", "1. r"), ("Design", "d"), ("Concerns", "none"), ("Open questions", "none"), ("Proof", "tests/test_feat.py")]),
+    ("spec.md", &[("Requirements", "1. r"), ("Design", "d"), ("Concerns", "none"), ("Open questions", "none"), ("Proof", "tests/test_feat.rs")]),
     (
         "plan.md",
         &[
-            ("Files that change", "- src/feat.py (new)\n- tests/test_feat.py (new)"),
+            ("Files that change", "- src/feat.rs (new)\n- tests/test_feat.rs (new)"),
             ("Order of work", "1. failing test, then implement (R1)"),
             ("Risks", "none"),
-            ("Proof", "tests/test_feat.py passes"),
+            ("Proof", "tests/test_feat.rs passes"),
         ],
     ),
 ];
 
-/// conftest.fill: each named section's body replaced.
+/// Each named section's body replaced.
 pub fn fill(text: &str, sections: &[(&str, &str)]) -> String {
     let mut out = text.to_owned();
     for (heading, body) in sections {
@@ -266,62 +219,34 @@ pub fn fill(text: &str, sections: &[(&str, &str)]) -> String {
     out
 }
 
-const REVIEW_OK: &str = "# Review\n\n## Bugs\n- none\n\n## Security\n- none\n\n## Compliance\n- R1: met, tests/test_feat.py\n";
+const REVIEW_OK: &str = "# Review\n\n## Bugs\n- none\n\n## Security\n- none\n\n## Compliance\n- R1: met, tests/test_feat.rs\n";
 
-/// A runtime to walk: the command prefix that runs `sdlc <stage> <action>`, and whether the knowledge layer is on.
+/// A runtime to walk: the binary that runs `sdlc <stage> <action>`.
 pub struct Runtime {
-    pub prefix: Vec<String>,
-    pub knowledge: bool,
+    pub bin: PathBuf,
 }
 
-impl Runtime {
-    /// The Python launcher, through uv (what the plugin ran before 1.0).
-    pub fn python(knowledge: bool) -> io::Result<Self> {
-        let uv = String::from_utf8_lossy(&Command::new("sh").args(["-c", "command -v uv"]).output()?.stdout).trim().to_owned();
-        let script = repo_root().join("plugin/scripts/sdlc.py").to_string_lossy().into_owned();
-        Ok(Self { prefix: vec![uv, "run".into(), "--no-project".into(), "--python".into(), ">=3.11".into(), script], knowledge })
-    }
-
-    /// The Rust binary.
-    pub fn rust(bin: &Path, knowledge: bool) -> Self {
-        Self { prefix: vec![bin.to_string_lossy().into_owned()], knowledge }
-    }
-}
-
-struct Py<'a> {
+struct Walker<'a> {
     runtime: &'a Runtime,
     root: PathBuf,
-    plugin: PathBuf,
-    path: String,
     home: PathBuf,
     log: Vec<Value>,
 }
 
-impl Py<'_> {
+impl Walker<'_> {
     fn sdlc(&mut self, argv: &[&str]) -> io::Result<Value> {
-        let mut cmd = Command::new(&self.runtime.prefix[0]);
-        cmd.args(&self.runtime.prefix[1..]).args(argv).current_dir(&self.root);
-        cmd.env("PATH", &self.path)
-            .env("HOME", &self.home)
-            .env("CLAUDE_CONFIG_DIR", self.home.join(".claude"))
-            .env("GRAPHIFY_SKIP_HOOK", "1")
-            .env("SDLC_SKIP_HOOK", "1");
-        cmd.env("CLAUDE_PLUGIN_ROOT", &self.plugin);
-        for key in ["SDLC_DOCS", "SDLC_WORKFLOWS", "SDLC_CHECKPOINT", "SDLC_PACKS", "SDLC_SIMPLIFY"] {
+        let mut cmd = Command::new(&self.runtime.bin);
+        cmd.args(argv).current_dir(&self.root).env("HOME", &self.home).env("CLAUDE_CONFIG_DIR", self.home.join(".claude")).env("SDLC_SKIP_HOOK", "1");
+        cmd.env("CLAUDE_PLUGIN_ROOT", repo_root().join("plugin"));
+        for key in ["SDLC_KNOWLEDGE", "SDLC_DOCS", "SDLC_WORKFLOWS", "SDLC_CHECKPOINT", "SDLC_PACKS", "SDLC_SIMPLIFY"] {
             cmd.env(key, "off");
-        }
-        if self.runtime.knowledge {
-            cmd.env_remove("SDLC_KNOWLEDGE");
-        } else {
-            cmd.env("SDLC_KNOWLEDGE", "off");
         }
         cmd.env_remove("CLAUDE_ENV_FILE").env_remove("GIT_DIR").env_remove("GIT_INDEX_FILE");
         let out = cmd.output()?;
         let text = String::from_utf8_lossy(&out.stdout);
         let verdict: Value =
             serde_json::from_str(text.trim()).map_err(|e| io::Error::other(format!("sdlc {argv:?}: {e}: {text}{}", String::from_utf8_lossy(&out.stderr))))?;
-        let shown = serde_json::to_string(&verdict).unwrap_or_default().replace(&*self.root.to_string_lossy(), "<ROOT>");
-        self.log.push(json!({"argv": argv, "verdict": serde_json::from_str::<Value>(&shown).unwrap_or(Value::Null)}));
+        self.log.push(json!({"argv": argv, "verdict": verdict}));
         Ok(verdict)
     }
 
@@ -332,98 +257,54 @@ impl Py<'_> {
     }
 }
 
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(from)? {
-        let entry = entry?;
-        let dest = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            fs::create_dir_all(&dest)?;
-            copy_tree(&entry.path(), &dest)?;
-        } else {
-            put(&dest, &fs::read_to_string(entry.path())?)?;
-        }
-    }
-    Ok(())
-}
-
-/// Walk a feature through every stage with `runtime` in a fresh repo under `scratch`; the repo root and every verdict.
+/// Walk a feature through every stage with `runtime` in a fresh repo under `scratch` (the knowledge layer off); the repo
+/// root and every verdict.
 pub fn walk(runtime: &Runtime, scratch: &Path) -> io::Result<(PathBuf, Vec<Value>)> {
     let root = scratch.join("walk");
-    let bin = scratch.join("bin");
     let home = scratch.join("home");
     fs::create_dir_all(&root)?;
     fs::create_dir_all(&home)?;
     let root = root.canonicalize()?;
-    for (name, body) in [("uv", FAKE_UV), ("graphify.hidden", FAKE_GRAPHIFY)] {
-        put(&bin.join(name), body)?;
-        run(&bin, &["chmod", "755", name])?;
-    }
-    fs::copy(repo_root().join("crates/sdlc/tests/fixtures/graphify-graph.json"), bin.join("graph.template.json"))?;
-    let git_dir = String::from_utf8_lossy(&Command::new("sh").args(["-c", "dirname \"$(command -v git)\""]).output()?.stdout).trim().to_owned();
-    let mut py =
-        Py { runtime, root: root.clone(), plugin: repo_root().join("plugin"), path: format!("{}:{git_dir}:/usr/bin:/bin", bin.display()), home, log: vec![] };
+    let mut w = Walker { runtime, root: root.clone(), home, log: vec![] };
     run(&root, &["git", "init", "-q", "-b", "main"])?;
     run(&root, &["git", "config", "user.email", "t@t"])?;
     run(&root, &["git", "config", "user.name", "t"])?;
     for (rel, text) in FIXTURE_SOURCES {
         put(&root.join(rel), text)?;
     }
-    put(&root.join(".git/info/exclude"), "bin/\nhome/\n")?;
     run(&root, &["git", "add", "-A"])?;
     run(&root, &["git", "commit", "-qm", "init"])?;
-    py.sdlc(&["plan", "new", "Feat"])?;
+    w.sdlc(&["plan", "new", "Feat"])?;
     let toml = root.join(".sdlc.toml");
     let conf = fs::read_to_string(&toml)?.replace("test = \"pytest -q\"", "test = \"test ! -f red.flag\"");
     fs::write(&toml, conf)?;
-    py.fill("intent.md")?;
-    py.sdlc(&["plan", "check"])?;
-    py.sdlc(&["plan", "accept"])?;
-    py.sdlc(&["design", "new"])?;
-    py.fill("spec.md")?;
-    py.sdlc(&["design", "accept"])?;
-    py.sdlc(&["build", "new"])?;
-    py.fill("plan.md")?;
-    py.sdlc(&["build", "check"])?;
-    py.sdlc(&["build", "accept"])?;
+    w.fill("intent.md")?;
+    w.sdlc(&["plan", "check"])?;
+    w.sdlc(&["plan", "accept"])?;
+    w.sdlc(&["design", "new"])?;
+    w.fill("spec.md")?;
+    w.sdlc(&["design", "accept"])?;
+    w.sdlc(&["build", "new"])?;
+    w.fill("plan.md")?;
+    w.sdlc(&["build", "check"])?;
+    w.sdlc(&["build", "accept"])?;
     fs::write(root.join("red.flag"), "")?;
-    py.sdlc(&["build", "red", "1: feat"])?;
+    w.sdlc(&["build", "red", "1: feat"])?;
     fs::remove_file(root.join("red.flag"))?;
-    put(&root.join("src/feat.py"), "def feat():\n    return 1\n")?;
-    put(&root.join("tests/test_feat.py"), "def test_feat():\n    pass\n")?;
-    py.sdlc(&["build", "green", "1: feat"])?;
-    py.sdlc(&["test", "run"])?;
+    put(&root.join("src/feat.rs"), "pub fn feat() -> u8 {\n    1\n}\n")?;
+    put(&root.join("tests/test_feat.rs"), "#[test]\nfn feat() {}\n")?;
+    w.sdlc(&["build", "green", "1: feat"])?;
+    w.sdlc(&["test", "run"])?;
     put(&root.join("sdlc/feat/review.md"), REVIEW_OK)?;
-    py.sdlc(&["test", "review"])?;
-    py.sdlc(&["deploy", "pr"])?;
+    w.sdlc(&["test", "review"])?;
+    w.sdlc(&["deploy", "pr"])?;
     for v in ["10", "11", "9", "10", "11", "9", "10", "10", "11", "9"] {
-        py.sdlc(&["maintain", "ingest", "latency", "--value", v])?;
+        w.sdlc(&["maintain", "ingest", "latency", "--value", v])?;
     }
-    py.sdlc(&["maintain", "watch", "latency"])?;
-    py.sdlc(&["maintain", "lesson", "retry the flaky fetch once"])?;
-    if runtime.knowledge {
-        run(&root, &["git", "add", "-A"])?;
-        run(&root, &["git", "commit", "-qm", "walk"])?;
-        run(&root, &["sh", "-c", &format!("PATH='{}' graphify update .", py.path)])?;
-        py.sdlc(&["knowledge", "refresh"])?;
-        py.sdlc(&["knowledge", "status"])?;
-    }
-    py.sdlc(&["status"])?;
-    Ok((root, py.log))
-}
-
-/// Walk a feature through every stage with the Python runtime (knowledge on, with the fake Graphify the Python tests use)
-/// and write what it produced under `out`: the sdlc/ tree, .sdlc.toml and every verdict (paths as <ROOT>).
-pub fn capture(scratch: &Path, out: &Path) -> io::Result<()> {
-    let (root, log) = walk(&Runtime::python(true)?, scratch)?;
-    let toml = root.join(".sdlc.toml");
-    if out.exists() {
-        fs::remove_dir_all(out)?;
-    }
-    copy_tree(&root.join("sdlc"), &out.join("sdlc"))?;
-    put(&out.join(".sdlc.toml"), &fs::read_to_string(&toml)?)?;
-    let lines: Vec<String> = log.iter().map(Value::to_string).collect();
-    put(&out.join("verdicts.jsonl"), &(lines.join("\n") + "\n"))?;
-    Ok(())
+    w.sdlc(&["maintain", "watch", "latency"])?;
+    w.sdlc(&["maintain", "lesson", "retry the flaky fetch once"])?;
+    w.sdlc(&["status"])?;
+    Ok((root, w.log))
 }
 
 /// Comparing the two runtimes' verdicts on the same walk.
@@ -641,7 +522,6 @@ pub mod launcher {
         let mut written = vec![hooks];
         let sentence = Regex::new(r"Run every `sdlc` call as `[^\n]*? from the project root(?: \(the SessionStart hook installs that binary;[^\n]*?\))?\.")
             .expect("valid");
-        let allowed = Regex::new(r"Bash\(uv run \*\)").expect("valid");
         let commands = root.join("plugin/commands");
         let mut files: Vec<PathBuf> =
             std::fs::read_dir(&commands).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "md")).collect();
@@ -650,7 +530,6 @@ pub mod launcher {
         for path in files {
             let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
             let out = sentence.replace(&text, regex::NoExpand(&new));
-            let out = allowed.replace_all(&out, regex::NoExpand(&format!("Bash({BINARY} *)")));
             std::fs::write(&path, out.as_ref()).map_err(|e| e.to_string())?;
             written.push(path);
         }
