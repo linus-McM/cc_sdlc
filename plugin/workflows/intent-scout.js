@@ -17,7 +17,7 @@ const PACK_NOTE = args && args.pack
     'Read outside it only to follow a lead, and say when you do. '
   : ''
 const GROUND = PACK_NOTE + `Idea: "${title}" (sdlc/${slug}/intent.md holds whatever the originator has said so far). ` +
-  'Start from sdlc/knowledge/index.md when it exists and follow only the links you need; for call-graph questions run `graphify query "<question>"`. ' +
+  'Start from sdlc/knowledge/index.md when it exists and follow only the links you need; for call-graph questions read graphify-out/graph.json. ' +
   'Read-only: never edit, write or commit a file. Cite path:line for every claim; say "not found" rather than guess. ' +
   'Return only the JSON the schema asks for; never paste file or pack contents.'
 

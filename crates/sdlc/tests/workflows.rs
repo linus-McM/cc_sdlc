@@ -307,3 +307,35 @@ fn commands_read_the_gate_from_the_entry_verdict() {
         assert!(!text.contains("run `sdlc knowledge bootstrap`;"), "{stage}");
     }
 }
+
+#[test]
+fn commands_call_launcher_not_uv() {
+    let binary = "\"${CLAUDE_PLUGIN_ROOT}/bin/sdlc\"";
+    for (stage, _) in workflows::CATALOG {
+        let text = command(stage);
+        let front = text.split("---").nth(1).unwrap();
+        assert!(front.contains(&format!("Bash({binary} *)")) && !front.contains("uv run"), "{stage}: allowed-tools");
+        assert!(text.contains(&format!("Run every `sdlc` call as `{binary} ...` from the project root")), "{stage}");
+        for word in ["uv run", "sdlc.py", "graphify query", "graphify affected", "installing `uv`", "Python gate", "pure Python"] {
+            assert!(!text.contains(word), "{stage}.md still says {word:?}");
+        }
+    }
+    let plugin = plugin_dir();
+    let mut others: Vec<std::path::PathBuf> = [
+        "agents/reviewer.md",
+        "agents/verifier.md",
+        "templates/knowledge/claude-pointer.md",
+        "templates/knowledge/index.md",
+        "templates/evals/knowledge-questions.json",
+    ]
+    .iter()
+    .map(|p| plugin.join(p))
+    .collect();
+    others.extend(names().iter().map(|n| dir().join(format!("{n}.js"))));
+    for path in others {
+        let text = std::fs::read_to_string(&path).unwrap();
+        for word in ["graphify query", "graphify affected", "scripts/sdlc/", ".py"] {
+            assert!(!text.contains(word), "{} still says {word:?}", path.display());
+        }
+    }
+}

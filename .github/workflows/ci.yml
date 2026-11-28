@@ -77,7 +77,7 @@ jobs:
         env:
           LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-        run: cargo run -q -p xtask -- bump --labels "$LABELS" --base-ref "origin/$BASE_REF"
+        run: cargo run -q -p xtask -- bump --labels "$LABELS" --base-ref "origin/$BASE_REF" && cargo run -q -p xtask -- gen-launcher
       - name: Commit the bump
         run: |
           git diff --quiet && exit 0

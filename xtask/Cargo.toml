@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 regex.workspace = true
+sdlc = { path = "../crates/sdlc" }
 serde_json.workspace = true
 
 [dev-dependencies]

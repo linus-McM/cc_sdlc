@@ -158,3 +158,39 @@ fn line_has_no_uv_or_python() {
         assert!(!line.contains('\n'), "one line");
     }
 }
+
+fn plugin_version() -> String {
+    let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(common::plugin_dir().join(".claude-plugin/plugin.json")).unwrap()).unwrap();
+    manifest["version"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn hooks_json_is_launcher_only() {
+    let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(common::plugin_dir().join("hooks/hooks.json")).unwrap()).unwrap();
+    let hooks = doc["hooks"].as_object().expect("the top-level hooks key");
+    let version = plugin_version();
+    let want = [
+        ("SessionStart", None, "session-start"),
+        ("PreToolUse", Some("Edit|Write|MultiEdit"), "pre-edit"),
+        ("PreToolUse", Some("Bash"), "pre-bash"),
+        ("PostToolUse", Some("Edit|Write|MultiEdit"), "post-edit"),
+        ("PostToolUse", Some("Bash"), "post-bash"),
+    ];
+    let mut seen = 0;
+    for (kind, matcher, event) in want {
+        let entry = hooks[kind]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e.get("matcher").and_then(|m| m.as_str()) == matcher)
+            .unwrap_or_else(|| panic!("{kind} {matcher:?}"));
+        let command = entry["hooks"][0]["command"].as_str().unwrap();
+        assert_eq!(command, launcher::hook(&version, event), "{kind} {matcher:?}");
+        for word in ["uv", "grep", "case ", "if ", "python", ".py"] {
+            assert!(!command.contains(word), "{word:?} in the {event} hook");
+        }
+        seen += 1;
+    }
+    assert_eq!(hooks.values().map(|v| v.as_array().unwrap().len()).sum::<usize>(), seen, "no other hooks");
+    assert!(env!("CARGO_PKG_VERSION") == version, "the binary and plugin.json carry one version");
+}

@@ -66,6 +66,12 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("bench-hooks") => bench_hooks(&args[1..]),
         Some("parity") => run_parity(),
+        Some("gen-launcher") => xtask::launcher::write(&repo_root()).map(|files| {
+            for f in files {
+                println!("{}", f.strip_prefix(repo_root()).unwrap_or(&f).display());
+            }
+            true
+        }),
         Some("bump") => {
             let (code, out) = xtask::bump::main(&args[1..]);
             print!("{out}");
@@ -75,7 +81,7 @@ fn main() -> ExitCode {
             let out = flag(&args, "--out").map_or_else(|| repo_root().join("crates/sdlc/tests/fixtures/legacy"), PathBuf::from);
             scratch().and_then(|dir| capture(&dir, &out).map(|()| dir)).map(|dir| std::fs::remove_dir_all(dir).is_ok() || true).map_err(|e| e.to_string())
         }
-        _ => Err("usage: xtask <bump [--part P] [--labels L] [--base V | --base-ref REF] | parity | bench-hooks [--runs N] [--bin PATH] [--baseline FILE] [--out FILE] | capture-fixtures [--out DIR]>".into()),
+        _ => Err("usage: xtask <gen-launcher | bump [--part P] [--labels L] [--base V | --base-ref REF] | parity | bench-hooks [--runs N] [--bin PATH] [--baseline FILE] [--out FILE] | capture-fixtures [--out DIR]>".into()),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,

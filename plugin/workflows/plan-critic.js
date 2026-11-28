@@ -16,7 +16,7 @@ const PACK_NOTE = args && args.pack
     'Read outside it only to follow a lead, and say when you do. '
   : ''
 const GROUND = PACK_NOTE + `Read sdlc/${slug}/spec.md (accepted) and sdlc/${slug}/plan.md (draft), CLAUDE.md, and the files plan.md names. ` +
-  'For blast radius run `graphify affected "<symbol>"` or `graphify query` when graphify-out/ exists, else grep. ' +
+  'For blast radius read the `calls` links in graphify-out/graph.json when it exists, else grep. ' +
   'Read-only: never edit, write or commit a file. ' +
   'Return only the JSON the schema asks for; never paste file or pack contents.'
 

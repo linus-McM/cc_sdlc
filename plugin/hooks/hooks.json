@@ -1,15 +1,59 @@
 {
   "hooks": {
     "SessionStart": [
-      { "hooks": [{ "type": "command", "command": "[ -f \"${CLAUDE_PROJECT_DIR:-.}/.sdlc.toml\" ] || exit 0; P=\"${CLAUDE_PLUGIN_ROOT}/scripts/hook.py\"; export PATH=\"$HOME/.local/bin:$PATH\"; if ! command -v uv >/dev/null 2>&1; then printf '%s\\n' '{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"sdlc: uv is not installed; the /sdlc commands need it. Ask the user before installing it (https://docs.astral.sh/uv/getting-started/installation/).\"}}'; exit 0; fi; exec uv run --no-project \"$P\" session-start", "timeout": 60 }] }
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; A=\"sdlc-$(uname -s)-$(uname -m)\"; [ \"$(\"$D/sdlc\" --version 2>/dev/null)\" = \"sdlc 1.0.0\" ] || (cd \"$D\" && curl -fsSL -o \"$A\" \"https://github.com/linus-McM/cc_sdlc/releases/download/v1.0.0/$A\" && [ \"$(shasum -a 256 \"$A\" 2>/dev/null || sha256sum \"$A\")\" = \"$(sed -n \"/  $A\\$/p\" SHA256SUMS)\" ] && chmod 755 \"$A\" && mv -f \"$A\" sdlc) || { rm -f \"$D/$A\"; printf '%s\\n' '{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"sdlc: the sdlc binary for this host could not be installed (download or checksum failed); the /sdlc commands and hooks are off until it is.\"}}'; exit 0; }; exec \"$D/sdlc\" hook session-start",
+            "timeout": 60
+          }
+        ]
+      }
     ],
     "PreToolUse": [
-      { "matcher": "Edit|Write|MultiEdit", "hooks": [{ "type": "command", "command": "[ -f \"${CLAUDE_PROJECT_DIR:-.}/.sdlc.toml\" ] || exit 0; P=\"${CLAUDE_PLUGIN_ROOT}/scripts/hook.py\"; export PATH=\"$HOME/.local/bin:$PATH\"; exec uv run --no-project \"$P\" pre-edit", "timeout": 10 }] },
-      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "[ -f \"${CLAUDE_PROJECT_DIR:-.}/.sdlc.toml\" ] || exit 0; I=$(cat); T=\"${CLAUDE_PROJECT_DIR:-.}/.sdlc.toml\"; if ! printf '%s' \"$I\" | grep -qi deploy && ! grep -E \"command[[:space:]]*=\" \"$T\" | grep -Evq \"command[[:space:]]*=[[:space:]]*(\\\"\\\"|'')[[:space:]]*(#.*)?\\$\"; then exit 0; fi; P=\"${CLAUDE_PLUGIN_ROOT}/scripts/hook.py\"; export PATH=\"$HOME/.local/bin:$PATH\"; printf '%s' \"$I\" | exec uv run --no-project \"$P\" pre-bash", "timeout": 10 }] }
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; A=\"sdlc-$(uname -s)-$(uname -m)\"; [ \"$(\"$D/sdlc\" --version 2>/dev/null)\" = \"sdlc 1.0.0\" ] || (cd \"$D\" && curl -fsSL -o \"$A\" \"https://github.com/linus-McM/cc_sdlc/releases/download/v1.0.0/$A\" && [ \"$(shasum -a 256 \"$A\" 2>/dev/null || sha256sum \"$A\")\" = \"$(sed -n \"/  $A\\$/p\" SHA256SUMS)\" ] && chmod 755 \"$A\" && mv -f \"$A\" sdlc) || { rm -f \"$D/$A\"; exit 0; }; exec \"$D/sdlc\" hook pre-edit",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; A=\"sdlc-$(uname -s)-$(uname -m)\"; [ \"$(\"$D/sdlc\" --version 2>/dev/null)\" = \"sdlc 1.0.0\" ] || (cd \"$D\" && curl -fsSL -o \"$A\" \"https://github.com/linus-McM/cc_sdlc/releases/download/v1.0.0/$A\" && [ \"$(shasum -a 256 \"$A\" 2>/dev/null || sha256sum \"$A\")\" = \"$(sed -n \"/  $A\\$/p\" SHA256SUMS)\" ] && chmod 755 \"$A\" && mv -f \"$A\" sdlc) || { rm -f \"$D/$A\"; exit 0; }; exec \"$D/sdlc\" hook pre-bash",
+            "timeout": 10
+          }
+        ]
+      }
     ],
     "PostToolUse": [
-      { "matcher": "Edit|Write|MultiEdit", "hooks": [{ "type": "command", "command": "[ -f \"${CLAUDE_PROJECT_DIR:-.}/.sdlc.toml\" ] || exit 0; P=\"${CLAUDE_PLUGIN_ROOT}/scripts/hook.py\"; export PATH=\"$HOME/.local/bin:$PATH\"; exec uv run --no-project \"$P\" post-edit", "timeout": 10 }] },
-      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "[ -f \"${CLAUDE_PROJECT_DIR:-.}/.sdlc.toml\" ] || exit 0; I=$(cat); case \"$I\" in *commit*) ;; *) exit 0 ;; esac; P=\"${CLAUDE_PLUGIN_ROOT}/scripts/hook.py\"; export PATH=\"$HOME/.local/bin:$PATH\"; printf '%s' \"$I\" | exec uv run --no-project \"$P\" post-bash", "timeout": 10 }] }
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; A=\"sdlc-$(uname -s)-$(uname -m)\"; [ \"$(\"$D/sdlc\" --version 2>/dev/null)\" = \"sdlc 1.0.0\" ] || (cd \"$D\" && curl -fsSL -o \"$A\" \"https://github.com/linus-McM/cc_sdlc/releases/download/v1.0.0/$A\" && [ \"$(shasum -a 256 \"$A\" 2>/dev/null || sha256sum \"$A\")\" = \"$(sed -n \"/  $A\\$/p\" SHA256SUMS)\" ] && chmod 755 \"$A\" && mv -f \"$A\" sdlc) || { rm -f \"$D/$A\"; exit 0; }; exec \"$D/sdlc\" hook post-edit",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; A=\"sdlc-$(uname -s)-$(uname -m)\"; [ \"$(\"$D/sdlc\" --version 2>/dev/null)\" = \"sdlc 1.0.0\" ] || (cd \"$D\" && curl -fsSL -o \"$A\" \"https://github.com/linus-McM/cc_sdlc/releases/download/v1.0.0/$A\" && [ \"$(shasum -a 256 \"$A\" 2>/dev/null || sha256sum \"$A\")\" = \"$(sed -n \"/  $A\\$/p\" SHA256SUMS)\" ] && chmod 755 \"$A\" && mv -f \"$A\" sdlc) || { rm -f \"$D/$A\"; exit 0; }; exec \"$D/sdlc\" hook post-bash",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

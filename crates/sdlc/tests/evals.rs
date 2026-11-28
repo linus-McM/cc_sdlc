@@ -60,3 +60,10 @@ fn installed_legacy_workflow_reported() {
         json!({"workflows": [".github/workflows/agent-evals.yml"], "next": "replace the Python call with the plugin launcher from templates/agent-evals.yml"})
     );
 }
+
+#[test]
+fn agent_evals_template_calls_binary() {
+    let text = std::fs::read_to_string(common::plugin_dir().join("templates/agent-evals.yml")).unwrap();
+    assert!(text.contains("run: \"$SDLC_PLUGIN/bin/sdlc\" test evals"), "{text}");
+    assert!(!text.contains("python") && !text.contains("sdlc.py"));
+}
