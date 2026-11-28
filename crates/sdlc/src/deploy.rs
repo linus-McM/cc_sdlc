@@ -81,7 +81,7 @@ pub fn rehearse(ctx: &Ctx, feature: &Path) -> Res {
     }
     let prefix = project::git(ctx, &["rev-parse", "--show-prefix"]);
     let tmp = scratch_dir();
-    std::fs::create_dir_all(&tmp).or_else(|e| fail(format!("cannot create {}: {e}", tmp.display())))?;
+    project::make_dir(&tmp)?;
     let tmp_s = tmp.to_string_lossy().into_owned();
     let added = project::run_git(ctx, &["worktree", "add", "--detach", &tmp_s, "HEAD"]);
     if added.code != 0 {
@@ -145,24 +145,19 @@ pub fn knowledge_diff(ctx: &Ctx) -> Res<String> {
     Ok(if stat.is_empty() { format!("no knowledge changes under {bundle} against main") } else { format!("```\n{stat}\n```") })
 }
 
-fn shown(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
-    }
-}
-
 pub fn pr_body(ctx: &Ctx, feature: &Path) -> Res {
     let intent = project::read_text(&feature.join("intent.md"))?;
     let rep = testing::report(feature)?.unwrap_or_else(|| json!({}));
     let (important, nits) = match testing::findings(feature) {
-        Ok((counts, _)) => (shown(&counts["important"]), shown(&counts["nits"])),
+        Ok((counts, _)) => (pyjson::str_of(&counts["important"]), pyjson::str_of(&counts["nits"])),
         Err(_) => ("?".into(), "?".into()),
     };
     let deviations: Map<String, Value> = build::deviations(feature)?;
     let mut dev_lines: Vec<String> = deviations
         .iter()
-        .map(|(kind, items)| format!("- {}: {}", kind.replace('_', " "), items.as_array().into_iter().flatten().map(shown).collect::<Vec<_>>().join(", ")))
+        .map(|(kind, items)| {
+            format!("- {}: {}", kind.replace('_', " "), items.as_array().into_iter().flatten().map(pyjson::str_of).collect::<Vec<_>>().join(", "))
+        })
         .collect();
     if dev_lines.is_empty() {
         dev_lines.push("- none".into());
@@ -172,7 +167,7 @@ pub fn pr_body(ctx: &Ctx, feature: &Path) -> Res {
         documents.push("- none".into());
     }
     let passed = if project::truthy(rep.get("passed")) { "passed" } else { "missing/failed" };
-    let cycles = rep.get("cycles").map_or("0".into(), shown);
+    let cycles = rep.get("cycles").map_or("0".into(), pyjson::str_of);
     let plan = project::read_text(&feature.join("plan.md"))?;
     let mut lines: Vec<String> = vec![
         format!("## {}", a::title(&intent)),

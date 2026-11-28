@@ -11,8 +11,14 @@ const MIN_HISTORY: usize = 5;
 const SPAN: usize = 8;
 pub const SIDES: &[(&str, &[f64])] = &[("both", &[1.0, -1.0]), ("high", &[1.0]), ("low", &[-1.0])];
 
-fn default_band() -> Map<String, Value> {
-    project::verdict(json!({"window": 30, "tiers": ["log", "diagnose", "propose"], "bad": "both"}))
+/// A metric's band: the defaults (window 30, tiers log/diagnose/propose at 1, 2 and 3 sigma, both sides bad) with its
+/// bands.toml entry laid over them.
+pub fn band(entry: Option<&Value>) -> Map<String, Value> {
+    let mut band = project::verdict(json!({"window": 30, "tiers": ["log", "diagnose", "propose"], "bad": "both"}));
+    if let Some(Value::Object(custom)) = entry {
+        band.extend(custom.clone());
+    }
+    band
 }
 
 fn sides(bad: &str) -> &'static [f64] {
@@ -92,10 +98,7 @@ pub fn watch(ctx: &Ctx, metric: Option<&str>) -> Res {
     let cfg = bands(ctx)?;
     let mut results = vec![];
     for (name, values) in readings(ctx, metric)? {
-        let mut band = default_band();
-        if let Some(Value::Object(custom)) = cfg.get(&name) {
-            band.extend(custom.clone());
-        }
+        let band = band(cfg.get(&name));
         let window = band["window"].as_u64().unwrap_or(30) as usize;
         let level = tier(&values, window, band["bad"].as_str().unwrap_or("both"));
         let action = if level == 0 { "none".to_owned() } else { band["tiers"][usize::from(level) - 1].as_str().unwrap_or("none").to_owned() };

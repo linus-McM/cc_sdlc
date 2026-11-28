@@ -417,9 +417,14 @@ pub fn read_text(path: &Path) -> Res<String> {
     fs::read_to_string(path).or_else(|e| fail(format!("cannot read {}: {e}", path.display())))
 }
 
+/// `mkdir -p`, as a verdict on failure.
+pub fn make_dir(dir: &Path) -> Res<()> {
+    fs::create_dir_all(dir).or_else(|e| fail(format!("cannot create {}: {e}", dir.display())))
+}
+
 pub fn write_text(path: &Path, text: &str) -> Res<()> {
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).or_else(|e| fail(format!("cannot create {}: {e}", dir.display())))?;
+        make_dir(dir)?;
     }
     fs::write(path, text).or_else(|e| fail(format!("cannot write {}: {e}", path.display())))
 }
@@ -436,13 +441,14 @@ pub fn read_jsonl(path: &Path) -> Res<Vec<Value>> {
 
 pub fn append_jsonl(path: &Path, row: &Value) -> Res<()> {
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).or_else(|e| fail(format!("cannot create {}: {e}", dir.display())))?;
+        make_dir(dir)?;
     }
     let mut fh = fs::OpenOptions::new().create(true).append(true).open(path).or_else(|e| fail(format!("cannot write {}: {e}", path.display())))?;
     writeln!(fh, "{}", pyjson::dumps(row)).or_else(|e| fail(format!("cannot write {}: {e}", path.display())))
 }
 
-fn file_name(path: &Path) -> String {
+/// A path's last component as a string (empty for none).
+pub fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
@@ -497,6 +503,62 @@ pub fn truthy(v: Option<&Value>) -> bool {
 /// A config list of strings.
 pub fn strings(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default()
+}
+
+/// A layer is on unless its `SDLC_<NAME>=off` switch is set or its config key (`[section] key`) is false.
+pub fn layer_on(ctx: &Ctx, switch: &str, key: &[&str]) -> Res<bool> {
+    Ok(!ctx.env.off(switch) && truthy(get(&config(ctx)?, key)))
+}
+
+/// The last `n` characters of `text`.
+pub fn tail(text: &str, n: usize) -> String {
+    let skip = text.chars().count().saturating_sub(n);
+    text.chars().skip(skip).collect()
+}
+
+/// A regex compiled once per process: the hooks and the graph match the same patterns over many files.
+pub fn regex(pattern: &str) -> regex::Regex {
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, regex::Regex>>> = std::sync::LazyLock::new(Default::default);
+    let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.entry(pattern.to_owned()).or_insert_with(|| regex::Regex::new(pattern).expect("a valid pattern")).clone()
+}
+
+/// Python's `shlex.quote`.
+pub fn shell_quote(s: &str) -> String {
+    if s.is_empty() {
+        return "''".into();
+    }
+    if s.chars().all(|c| c.is_ascii_alphanumeric() || "@%+=:,./-_".contains(c)) {
+        return s.to_owned();
+    }
+    format!("'{}'", s.replace('\'', "'\"'\"'"))
+}
+
+/// The per-worktree git dir, read from `.git` without spawning git (hooks run on every edit).
+pub fn git_dir(root: &Path) -> Option<PathBuf> {
+    let dot = root.join(".git");
+    if dot.is_dir() {
+        return Some(dot);
+    }
+    let text = fs::read_to_string(&dot).ok()?;
+    let line = text.trim().strip_prefix("gitdir:")?;
+    root.join(line.trim()).canonicalize().ok()
+}
+
+/// The git dir shared by every worktree of the repository checked out at `root`.
+pub fn common_dir(root: &Path) -> Option<PathBuf> {
+    let base = git_dir(root)?;
+    let dir = fs::read_to_string(base.join("commondir")).map_or_else(|_| base.clone(), |t| base.join(t.trim()));
+    dir.canonicalize().ok()
+}
+
+/// A config value that becomes a path under the project: letters, digits, `.`, `_`, `-` and `/`, no `..`, no trailing `/`.
+pub fn relative_dir(label: &str, value: &str) -> Res<()> {
+    let ok = regex(r"^[A-Za-z0-9._][A-Za-z0-9._/-]*$").is_match(value) && !value.split('/').any(|p| p == "..") && !value.ends_with('/');
+    if ok {
+        return Ok(());
+    }
+    fail(format!("{label} {} must be a relative path made of letters, digits, `.`, `_`, `-` and `/`, without `..`", crate::pyjson::repr(value)))
 }
 
 #[cfg(test)]

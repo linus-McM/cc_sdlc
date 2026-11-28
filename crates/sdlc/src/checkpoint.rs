@@ -12,7 +12,7 @@ pub fn skipped() -> Verdict {
 }
 
 pub fn enabled(ctx: &Ctx) -> Res<bool> {
-    Ok(!ctx.env.off("SDLC_CHECKPOINT") && project::truthy(project::get(&project::config(ctx)?, &["checkpoint", "enabled"])))
+    project::layer_on(ctx, "SDLC_CHECKPOINT", &["checkpoint", "enabled"])
 }
 
 /// Changed files under the SDLC home directory or `[checkpoint] paths`; git-ignored files never appear.
@@ -34,12 +34,12 @@ pub fn busy(ctx: &Ctx) -> bool {
 /// a produced directory (the knowledge bundle) is named by its path and everything outside it is an extra.
 pub fn subject(ctx: &Ctx, stage: &str, action: &str, produced: &Path, files: &[String]) -> String {
     let parent = produced.parent().unwrap_or(produced);
-    let scope = if parent != project::home(ctx) { parent.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() } else { String::new() };
+    let scope = if parent != project::home(ctx) { project::file_name(parent) } else { String::new() };
     let rel = project::rel(ctx, produced);
     let (name, extras) = if produced.is_dir() {
         (rel.clone(), files.iter().filter(|f| !f.starts_with(&format!("{rel}/"))).count())
     } else {
-        (produced.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), files.len() - usize::from(files.contains(&rel)))
+        (project::file_name(produced), files.len() - usize::from(files.contains(&rel)))
     };
     let tail = if extras > 0 { format!(" (+{extras} file{})", if extras > 1 { "s" } else { "" }) } else { String::new() };
     let scope = if scope.is_empty() { String::new() } else { format!("({scope})") };
@@ -52,8 +52,8 @@ pub fn commit(ctx: &Ctx, stage: &str, action: &str, produced: &Path, silent: boo
     if !enabled(ctx)? {
         return Ok(skipped());
     }
-    if busy(ctx) {
-        return Ok(verdict(json!({"ok": true, "committed": false, "reason": "a merge, rebase, cherry-pick or revert is in progress"})));
+    if let Some(skip) = deferred(ctx) {
+        return Ok(skip);
     }
     let files = pending(ctx)?;
     if files.is_empty() {
@@ -61,13 +61,34 @@ pub fn commit(ctx: &Ctx, stage: &str, action: &str, produced: &Path, silent: boo
     }
     let message = subject(ctx, stage, action, produced, &files);
     let env: &[(&str, &str)] = if silent { &[("SDLC_SKIP_HOOK", "1"), ("GRAPHIFY_SKIP_HOOK", "1")] } else { &[] };
+    commit_files(ctx, &files, &message, Commit { hooks: false, env, stdout_fallback: false })?;
+    Ok(verdict(json!({"ok": true, "committed": true, "message": message, "files": files})))
+}
+
+/// The skipped verdict while a merge, rebase, cherry-pick or revert is in progress; None when a commit may run.
+pub fn deferred(ctx: &Ctx) -> Option<Verdict> {
+    busy(ctx).then(|| verdict(json!({"ok": true, "committed": false, "reason": "a merge, rebase, cherry-pick or revert is in progress"})))
+}
+
+/// How a pathspec commit runs: with the project's own commit hooks or not, extra env, and whether a failure's last line
+/// may come from stdout when stderr is empty.
+pub struct Commit<'a> {
+    pub hooks: bool,
+    pub env: &'a [(&'a str, &'a str)],
+    pub stdout_fallback: bool,
+}
+
+/// `git add -- files` then `git commit -m message -- files`; a failure is a refusal naming the git step and its last line.
+pub fn commit_files(ctx: &Ctx, files: &[String], message: &str, how: Commit) -> Res<()> {
     let names: Vec<&str> = files.iter().map(String::as_str).collect();
-    for argv in [[&["git", "add", "--"][..], &names].concat(), [&["git", "commit", "--no-verify", "-m", message.as_str(), "--"][..], &names].concat()] {
-        let out = project::run_cmd(ctx, &argv, Opts { env, ..Opts::default() });
+    let verify: &[&str] = if how.hooks { &[] } else { &["--no-verify"] };
+    for argv in [[&["git", "add", "--"][..], &names].concat(), [&["git", "commit"][..], verify, &["-m", message, "--"], &names].concat()] {
+        let out = project::run_cmd(ctx, &argv, Opts { env: how.env, ..Opts::default() });
         if out.code != 0 {
-            let last = out.stderr.trim().lines().last().unwrap_or("no output").to_owned();
+            let text = if how.stdout_fallback && out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+            let last = text.lines().last().unwrap_or("no output");
             return fail_with(format!("git {} failed: {last}", argv[1]), json!({"committed": false, "message": message}));
         }
     }
-    Ok(verdict(json!({"ok": true, "committed": true, "message": message, "files": files})))
+    Ok(())
 }

@@ -93,15 +93,15 @@ pub fn cited(body: &str) -> BTreeSet<u64> {
 
 /// The first `## <heading>` section's body replaced; the document is unchanged when there is none.
 pub fn set_section(md: &str, heading: &str, body: &str) -> String {
-    let head = re(&format!(r"(?m)^## {}\s*\n", regex::escape(heading)));
+    let head = project::regex(&format!(r"(?m)^## {}\s*\n", regex::escape(heading)));
     let Some(m) = head.find(md) else { return md.to_owned() };
     let rest = &md[m.end()..];
-    let end = re(r"(?m)^## ").find(rest).map_or(md.len(), |n| m.end() + n.start());
+    let end = project::regex(r"(?m)^## ").find(rest).map_or(md.len(), |n| m.end() + n.start());
     format!("{}{}\n\n{}", &md[..m.end()], body.trim_end(), &md[end..])
 }
 
 fn meta_re(field: &str) -> Regex {
-    re(&format!(r"\b{}:\s*([A-Za-z-]+)", regex::escape(field)))
+    project::regex(&format!(r"\b{}:\s*([A-Za-z-]+)", regex::escape(field)))
 }
 
 pub fn meta(md: &str, field: &str) -> Option<String> {
@@ -191,7 +191,7 @@ pub fn glob_regex(pattern: &str) -> Regex {
     let pattern = pattern.strip_prefix("**/").unwrap_or(pattern);
     let body = regex::escape(pattern).replace(r"\*\*/", "(?:.*/)?").replace(r"\*\*", ".*").replace(r"\*", "[^/]*");
     let prefix = if pattern.contains('/') { "" } else { "(?:.*/)?" };
-    re(&format!("^{prefix}{body}$"))
+    project::regex(&format!("^{prefix}{body}$"))
 }
 
 pub fn matches(rel: &str, globs: &[String]) -> bool {
@@ -215,7 +215,7 @@ pub fn fnmatch(name: &str, pattern: &str) -> bool {
         }
     }
     out.push('$');
-    Regex::new(&out).is_ok_and(|r| r.is_match(name))
+    project::regex(&out).is_match(name)
 }
 
 /// A path the `[knowledge] ignore` list leaves out: a directory pattern (`dir/`) covers everything under it.

@@ -40,7 +40,6 @@ static BAD: LazyLock<Regex> = LazyLock::new(|| re(r#"[:#\[\]{}",']|^\s|\s$|^[-?&
 static NUMBERISH: LazyLock<Regex> = LazyLock::new(|| re(r"^[-+]?(\d[\d_]*\.?\d*([eE][-+]?\d+)?|\.\d+)$"));
 static INT: LazyLock<Regex> = LazyLock::new(|| re(r"^[-+]?\d+$"));
 static TYPE_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^type:\s*(.+)$"));
-static BUNDLE_OK: LazyLock<Regex> = LazyLock::new(|| re(r"^[A-Za-z0-9._][A-Za-z0-9._/-]*$"));
 static BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| re(r"(?s)\n?# sdlc-knowledge-start.*?# sdlc-knowledge-end\n"));
 static HOOKS_PATH: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\s*hooksPath\s*=\s*(.+)$"));
 static LESSON_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^- (\d{4}-\d{2}-\d{2}): (.+)$"));
@@ -53,19 +52,12 @@ pub fn skipped() -> Verdict {
 }
 
 pub fn enabled(ctx: &Ctx) -> Res<bool> {
-    Ok(!ctx.env.off("SDLC_KNOWLEDGE") && project::truthy(project::get(&project::config(ctx)?, &["knowledge", "enabled"])))
+    project::layer_on(ctx, "SDLC_KNOWLEDGE", &["knowledge", "enabled"])
 }
 
 // --- YAML subset: scalars, flat lists, {k: v} maps and lists of maps; everything OKF emits ---
 
-fn text_of(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Bool(b) => if *b { "True" } else { "False" }.into(),
-        Value::Null => "None".into(),
-        other => pyjson::number(other),
-    }
-}
+use crate::pyjson::str_of as text_of;
 
 fn scalar(v: &Value) -> String {
     match v {
@@ -217,13 +209,7 @@ pub fn split_document(text: &str) -> (Map<String, Value>, String) {
 /// The [knowledge] table; `bundle` is validated here because it becomes a path, a grep pattern and CLAUDE.md text.
 pub fn cfg(ctx: &Ctx) -> Res<Value> {
     let conf = project::get(&project::config(ctx)?, &["knowledge"]).cloned().unwrap_or_default();
-    let bundle = text_of(&conf["bundle"]);
-    if !BUNDLE_OK.is_match(&bundle) || bundle.split('/').any(|p| p == "..") || bundle.ends_with('/') {
-        return fail(format!(
-            "[knowledge] bundle {} must be a relative path made of letters, digits, `.`, `_`, `-` and `/`, without `..`",
-            pyjson::repr(&bundle)
-        ));
-    }
+    project::relative_dir("[knowledge] bundle", &text_of(&conf["bundle"]))?;
     Ok(conf)
 }
 
@@ -273,23 +259,9 @@ fn write_state(ctx: &Ctx, fields: Map<String, Value>) -> Res<()> {
     project::write_json(&state_path(ctx)?, &Value::Object(state))
 }
 
-fn git_dir_of(root: &Path) -> PathBuf {
-    let dot = root.join(".git");
-    let mut git_dir = dot.clone();
-    if dot.is_file() {
-        let text = std::fs::read_to_string(&dot).unwrap_or_default();
-        let target = text.split_once(':').map_or("", |(_, p)| p.trim());
-        git_dir = root.join(target).canonicalize().unwrap_or_else(|_| root.join(target));
-    }
-    git_dir
-}
-
 /// Git's hooks directory without spawning git: .git or the worktree's common dir, honouring core.hooksPath.
 pub fn hooks_dir(ctx: &Ctx) -> PathBuf {
-    let mut git_dir = git_dir_of(&ctx.root);
-    if let Ok(common) = std::fs::read_to_string(git_dir.join("commondir")) {
-        git_dir = git_dir.join(common.trim()).canonicalize().unwrap_or(git_dir);
-    }
+    let git_dir = project::common_dir(&ctx.root).unwrap_or_else(|| ctx.root.join(".git"));
     if let Some(m) = std::fs::read_to_string(git_dir.join("config")).ok().and_then(|c| HOOKS_PATH.captures(&c).map(|m| m[1].trim().to_owned())) {
         let path = m.strip_prefix("~/").map_or_else(|| PathBuf::from(&m), |rest| ctx.home_dir().join(rest));
         return ctx.root.join(path);
@@ -392,7 +364,7 @@ pub fn ran(ctx: &Ctx, argv: &[&str], ok: impl Fn() -> bool) -> Step<String> {
     let out = project::run_cmd(ctx, argv, Opts::default());
     if out.code != 0 || !ok() {
         let err = out.stderr.trim();
-        let tail: String = err.chars().rev().take(200).collect::<Vec<_>>().into_iter().rev().collect();
+        let tail = project::tail(err, 200);
         return Err(Stop::Failed(format!("{} exited {}: {}", argv.join(" "), out.code, if tail.is_empty() { "expected result missing" } else { &tail })));
     }
     Ok(argv.join(" "))
@@ -669,6 +641,12 @@ fn bundle_counts(files: &[PathBuf], now: &str) -> Value {
     json!({"concepts": concepts, "stale": stale, "unverified": unverified, "draft": draft})
 }
 
+/// Why either index is too far behind HEAD (what `status` reports as `reasons`), without counting the bundle's concepts.
+pub fn behind_reasons(ctx: &Ctx) -> Res<Vec<String>> {
+    let st = staleness(ctx, &cfg(ctx)?, &read_state(ctx)?)?;
+    Ok(project::strings(st.get("reasons")))
+}
+
 pub fn status(ctx: &Ctx) -> Res {
     if !enabled(ctx)? {
         return Ok(skipped());
@@ -870,7 +848,7 @@ fn common_path(files: &[String]) -> String {
 
 type Plans = Vec<(PathBuf, BTreeSet<String>)>;
 
-fn module_concepts(g: &Value, comms: &[Community], plans: &Plans, titles: &HashMap<PathBuf, String>) -> (Vec<Concept>, HashMap<String, Concept>) {
+fn module_concepts(g: &Value, comms: &[Community], plans: &Plans, titles: &HashMap<PathBuf, String>) -> (Vec<Concept>, HashMap<String, String>) {
     let by_node: HashMap<String, usize> = comms.iter().enumerate().flat_map(|(i, c)| c.nodes.iter().map(move |n| (text_of(&n["id"]), i))).collect();
     let module_link: Vec<String> = comms.iter().map(|c| format!("[{}](/modules/{}.md)", c.name, c.slug)).collect();
     let mut edges: Vec<(BTreeSet<usize>, BTreeSet<usize>)> = vec![(BTreeSet::new(), BTreeSet::new()); comms.len()];
@@ -925,7 +903,7 @@ fn module_concepts(g: &Value, comms: &[Community], plans: &Plans, titles: &HashM
     let mut module_of = HashMap::new();
     for (c, concept) in comms.iter().zip(&out) {
         for f in &c.files {
-            module_of.insert(f.clone(), concept.clone());
+            module_of.insert(f.clone(), concept.link());
         }
     }
     (out, module_of)
@@ -941,8 +919,7 @@ fn review_counts(feature: &Path) -> String {
 fn feature_status(feature: &Path) -> Res<Vec<String>> {
     let mut lines = vec![];
     for name in ["intent.md", "spec.md", "plan.md"] {
-        let state = std::fs::read_to_string(feature.join(name)).map_or_else(|_| "missing".to_owned(), |t| a::status(&t).unwrap_or_else(|| "draft".into()));
-        lines.push(format!("- {name}: {state}"));
+        lines.push(format!("- {name}: {}", crate::stages::artifact_state(feature, name)));
     }
     let passed = testing::report(feature)?.is_some_and(|r| project::truthy(r.get("passed")));
     lines.push(format!("- test-report: {}", if passed { "passed" } else { "missing or failed" }));
@@ -951,14 +928,14 @@ fn feature_status(feature: &Path) -> Res<Vec<String>> {
     Ok(lines)
 }
 
-fn feature_concepts(ctx: &Ctx, plans: &Plans, titles: &HashMap<PathBuf, String>, module_of: &HashMap<String, Concept>) -> Res<Vec<Concept>> {
+fn feature_concepts(ctx: &Ctx, plans: &Plans, titles: &HashMap<PathBuf, String>, module_of: &HashMap<String, String>) -> Res<Vec<Concept>> {
     let mut out = vec![];
     for (d, files) in plans {
         let intent = project::read_text(&d.join("intent.md"))?;
         let spec = std::fs::read_to_string(d.join("spec.md")).unwrap_or_default();
         let get = |h: &str| a::section(&intent, h).unwrap_or_default();
         let file_lines: Vec<String> =
-            files.iter().map(|f| format!("- `{f}`{}", module_of.get(f).map_or_else(String::new, |m| format!(" in {}", m.link())))).collect();
+            files.iter().map(|f| format!("- `{f}`{}", module_of.get(f).map_or_else(String::new, |link| format!(" in {link}")))).collect();
         let rel = project::rel(ctx, d);
         let sources: Vec<String> =
             ["intent.md", "spec.md", "plan.md", "review.md"].iter().filter(|n| d.join(n).exists()).map(|n| format!("{rel}/{n}")).collect();
@@ -1032,7 +1009,7 @@ fn lesson_concepts(ctx: &Ctx) -> Res<Vec<Concept>> {
     }
     let rel = project::rel(ctx, &path);
     let firsts: Vec<String> = rows.iter().map(|(_, _, t)| first_sentence(t)).collect();
-    let repo_name = ctx.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let repo_name = project::file_name(&ctx.root);
     let mut out = vec![];
     for (i, (date, n, text)) in rows.iter().enumerate() {
         let older: Vec<usize> = (0..i).filter(|j| firsts[*j].chars().count() >= 20 && text.contains(&firsts[*j])).collect();
@@ -1053,10 +1030,7 @@ fn band_concepts(ctx: &Ctx) -> Res<Vec<Concept>> {
     let rel = project::rel(ctx, &project::home(ctx).join("bands.toml"));
     let mut out = vec![];
     for (metric, band) in maintain::bands(ctx)? {
-        let mut merged = verdict(json!({"window": 30, "tiers": ["log", "diagnose", "propose"], "bad": "both"}));
-        if let Value::Object(b) = band {
-            merged.extend(b);
-        }
+        let merged = maintain::band(Some(&band));
         let window = pyjson::number(&merged["window"]);
         let bad = text_of(&merged["bad"]);
         let tiers: Vec<String> = merged["tiers"].as_array().into_iter().flatten().map(text_of).collect();
@@ -1215,7 +1189,7 @@ pub fn write_indexes(ctx: &Ctx, home: &Path, concepts: &[Concept]) -> Res<()> {
         project::write_text(&home.join(d).join("index.md"), &format!("# {}\n\n{}\n", capitalize(d), index_lines(&group, true, "")))?;
         parts.push(format!("# {}\n{}", capitalize(d), index_lines(&group, false, d)));
     }
-    let title = format!("{} knowledge", ctx.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let title = format!("{} knowledge", project::file_name(&ctx.root));
     let text = a::render(&ctx.templates().join("knowledge").join("index.md"), &[("title", &title), ("sections", &parts.join("\n\n"))])?;
     project::write_text(&home.join("index.md"), &text)
 }
@@ -1312,7 +1286,7 @@ pub fn refresh(ctx: &Ctx) -> Res {
     }
     let conf = cfg(ctx)?;
     let home = bundle_dir(ctx)?;
-    std::fs::create_dir_all(&home).or_else(|e| fail(format!("cannot create {}: {e}", home.display())))?;
+    project::make_dir(&home)?;
     let previous = read_state(ctx)?;
     let commit = project::head_commit(ctx);
     let st = staleness(ctx, &conf, &previous)?;
@@ -1330,7 +1304,8 @@ pub fn refresh(ctx: &Ctx) -> Res {
     }
     let (modules, module_of) = module_concepts(&g, &comms, &plans, &titles);
     let mut concepts = feature_concepts(ctx, &plans, &titles, &module_of)?;
-    concepts.extend(modules.iter().cloned());
+    let module_paths: Vec<String> = modules.iter().map(|m| m.path.clone()).collect();
+    concepts.extend(modules);
     concepts.extend(hub_concepts(&g, &comms, &conf));
     concepts.extend(lesson_concepts(ctx)?);
     concepts.extend(band_concepts(ctx)?);
@@ -1373,9 +1348,9 @@ pub fn refresh(ctx: &Ctx) -> Res {
     let consumed = g.get("built_at_commit").cloned().unwrap_or(Value::Null);
     let fresh_graph = consumed != previous.get("graph_commit").cloned().unwrap_or(Value::Null);
     let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (c, m) in comms.iter().zip(&modules) {
+    for (c, path) in comms.iter().zip(&module_paths) {
         for rel in &c.files {
-            files.entry(rel.clone()).or_default().push(m.path.clone());
+            files.entry(rel.clone()).or_default().push(path.clone());
         }
     }
     let updates = if clean { 1 } else { previous.get("updates").and_then(Value::as_i64).unwrap_or(0) + i64::from(fresh_graph) };
@@ -1565,14 +1540,9 @@ pub fn session_note(ctx: &Ctx) -> Res<Option<String>> {
     Ok(Some(text + " `sdlc knowledge status` reports how far each index is behind HEAD."))
 }
 
+/// This worktree's git dir and the repository's common one, read from `.git` without spawning git.
 fn git_dirs(ctx: &Ctx) -> Option<(PathBuf, PathBuf)> {
-    let git = project::git(ctx, &["rev-parse", "--absolute-git-dir"]);
-    let common = project::git(ctx, &["rev-parse", "--git-common-dir"]);
-    if git.is_empty() || common.is_empty() {
-        return None;
-    }
-    let common = ctx.root.join(common);
-    Some((PathBuf::from(&git).canonicalize().ok()?, common.canonicalize().ok()?))
+    Some((project::git_dir(&ctx.root)?.canonicalize().ok()?, project::common_dir(&ctx.root)?))
 }
 
 fn pending_path(ctx: &Ctx) -> Option<PathBuf> {
@@ -1585,9 +1555,13 @@ pub fn superseded(ctx: &Ctx, head: &str) -> bool {
 }
 
 fn log_line(ctx: &Ctx, line: &str) {
+    use std::io::Write;
     let path = ctx.home_dir().join(".cache").join("sdlc-knowledge.log");
-    let old = std::fs::read_to_string(&path).unwrap_or_default();
-    let _ = project::write_text(&path, &format!("{old}[sdlc knowledge] {line}\n"));
+    if project::make_dir(path.parent().unwrap_or(&path)).is_ok() {
+        if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = writeln!(fh, "[sdlc knowledge] {line}");
+        }
+    }
 }
 
 /// The post-commit work, run in the background by the one-line hook block: skipped for a checkpoint's own commit

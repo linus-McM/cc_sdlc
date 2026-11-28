@@ -27,7 +27,7 @@ pub fn run_cmd(ctx: &Ctx, cmd: &str) -> Verdict {
 }
 
 fn field<'a>(entry: &'a Value, key: &str) -> &'a str {
-    entry.get(key).and_then(Value::as_str).unwrap_or("")
+    project::s(entry, &[key])
 }
 
 /// The step name of every completed red->green pair, matched per step name in order.
@@ -79,7 +79,7 @@ fn approved(feature: &Path) -> Res<Option<Value>> {
 }
 
 fn strings(v: &Value) -> BTreeSet<String> {
-    v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned)).collect()
+    project::strings(Some(v)).into_iter().collect()
 }
 
 /// How plan.md differs now from the plan the user approved; empty when it does not, or when nothing was approved.
@@ -122,27 +122,25 @@ pub fn untouched(ctx: &Ctx, feature: &Path) -> Res<Vec<String>> {
     Ok(planned_files(feature)?.into_iter().filter(|f| !touched.contains(f)).collect())
 }
 
-/// Python's `shlex.quote`.
-pub fn shell_quote(s: &str) -> String {
-    if s.is_empty() {
-        return "''".into();
-    }
-    if s.chars().all(|c| c.is_ascii_alphanumeric() || "@%+=:,./-_".contains(c)) {
-        return s.to_owned();
-    }
-    format!("'{}'", s.replace('\'', "'\"'\"'"))
-}
-
 /// `[commands] test_one` rendered for `selector` (shell-quoted), or None when either is missing.
 pub fn scoped(ctx: &Ctx, selector: Option<&str>) -> Res<Option<String>> {
     let conf = project::config(ctx)?;
     let template = project::s(&conf, &["commands", "test_one"]);
-    Ok(selector.filter(|s| !s.is_empty() && template.contains("{selector}")).map(|s| template.replace("{selector}", &shell_quote(s))))
+    Ok(selector.filter(|s| !s.is_empty() && template.contains("{selector}")).map(|s| template.replace("{selector}", &project::shell_quote(s))))
 }
 
-fn with(mut base: Verdict, extra: &Verdict) -> Value {
-    base.extend(extra.clone());
-    Value::Object(base)
+/// Each configured `[commands] <name>` run in turn, as `{name, cmd, exit, tail}` rows; empty commands are skipped.
+pub fn run_checks(ctx: &Ctx, conf: &Value, names: &[&str]) -> Vec<Value> {
+    let mut rows = vec![];
+    for name in names {
+        let cmd = project::s(conf, &["commands", name]);
+        if !cmd.is_empty() {
+            let mut row = verdict(json!({"name": name}));
+            row.extend(run_cmd(ctx, cmd));
+            rows.push(Value::Object(row));
+        }
+    }
+    rows
 }
 
 /// Record a red or green run. With `selector` and `[commands] test_one`, red runs that one test, and green runs it
@@ -200,28 +198,20 @@ pub fn commit_step(ctx: &Ctx, feature: &Path, step: &str) -> Res {
     if !(project::truthy(project::get(&conf, &["build", "commit_steps"])) && checkpoint::enabled(ctx)?) {
         return Ok(verdict(json!({"ok": true, "committed": false, "skipped": "step commits disabled"})));
     }
-    if checkpoint::busy(ctx) {
-        return Ok(verdict(json!({"ok": true, "committed": false, "reason": "a merge, rebase, cherry-pick or revert is in progress"})));
+    if let Some(skip) = checkpoint::deferred(ctx) {
+        return Ok(skip);
     }
     let files = project::changed_files(ctx, &[]);
     if files.is_empty() {
         return Ok(verdict(json!({"ok": true, "committed": false, "reason": "nothing to commit"})));
     }
     let message = format!("build({}): {step}", stages::name(feature));
-    let names: Vec<&str> = files.iter().map(String::as_str).collect();
-    for argv in [[&["add", "--"][..], &names].concat(), [&["commit", "-m", message.as_str(), "--"][..], &names].concat()] {
-        let out = project::run_git(ctx, &argv);
-        if out.code != 0 {
-            let text = if out.stderr.trim().is_empty() { out.stdout.trim().to_owned() } else { out.stderr.trim().to_owned() };
-            let last = text.lines().last().unwrap_or("no output").to_owned();
-            return fail_with(format!("git {} failed: {last}", argv[0]), json!({"committed": false, "message": message}));
-        }
-    }
+    checkpoint::commit_files(ctx, &files, &message, checkpoint::Commit { hooks: true, env: &[], stdout_fallback: true })?;
     Ok(verdict(json!({"ok": true, "committed": true, "message": message, "files": files.len()})))
 }
 
 pub fn simplify_required(ctx: &Ctx) -> Res<bool> {
-    Ok(!ctx.env.off("SDLC_SIMPLIFY") && project::truthy(project::get(&project::config(ctx)?, &["build", "require_simplify"])))
+    project::layer_on(ctx, "SDLC_SIMPLIFY", &["build", "require_simplify"])
 }
 
 /// A simplify pass is recorded and no step went green after it.
@@ -233,13 +223,7 @@ pub fn simplified(log: &[Value]) -> bool {
 /// result is committed as `build(<slug>): simplify`; `test run` is refused without one since the last green.
 pub fn simplify(ctx: &Ctx, feature: &Path) -> Res {
     let conf = project::config(ctx)?;
-    let mut results = vec![];
-    for name in ["test", "lint"] {
-        let cmd = project::s(&conf, &["commands", name]);
-        if !cmd.is_empty() {
-            results.push(with(verdict(json!({"name": name})), &run_cmd(ctx, cmd)));
-        }
-    }
+    let results = run_checks(ctx, &conf, &["test", "lint"]);
     let failed: Vec<&Value> = results.iter().filter(|r| r["exit"] != 0).map(|r| &r["name"]).collect();
     if !failed.is_empty() {
         return fail_with("checks failed after /simplify: fix the simplification or revert it, never the tests", json!({"failed": failed, "results": results}));

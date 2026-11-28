@@ -1,6 +1,5 @@
 //! Stage workflows: the catalog of plugin Workflow scripts and the env that turns the Workflow tool on.
 
-use crate::build::shell_quote;
 use crate::project::{self, Ctx, Res, fail, fail_with, verdict};
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -16,7 +15,7 @@ pub const CATALOG: &[(&str, &str)] = &[
 ];
 
 pub fn enabled(ctx: &Ctx) -> Res<bool> {
-    Ok(!ctx.env.off("SDLC_WORKFLOWS") && project::truthy(project::get(&project::config(ctx)?, &["workflows", "enabled"])))
+    project::layer_on(ctx, "SDLC_WORKFLOWS", &["workflows", "enabled"])
 }
 
 /// Whether `stage` runs its workflow: `[workflows.run]` says so per stage, for every feature alike.
@@ -56,22 +55,13 @@ pub fn catalog(ctx: &Ctx) -> Res {
     Ok(verdict(json!({"ok": true, "enabled": enabled(ctx)?, "workflows": flows})))
 }
 
-/// Python's `str(value)` for a TOML value.
-fn text_of(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Bool(b) => if *b { "True" } else { "False" }.into(),
-        other => crate::pyjson::number(other),
-    }
-}
-
 /// Merge `[workflows.env]` into the local settings; report which keys were written and which the user kept.
 pub fn env(ctx: &Ctx) -> Res {
     let conf = project::get(&project::config(ctx)?, &["workflows"]).cloned().unwrap_or_default();
     if !(enabled(ctx)? && project::truthy(conf.get("auto_env")) && ctx.root.join(project::CONFIG_NAME).exists()) {
         return Ok(verdict(json!({"ok": true, "written": [], "kept": [], "reason": "workflow env is off (or this is not an sdlc project)"})));
     }
-    let wanted: Vec<(String, String)> = conf["env"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), text_of(v))).collect();
+    let wanted: Vec<(String, String)> = conf["env"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), crate::pyjson::str_of(v))).collect();
     let bad: Vec<&str> = wanted.iter().map(|(k, _)| k.as_str()).filter(|k| !KEY.is_match(k)).collect();
     if !bad.is_empty() {
         return fail(format!("[workflows.env] may only set CLAUDE_CODE_WORKFLOW* variables; refused: {}", bad.join(", ")));
@@ -91,13 +81,13 @@ pub fn env(ctx: &Ctx) -> Res {
     let mut merged: Map<String, Value> = wanted.iter().map(|(k, v)| (k.clone(), Value::from(v.clone()))).collect();
     merged.extend(current.clone());
     let written: Vec<&str> = wanted.iter().filter(|(k, _)| !current.contains_key(k)).map(|(k, _)| k.as_str()).collect();
-    let kept: Vec<&str> = wanted.iter().filter(|(k, v)| current.get(k).is_some_and(|c| text_of(c) != *v)).map(|(k, _)| k.as_str()).collect();
+    let kept: Vec<&str> = wanted.iter().filter(|(k, v)| current.get(k).is_some_and(|c| crate::pyjson::str_of(c) != *v)).map(|(k, _)| k.as_str()).collect();
     if !written.is_empty() {
         let mut out = data.as_object().cloned().unwrap_or_default();
         out.insert("env".into(), Value::Object(merged.clone()));
         project::write_json(&path, &Value::Object(out))?;
     }
-    export(ctx, &wanted.iter().map(|(k, _)| (k.clone(), text_of(&merged[k]))).collect::<Vec<_>>())?;
+    export(ctx, &wanted.iter().map(|(k, _)| (k.clone(), crate::pyjson::str_of(&merged[k]))).collect::<Vec<_>>())?;
     let mut result = verdict(json!({"ok": true, "settings": SETTINGS, "written": written, "kept": kept}));
     if !written.is_empty() {
         result.insert("next".into(), "restart Claude Code so the new env reaches the Workflow tool".into());
@@ -110,7 +100,8 @@ pub fn export(ctx: &Ctx, values: &[(String, String)]) -> Res<()> {
     let Some(target) = ctx.env.nonempty("CLAUDE_ENV_FILE") else { return Ok(()) };
     let path = std::path::Path::new(target);
     let have = std::fs::read_to_string(path).unwrap_or_default();
-    let missing: Vec<String> = values.iter().map(|(k, v)| format!("export {k}={}", shell_quote(v))).filter(|l| !have.lines().any(|h| h == l)).collect();
+    let missing: Vec<String> =
+        values.iter().map(|(k, v)| format!("export {k}={}", project::shell_quote(v))).filter(|l| !have.lines().any(|h| h == l)).collect();
     if !missing.is_empty() {
         project::write_text(path, &(have + &missing.iter().map(|l| format!("{l}\n")).collect::<String>()))?;
     }

@@ -59,13 +59,13 @@ fn create_feature(ctx: &Ctx, title: &str) -> Res<PathBuf> {
     if feature.join("intent.md").exists() {
         return fail_with(format!("{} already exists", feature.join("intent.md").display()), json!({"slug": name(&feature)}));
     }
-    std::fs::create_dir_all(&feature).or_else(|e| fail(format!("cannot create {}: {e}", feature.display())))?;
+    project::make_dir(&feature)?;
     project::ensure_config(ctx)?;
     Ok(feature)
 }
 
 pub fn name(feature: &Path) -> String {
-    feature.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    project::file_name(feature)
 }
 
 pub fn new(stage: &str, ctx: &Ctx, title: Option<&str>, slug: Option<&str>) -> Res {
@@ -173,16 +173,16 @@ pub fn next_for(feature: &Path, state: &Verdict) -> Res<String> {
     Ok(if deploy::readiness(feature)?.is_empty() { COMPLETE.to_owned() } else { "/sdlc:test".to_owned() })
 }
 
+/// An artifact's state: its `Status:` value, `draft` without one, `missing` when the file is absent.
+pub fn artifact_state(feature: &Path, name: &str) -> String {
+    std::fs::read_to_string(feature.join(name)).map_or_else(|_| "missing".into(), |text| a::status(&text).unwrap_or_else(|| "draft".into()))
+}
+
 pub fn status(ctx: &Ctx, slug: Option<&str>) -> Res {
     let feature = project::feature(ctx, slug)?;
     let mut state = Verdict::new();
     for (_, name) in ARTIFACTS {
-        let path = feature.join(name);
-        let value = match std::fs::read_to_string(&path) {
-            Ok(text) => a::status(&text).unwrap_or_else(|| "draft".into()),
-            Err(_) => "missing".into(),
-        };
-        state.insert((*name).into(), value.into());
+        state.insert((*name).into(), artifact_state(&feature, name).into());
     }
     for name in ["test-report.json", "review.md", "deploy.json"] {
         state.insert(name.into(), if feature.join(name).exists() { "present" } else { "missing" }.into());

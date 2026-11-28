@@ -417,7 +417,7 @@ fn select(ctx: &Ctx, feature: &Path, stage: &str, graph: &Value, hops: usize) ->
 /// Walk the ladder into a temp file, then write the manifest and move the pack into place; older pairs pruned.
 fn write_pack(ctx: &Ctx, out: &Path, manifest_path: &Path, identity: Verdict, sel: &Selection, budget: i64) -> Res {
     let (stage, key) = (identity["stage"].as_str().unwrap_or("").to_owned(), identity["key"].as_str().unwrap_or("").to_owned());
-    std::fs::create_dir_all(out).or_else(|e| fail(format!("cannot create {}: {e}", out.display())))?;
+    project::make_dir(out)?;
     let tmp = out.join(format!(".{stage}-{}.tmp.xml", &key[..12]));
     let result = (|| {
         let admitted: Vec<String> = sel.files.iter().map(|(f, _)| f.clone()).collect();
@@ -490,7 +490,7 @@ fn run_repomix(ctx: &Ctx, files: &[String], out: &Path, compress: bool) -> Res<i
     let input = files.join("\n") + "\n";
     let result = project::run_cmd(ctx, &argv, Opts { env: &[("NO_COLOR", "1")], input: Some(&input), ..Opts::default() });
     if result.code != 0 {
-        let err: String = result.stderr.trim().chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
+        let err = project::tail(result.stderr.trim(), 300);
         return fail_with(format!("repomix exited {}; no pack written", result.code), json!({"stderr": err}));
     }
     scan_output(&result.stdout, files, &std::fs::read_to_string(out).unwrap_or_default())?;

@@ -23,7 +23,6 @@ pub const SOURCES: &[(&str, &[&str])] = &[
     ("maintain", &["bands.toml"]),
 ];
 
-static DIR_OK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9._][A-Za-z0-9._/-]*$").expect("valid"));
 static VALIDATION_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+/\d+ [a-z]+, \d+ errors, \d+ warnings$").expect("valid"));
 static STATUS_LINE: LazyLock<BytesRegex> = LazyLock::new(|| BytesRegex::new(r"\bStatus:\s*[A-Za-z-]+").expect("valid"));
 static DOCUMENTS_SECTION: LazyLock<BytesRegex> = LazyLock::new(|| BytesRegex::new(r"(?s)\n### Documents\n.*").expect("valid"));
@@ -40,7 +39,7 @@ pub fn skipped() -> Verdict {
 
 /// The raw switch: the off switch wins before `dir` is validated.
 pub fn enabled(ctx: &Ctx) -> Res<bool> {
-    Ok(!ctx.env.off("SDLC_DOCS") && project::truthy(project::get(&project::config(ctx)?, &["docs", "enabled"])))
+    project::layer_on(ctx, "SDLC_DOCS", &["docs", "enabled"])
 }
 
 /// The [docs] table; `dir` is validated here because it becomes a path under the feature directory.
@@ -50,9 +49,7 @@ pub fn cfg(ctx: &Ctx) -> Res<Value> {
         Value::String(s) => s.clone(),
         other => other.to_string(),
     };
-    if !DIR_OK.is_match(&folder) || folder.split('/').any(|p| p == "..") || folder.ends_with('/') {
-        return fail(format!("[docs] dir {} must be a relative path made of letters, digits, `.`, `_`, `-` and `/`, without `..`", pyjson::repr(&folder)));
-    }
+    project::relative_dir("[docs] dir", &folder)?;
     Ok(conf)
 }
 
@@ -260,7 +257,7 @@ pub fn render(ctx: &Ctx, owner: &Path, stage: &str) -> Res {
     let receipt = if out.code == 0 { receipt_of(&out.stdout) } else { None };
     let Some(receipt) = receipt else {
         let text = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
-        let tail: String = text.chars().rev().take(400).collect::<Vec<_>>().into_iter().rev().collect();
+        let tail = project::tail(text, 400);
         let what = if out.code != 0 { format!("exited {}", out.code) } else { "printed no receipt (exit 0)".into() };
         return fail_with(
             format!("archify deliver {what}: {}", if tail.is_empty() { "no output" } else { &tail }),
@@ -337,7 +334,7 @@ pub fn open(ctx: &Ctx, owner: &Path, stage: &str) -> Res {
         let ran = project::run_cmd(ctx, &["node", &opener, &html], Opts { env: NO_NETWORK, timeout: Some(Duration::from_secs(10)), ..Opts::default() });
         if ran.code != 0 {
             let text = if ran.stderr.trim().is_empty() { format!("open-artifact.mjs exited {}", ran.code) } else { ran.stderr.trim().to_owned() };
-            why = Some(text.chars().rev().take(200).collect::<Vec<_>>().into_iter().rev().collect());
+            why = Some(project::tail(&text, 200));
         }
     }
     out.insert("opened".into(), why.is_none().into());

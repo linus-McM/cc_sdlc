@@ -25,17 +25,14 @@ fn ensure(version: &str, otherwise: &str) -> String {
     )
 }
 
-fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
-}
-
 /// The hooks.json command for `event`: a failed install never blocks the tool call; at session start it says so.
 pub fn hook(version: &str, event: &str) -> String {
-    let otherwise = if event == "session-start" { format!("printf '%s\\n' {}; exit 0", quoted(SESSION_NOTE)) } else { "exit 0".to_owned() };
+    let otherwise =
+        if event == "session-start" { format!("printf '%s\\n' {}; exit 0", crate::project::shell_quote(SESSION_NOTE)) } else { "exit 0".to_owned() };
     format!(r#"{}exec "$D/sdlc" hook {event}"#, ensure(version, &otherwise))
 }
 
 /// The prefix a stage command puts before `<stage> <action> ...`: a failed install prints one refusal verdict and exits 1.
 pub fn command(version: &str) -> String {
-    format!(r#"{}"$D/sdlc""#, ensure(version, &format!("printf '%s\\n' {}; exit 1", quoted(COMMAND_REFUSAL))))
+    format!(r#"{}"$D/sdlc""#, ensure(version, &format!("printf '%s\\n' {}; exit 1", crate::project::shell_quote(COMMAND_REFUSAL))))
 }

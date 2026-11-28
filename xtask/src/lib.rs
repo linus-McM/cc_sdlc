@@ -1,7 +1,6 @@
 //! Dev and CI tasks: `bench-hooks` times each hook event of a binary on a fixture repo, `parity` walks two binaries through
 //! every stage and diffs their verdicts, `bump` and `gen-launcher` keep the version and the launcher line in step.
 
-use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -211,12 +210,7 @@ const BODIES: &[(&str, &[(&str, &str)])] = &[
 
 /// Each named section's body replaced.
 pub fn fill(text: &str, sections: &[(&str, &str)]) -> String {
-    let mut out = text.to_owned();
-    for (heading, body) in sections {
-        let re = Regex::new(&format!(r"(?ms)(^## {}\s*\n)(.*?)(^## |\z)", regex::escape(heading))).expect("valid");
-        out = re.replace(&out, |c: &regex::Captures| format!("{}{}\n\n{}", &c[1], body.trim_end(), &c[3])).into_owned();
-    }
-    out
+    sections.iter().fold(text.to_owned(), |t, (heading, body)| sdlc::artifacts::set_section(&t, heading, body))
 }
 
 const REVIEW_OK: &str = "# Review\n\n## Bugs\n- none\n\n## Security\n- none\n\n## Compliance\n- R1: met, tests/test_feat.rs\n";
@@ -236,7 +230,7 @@ struct Walker<'a> {
 impl Walker<'_> {
     fn sdlc(&mut self, argv: &[&str]) -> io::Result<Value> {
         let mut cmd = Command::new(&self.runtime.bin);
-        cmd.args(argv).current_dir(&self.root).env("HOME", &self.home).env("CLAUDE_CONFIG_DIR", self.home.join(".claude")).env("SDLC_SKIP_HOOK", "1");
+        cmd.args(argv).current_dir(&self.root).env("HOME", &self.home).env("CLAUDE_CONFIG_DIR", self.home.join(".claude"));
         cmd.env("CLAUDE_PLUGIN_ROOT", repo_root().join("plugin"));
         for key in ["SDLC_KNOWLEDGE", "SDLC_DOCS", "SDLC_WORKFLOWS", "SDLC_CHECKPOINT", "SDLC_PACKS", "SDLC_SIMPLIFY"] {
             cmd.env(key, "off");
@@ -276,7 +270,11 @@ pub fn walk(runtime: &Runtime, scratch: &Path) -> io::Result<(PathBuf, Vec<Value
     run(&root, &["git", "commit", "-qm", "init"])?;
     w.sdlc(&["plan", "new", "Feat"])?;
     let toml = root.join(".sdlc.toml");
-    let conf = fs::read_to_string(&toml)?.replace("test = \"pytest -q\"", "test = \"test ! -f red.flag\"");
+    let default = fs::read_to_string(&toml)?;
+    let conf = default.replace("test = \"pytest -q\"", "test = \"test ! -f red.flag\"");
+    if conf == default {
+        return Err(io::Error::other("the default .sdlc.toml no longer sets test = \"pytest -q\"; update the walk"));
+    }
     fs::write(&toml, conf)?;
     w.fill("intent.md")?;
     w.sdlc(&["plan", "check"])?;

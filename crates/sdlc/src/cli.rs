@@ -127,6 +127,10 @@ fn need(feature: Option<&Path>) -> &Path {
     feature.expect("a gated command has a feature")
 }
 
+fn action_of(ns: &Args) -> &str {
+    ns.action.as_deref().unwrap_or_default()
+}
+
 fn arg(ns: &Args) -> Option<&str> {
     ns.arg.as_deref()
 }
@@ -136,24 +140,11 @@ fn route(stage: &str, action: Option<&str>) -> Option<Mechanic> {
         return Some(|c, _, ns| stages::status(c, ns.slug.as_deref()));
     }
     Some(match (stage, action?) {
-        (s @ ("plan" | "design" | "build"), "new") => match s {
-            "plan" => |c, _, ns| stages::new("plan", c, arg(ns), ns.slug.as_deref()),
-            "design" => |c, _, ns| stages::new("design", c, None, ns.slug.as_deref()),
-            _ => |c, _, ns| stages::new("build", c, None, ns.slug.as_deref()),
-        },
-        (s @ ("plan" | "design" | "build"), "check") => match s {
-            "plan" => |c, _, ns| stages::check("plan", c, ns.slug.as_deref()),
-            "design" => |c, _, ns| stages::check("design", c, ns.slug.as_deref()),
-            _ => |c, _, ns| stages::check("build", c, ns.slug.as_deref()),
-        },
-        (s @ ("plan" | "design" | "build"), "accept") => match s {
-            "plan" => |c, _, ns| stages::accept("plan", c, ns.slug.as_deref()),
-            "design" => |c, _, ns| stages::accept("design", c, ns.slug.as_deref()),
-            _ => |c, _, ns| stages::accept("build", c, ns.slug.as_deref()),
-        },
+        ("plan" | "design" | "build", "new") => |c, _, ns| stages::new(&ns.stage, c, arg(ns), ns.slug.as_deref()),
+        ("plan" | "design" | "build", "check") => |c, _, ns| stages::check(&ns.stage, c, ns.slug.as_deref()),
+        ("plan" | "design" | "build", "accept") => |c, _, ns| stages::accept(&ns.stage, c, ns.slug.as_deref()),
         ("workflows", "gate") => |c, _, ns| workflows::gate(c, arg(ns)),
-        ("build", "red") => |c, f, ns| build::tdd(c, need(f), "red", arg(ns).unwrap_or("unnamed"), ns.only.as_deref()),
-        ("build", "green") => |c, f, ns| build::tdd(c, need(f), "green", arg(ns).unwrap_or("unnamed"), ns.only.as_deref()),
+        ("build", "red" | "green") => |c, f, ns| build::tdd(c, need(f), action_of(ns), arg(ns).unwrap_or("unnamed"), ns.only.as_deref()),
         ("build", "sync") => |c, f, _| build::sync(c, need(f)),
         ("build", "simplify") => |c, f, _| build::simplify(c, need(f)),
         ("build", "fix") => |_, f, ns| build::fix(need(f), arg(ns).unwrap_or("on")),
@@ -168,10 +159,7 @@ fn route(stage: &str, action: Option<&str>) -> Option<Mechanic> {
         ("maintain", "propose") => |c, _, ns| maintain::propose(c, arg(ns)),
         ("maintain", "ingest") => |c, _, ns| maintain::ingest(c, arg(ns), ns.value),
         ("maintain", "lesson") => |c, _, ns| maintain::lesson(c, arg(ns).unwrap_or("")),
-        ("docs", "draft") => |c, _, ns| docs::mechanic(c, "draft", arg(ns), ns.slug.as_deref()),
-        ("docs", "render") => |c, _, ns| docs::mechanic(c, "render", arg(ns), ns.slug.as_deref()),
-        ("docs", "check") => |c, _, ns| docs::mechanic(c, "check", arg(ns), ns.slug.as_deref()),
-        ("docs", "open") => |c, _, ns| docs::mechanic(c, "open", arg(ns), ns.slug.as_deref()),
+        ("docs", "draft" | "render" | "check" | "open") => |c, _, ns| docs::mechanic(c, action_of(ns), arg(ns), ns.slug.as_deref()),
         ("workflows", "list") => |c, _, _| workflows::catalog(c),
         ("workflows", "env") => |c, _, _| workflows::env(c),
         ("knowledge", "bootstrap") => |c, _, ns| knowledge::bootstrap(c, arg(ns) == Some("check"), true),

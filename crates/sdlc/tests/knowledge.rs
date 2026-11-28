@@ -916,7 +916,8 @@ fn test_run_adds_knowledge_result_and_process_verified() {
     let out = repo.run(&["test", "run"]);
     assert_eq!(out["ok"], true, "{out}");
     assert_eq!(out["results"], json!([{"name": "test", "exit": 0}, {"name": "knowledge", "exit": 0}]));
-    assert!(repo.json("sdlc/feat/test-report.json")["results"][1]["tail"].as_str().unwrap().contains("conformance"));
+    let tail = repo.json("sdlc/feat/test-report.json")["results"][1]["tail"].as_str().unwrap().to_owned();
+    assert!(tail.contains("conformance") && tail.contains("trust: {'unverified': "), "the row reads as the Python runtime wrote it: {tail}");
     let f = front(&repo, "sdlc/knowledge/features/feat.md");
     assert!(f["verified"].as_array().unwrap().iter().any(|v| v["by"] == "process:sdlc-test"));
     assert_eq!(f["status"], "stable");

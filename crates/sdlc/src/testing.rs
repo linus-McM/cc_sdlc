@@ -50,15 +50,7 @@ pub fn run(ctx: &Ctx, feature: &Path) -> Res {
             json!({"next": "sdlc build simplify"}),
         );
     }
-    let mut results: Vec<Value> = vec![];
-    for name in ["test", "lint", "build"] {
-        let cmd = project::s(&cfg, &["commands", name]);
-        if !cmd.is_empty() {
-            let mut row = verdict(json!({"name": name}));
-            row.extend(build::run_cmd(ctx, cmd));
-            results.push(Value::Object(row));
-        }
-    }
+    let mut results = build::run_checks(ctx, &cfg, &["test", "lint", "build"]);
     if knowledge::enabled(ctx)? {
         results.push(Value::Object(knowledge_result(ctx)?));
     }
@@ -99,11 +91,7 @@ pub fn knowledge_result(ctx: &Ctx) -> Res<Verdict> {
     let (conformance, policy) = (list("conformance"), list("policy"));
     let mut lines: Vec<String> = conformance.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect();
     lines.extend(policy.iter().filter_map(|x| x.as_str().map(|s| format!("policy: {s}"))));
-    let trust = match v.get("trust") {
-        Some(Value::String(s)) => s.clone(),
-        Some(other) => other.to_string(),
-        None => "None".into(),
-    };
+    let trust = v.get("trust").map_or_else(|| "None".to_owned(), crate::pyjson::str_of);
     let mut tail = vec![format!("conformance: {} policy: {} trust: {trust}", conformance.len(), policy.len())];
     tail.extend(lines[lines.len().saturating_sub(19)..].iter().cloned());
     Ok(verdict(
@@ -113,7 +101,7 @@ pub fn knowledge_result(ctx: &Ctx) -> Res<Verdict> {
 
 /// Findings tagged `- Important:` / `- Nit:` in a review.md body.
 pub fn count(text: &str, tag: &str) -> usize {
-    Regex::new(&format!(r"(?m)^\s*[-*]\s*{}:", regex::escape(tag))).expect("valid").find_iter(text).count()
+    project::regex(&format!(r"(?m)^\s*[-*]\s*{}:", regex::escape(tag))).find_iter(text).count()
 }
 
 /// review.md validated against REVIEW.md's three passes, with its finding counts (`open` holds the unresolved lines).

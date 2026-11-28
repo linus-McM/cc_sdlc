@@ -135,3 +135,24 @@ pub fn repr(s: &str) -> String {
 pub fn repr_list<S: AsRef<str>>(items: &[S]) -> String {
     format!("[{}]", items.iter().map(|s| repr(s.as_ref())).collect::<Vec<_>>().join(", "))
 }
+
+/// Python's `repr()` of a JSON value: strings quoted, `True`/`False`/`None`, dicts as `{'k': v}`.
+pub fn repr_value(v: &Value) -> String {
+    match v {
+        Value::String(s) => repr(s),
+        Value::Array(items) => format!("[{}]", items.iter().map(repr_value).collect::<Vec<_>>().join(", ")),
+        Value::Object(m) => format!("{{{}}}", m.iter().map(|(k, x)| format!("{}: {}", repr(k), repr_value(x))).collect::<Vec<_>>().join(", ")),
+        other => str_of(other),
+    }
+}
+
+/// Python's `str()` of a JSON value: a string bare, everything else as its `repr`.
+pub fn str_of(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Bool(b) => if *b { "True" } else { "False" }.into(),
+        Value::Null => "None".into(),
+        Value::Number(_) => number(v),
+        other => repr_value(other),
+    }
+}

@@ -31,7 +31,7 @@ fn context(text: &str, event: &str) -> Value {
 }
 
 fn tool_input<'a>(payload: &'a Value, key: &str) -> &'a str {
-    payload.get("tool_input").and_then(|t| t.get(key)).and_then(Value::as_str).unwrap_or("")
+    project::s(payload, &["tool_input", key])
 }
 
 /// `os.path.abspath`: absolute, `..` collapsed, symlinks kept.
@@ -151,7 +151,7 @@ pub fn post_edit(payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
     let mut notes: Vec<(String, String)> = vec![];
     let planned = build::planned_files(&feature)?;
     if !planned.is_empty() && !planned.contains(&rel) && !ready_to_deploy(&feature)? {
-        let name = feature.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = project::file_name(&feature);
         notes.push(("plan".into(), format!("{rel} is not listed in {name}/plan.md 'Files that change'; update plan.md in the same commit")));
     }
     let concepts = knowledge::concepts_for(ctx, &rel)?;
@@ -161,25 +161,6 @@ pub fn post_edit(payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
     }
     let notes = unsaid(&ctx.root, payload.get("session_id").and_then(Value::as_str), &rel, notes);
     Ok((!notes.is_empty()).then(|| context(&notes.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n"), "PostToolUse")))
-}
-
-/// The per-worktree git dir, read from `.git` without spawning git (this runs on every edit).
-pub fn git_dir(root: &Path) -> Option<PathBuf> {
-    let dot = root.join(".git");
-    if dot.is_dir() {
-        return Some(dot);
-    }
-    let text = std::fs::read_to_string(&dot).ok()?;
-    let line = text.trim().strip_prefix("gitdir:")?;
-    root.join(line.trim()).canonicalize().ok()
-}
-
-/// The git dir shared by every worktree of the repository checked out at `root`.
-fn common_dir(root: &Path) -> Option<PathBuf> {
-    let base = git_dir(root)?;
-    let link = base.join("commondir");
-    let dir = std::fs::read_to_string(&link).map_or_else(|_| base.clone(), |t| base.join(t.trim()));
-    dir.canonicalize().ok()
 }
 
 /// The worktree of this repository that holds the edited file, else `root`: an edit is judged by the plan and the
@@ -192,7 +173,7 @@ pub fn checkout(payload: &Value, root: &Path) -> PathBuf {
     let path = lexical(Path::new(raw), root);
     for folder in path.ancestors().skip(1) {
         if folder.join(".git").exists() {
-            return if common_dir(folder) == common_dir(root) { folder.to_path_buf() } else { root.to_path_buf() };
+            return if project::common_dir(folder) == project::common_dir(root) { folder.to_path_buf() } else { root.to_path_buf() };
         }
     }
     root.to_path_buf()
@@ -202,7 +183,7 @@ pub fn checkout(payload: &Value, root: &Path) -> PathBuf {
 /// The state lives in the git dir, not the SDLC home, so a checkpoint never commits it.
 fn unsaid(root: &Path, session: Option<&str>, rel: &str, notes: Vec<(String, String)>) -> Vec<(String, String)> {
     let (Some(session), false) = (session.filter(|s| !s.is_empty()), notes.is_empty()) else { return notes };
-    let Some(base) = git_dir(root) else { return notes };
+    let Some(base) = project::git_dir(root) else { return notes };
     let path = base.join("sdlc").join(format!("hook-notes-{}.json", UNSAFE.replace_all(session, "_")));
     let said: Option<Map<String, Value>> = match std::fs::read_to_string(&path) {
         Ok(text) => serde_json::from_str::<Value>(&text).ok().and_then(|v| v.as_object().cloned()),
@@ -231,9 +212,8 @@ pub fn post_bash(payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
     if !is_commit(tool_input(payload, "command")) || !knowledge::enabled(ctx)? {
         return Ok(None);
     }
-    let v = knowledge::status(ctx)?;
-    let reasons: Vec<&str> = v.get("reasons").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
-    if v.get("ok").is_none_or(|ok| *ok == true) || reasons.is_empty() {
+    let reasons = knowledge::behind_reasons(ctx)?;
+    if reasons.is_empty() {
         return Ok(None);
     }
     Ok(Some(context(&format!("knowledge: {} (the post-commit hook may still be running; check `sdlc knowledge status`)", reasons.join("; ")), "PostToolUse")))

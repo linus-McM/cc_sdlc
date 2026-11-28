@@ -195,12 +195,9 @@ fn maintain_doc(ctx: &Ctx, owner: &Path, digest: &str) -> Res<Value> {
     let metrics = maintain::bands(ctx)?;
     let watched: Vec<String> = metrics
         .iter()
-        .map(|(name, band)| {
-            format!(
-                "{name} (bad = {}, window {})",
-                band.get("bad").and_then(Value::as_str).unwrap_or("both"),
-                band.get("window").map_or("30".into(), pyjson::number)
-            )
+        .map(|(name, entry)| {
+            let band = maintain::band(Some(entry));
+            format!("{name} (bad = {}, window {})", pyjson::str_of(&band["bad"]), pyjson::number(&band["window"]))
         })
         .collect();
     let mut items = listed(&watched, 6, "metrics in bands.toml");
