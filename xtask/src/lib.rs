@@ -269,8 +269,28 @@ pub fn fill(text: &str, sections: &[(&str, &str)]) -> String {
 
 const REVIEW_OK: &str = "# Review\n\n## Bugs\n- none\n\n## Security\n- none\n\n## Compliance\n- R1: met, tests/test_feat.py\n";
 
-struct Py {
-    uv: PathBuf,
+/// A runtime to walk: the command prefix that runs `sdlc <stage> <action>`, and whether the knowledge layer is on.
+pub struct Runtime {
+    pub prefix: Vec<String>,
+    pub knowledge: bool,
+}
+
+impl Runtime {
+    /// The Python launcher, through uv (what the plugin ran before 1.0).
+    pub fn python(knowledge: bool) -> io::Result<Self> {
+        let uv = String::from_utf8_lossy(&Command::new("sh").args(["-c", "command -v uv"]).output()?.stdout).trim().to_owned();
+        let script = repo_root().join("plugin/scripts/sdlc.py").to_string_lossy().into_owned();
+        Ok(Self { prefix: vec![uv, "run".into(), "--no-project".into(), "--python".into(), ">=3.11".into(), script], knowledge })
+    }
+
+    /// The Rust binary.
+    pub fn rust(bin: &Path, knowledge: bool) -> Self {
+        Self { prefix: vec![bin.to_string_lossy().into_owned()], knowledge }
+    }
+}
+
+struct Py<'a> {
+    runtime: &'a Runtime,
     root: PathBuf,
     plugin: PathBuf,
     path: String,
@@ -278,16 +298,25 @@ struct Py {
     log: Vec<Value>,
 }
 
-impl Py {
+impl Py<'_> {
     fn sdlc(&mut self, argv: &[&str]) -> io::Result<Value> {
-        let script = self.plugin.join("scripts/sdlc.py");
-        let mut cmd = Command::new(&self.uv);
-        cmd.args(["run", "--no-project", "--python", ">=3.11"]).arg(&script).args(argv).current_dir(&self.root);
-        cmd.env("PATH", &self.path).env("HOME", &self.home).env("CLAUDE_CONFIG_DIR", self.home.join(".claude")).env("GRAPHIFY_SKIP_HOOK", "1");
+        let mut cmd = Command::new(&self.runtime.prefix[0]);
+        cmd.args(&self.runtime.prefix[1..]).args(argv).current_dir(&self.root);
+        cmd.env("PATH", &self.path)
+            .env("HOME", &self.home)
+            .env("CLAUDE_CONFIG_DIR", self.home.join(".claude"))
+            .env("GRAPHIFY_SKIP_HOOK", "1")
+            .env("SDLC_SKIP_HOOK", "1");
+        cmd.env("CLAUDE_PLUGIN_ROOT", &self.plugin);
         for key in ["SDLC_DOCS", "SDLC_WORKFLOWS", "SDLC_CHECKPOINT", "SDLC_PACKS", "SDLC_SIMPLIFY"] {
             cmd.env(key, "off");
         }
-        cmd.env_remove("SDLC_KNOWLEDGE").env_remove("CLAUDE_ENV_FILE").env_remove("GIT_DIR").env_remove("GIT_INDEX_FILE");
+        if self.runtime.knowledge {
+            cmd.env_remove("SDLC_KNOWLEDGE");
+        } else {
+            cmd.env("SDLC_KNOWLEDGE", "off");
+        }
+        cmd.env_remove("CLAUDE_ENV_FILE").env_remove("GIT_DIR").env_remove("GIT_INDEX_FILE");
         let out = cmd.output()?;
         let text = String::from_utf8_lossy(&out.stdout);
         let verdict: Value =
@@ -318,9 +347,8 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Walk a feature through every stage with the Python runtime (knowledge on, with the fake Graphify the Python tests use)
-/// and write what it produced under `out`: the sdlc/ tree, .sdlc.toml and every verdict (paths as <ROOT>).
-pub fn capture(scratch: &Path, out: &Path) -> io::Result<()> {
+/// Walk a feature through every stage with `runtime` in a fresh repo under `scratch`; the repo root and every verdict.
+pub fn walk(runtime: &Runtime, scratch: &Path) -> io::Result<(PathBuf, Vec<Value>)> {
     let root = scratch.join("walk");
     let bin = scratch.join("bin");
     let home = scratch.join("home");
@@ -333,15 +361,8 @@ pub fn capture(scratch: &Path, out: &Path) -> io::Result<()> {
     }
     fs::copy(repo_root().join("crates/sdlc/tests/fixtures/graphify-graph.json"), bin.join("graph.template.json"))?;
     let git_dir = String::from_utf8_lossy(&Command::new("sh").args(["-c", "dirname \"$(command -v git)\""]).output()?.stdout).trim().to_owned();
-    let uv = String::from_utf8_lossy(&Command::new("sh").args(["-c", "command -v uv"]).output()?.stdout).trim().to_owned();
-    let mut py = Py {
-        uv: PathBuf::from(uv),
-        root: root.clone(),
-        plugin: repo_root().join("plugin"),
-        path: format!("{}:{git_dir}:/usr/bin:/bin", bin.display()),
-        home,
-        log: vec![],
-    };
+    let mut py =
+        Py { runtime, root: root.clone(), plugin: repo_root().join("plugin"), path: format!("{}:{git_dir}:/usr/bin:/bin", bin.display()), home, log: vec![] };
     run(&root, &["git", "init", "-q", "-b", "main"])?;
     run(&root, &["git", "config", "user.email", "t@t"])?;
     run(&root, &["git", "config", "user.name", "t"])?;
@@ -380,18 +401,90 @@ pub fn capture(scratch: &Path, out: &Path) -> io::Result<()> {
     }
     py.sdlc(&["maintain", "watch", "latency"])?;
     py.sdlc(&["maintain", "lesson", "retry the flaky fetch once"])?;
-    run(&root, &["git", "add", "-A"])?;
-    run(&root, &["git", "commit", "-qm", "walk"])?;
-    run(&root, &["sh", "-c", &format!("PATH='{}' graphify update .", py.path)])?;
-    py.sdlc(&["knowledge", "refresh"])?;
-    py.sdlc(&["knowledge", "status"])?;
+    if runtime.knowledge {
+        run(&root, &["git", "add", "-A"])?;
+        run(&root, &["git", "commit", "-qm", "walk"])?;
+        run(&root, &["sh", "-c", &format!("PATH='{}' graphify update .", py.path)])?;
+        py.sdlc(&["knowledge", "refresh"])?;
+        py.sdlc(&["knowledge", "status"])?;
+    }
     py.sdlc(&["status"])?;
+    Ok((root, py.log))
+}
+
+/// Walk a feature through every stage with the Python runtime (knowledge on, with the fake Graphify the Python tests use)
+/// and write what it produced under `out`: the sdlc/ tree, .sdlc.toml and every verdict (paths as <ROOT>).
+pub fn capture(scratch: &Path, out: &Path) -> io::Result<()> {
+    let (root, log) = walk(&Runtime::python(true)?, scratch)?;
+    let toml = root.join(".sdlc.toml");
     if out.exists() {
         fs::remove_dir_all(out)?;
     }
     copy_tree(&root.join("sdlc"), &out.join("sdlc"))?;
     put(&out.join(".sdlc.toml"), &fs::read_to_string(&toml)?)?;
-    let lines: Vec<String> = py.log.iter().map(Value::to_string).collect();
+    let lines: Vec<String> = log.iter().map(Value::to_string).collect();
     put(&out.join("verdicts.jsonl"), &(lines.join("\n") + "\n"))?;
     Ok(())
+}
+
+/// Comparing the two runtimes' verdicts on the same walk.
+pub mod parity {
+    use regex::Regex;
+    use serde_json::Value;
+    use std::path::Path;
+    use std::sync::LazyLock;
+
+    static SHA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9a-f]{12}(?:[0-9a-f]{28})?$").expect("valid"));
+    static TS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z").expect("valid"));
+    static DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d{4}-\d{2}-\d{2}").expect("valid"));
+
+    /// The verdict with what differs between any two runs removed: the repo root (either form of a temp path), commits, dates.
+    pub fn normalize(v: &Value, root: &Path) -> Value {
+        let root = root.to_string_lossy().into_owned();
+        let bare = root.strip_prefix("/private").unwrap_or(&root).to_owned();
+        match v {
+            Value::String(s) => {
+                if SHA.is_match(s) {
+                    return Value::String("<SHA>".into());
+                }
+                let s = s.replace(&format!("/private{bare}"), "<ROOT>").replace(&bare, "<ROOT>");
+                let s = TS.replace_all(&s, "<TS>");
+                Value::String(DATE.replace_all(&s, "<DATE>").into_owned())
+            }
+            Value::Array(items) => Value::Array(items.iter().map(|x| normalize(x, Path::new(&root))).collect()),
+            Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (k.clone(), normalize(x, Path::new(&root)))).collect()),
+            other => other.clone(),
+        }
+    }
+
+    fn label(step: &Value) -> String {
+        step["argv"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")).unwrap_or_default()
+    }
+
+    /// One line per step whose verdicts differ (or that only one side ran), naming the keys that differ.
+    pub fn diff(left: &[Value], right: &[Value]) -> Vec<String> {
+        let mut out = vec![];
+        for (i, l) in left.iter().enumerate() {
+            let Some(r) = right.get(i) else {
+                out.push(format!("{}: missing on the right", label(l)));
+                continue;
+            };
+            let (lv, rv) = (&l["verdict"], &r["verdict"]);
+            if lv == rv {
+                continue;
+            }
+            let keys: std::collections::BTreeSet<&String> =
+                lv.as_object().into_iter().flat_map(|m| m.keys()).chain(rv.as_object().into_iter().flat_map(|m| m.keys())).collect();
+            let differing: Vec<String> = keys
+                .into_iter()
+                .filter(|k| lv.get(*k) != rv.get(*k))
+                .map(|k| format!("{k}: {} vs {}", lv.get(k).unwrap_or(&Value::Null), rv.get(k).unwrap_or(&Value::Null)))
+                .collect();
+            out.push(format!("{}: {}", label(l), differing.join("; ")));
+        }
+        for r in right.iter().skip(left.len()) {
+            out.push(format!("{}: missing on the left", label(r)));
+        }
+        out
+    }
 }
