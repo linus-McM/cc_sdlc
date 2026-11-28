@@ -416,10 +416,9 @@ fn review_waits_for_the_builtin_review_record() {
     let line = conf.lines().find(|l| l.starts_with("builtin_review")).expect("the default config sets builtin_review").to_owned();
     repo.write(".sdlc.toml", &conf.replace(&line, "builtin_review = []"));
     assert_eq!(repo.run(&["test", "review"])["ok"], true);
-    let off = Repo::new();
-    off.accepted_plan();
-    off.write(review, REVIEW_OK);
-    assert_eq!(off.run(&["test", "review"])["ok"], true, "SDLC_BUILTIN_REVIEW=off skips the gate");
+    repo.write(".sdlc.toml", &conf);
+    repo.ctx.env.set("SDLC_BUILTIN_REVIEW", "off");
+    assert_eq!(repo.run(&["test", "review"])["ok"], true, "SDLC_BUILTIN_REVIEW=off skips the gate");
 }
 
 #[test]

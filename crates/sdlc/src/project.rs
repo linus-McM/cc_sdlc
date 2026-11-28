@@ -505,6 +505,9 @@ pub fn strings(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default()
 }
 
+/// Every `SDLC_<NAME>=off` switch; the tests and the xtask parity walk run with all of them off unless a test turns one on.
+pub const OFF_SWITCHES: &[&str] = &["SDLC_KNOWLEDGE", "SDLC_DOCS", "SDLC_WORKFLOWS", "SDLC_CHECKPOINT", "SDLC_PACKS", "SDLC_SIMPLIFY", "SDLC_BUILTIN_REVIEW"];
+
 /// A layer is on unless its `SDLC_<NAME>=off` switch is set or its config key (`[section] key`) is false.
 pub fn layer_on(ctx: &Ctx, switch: &str, key: &[&str]) -> Res<bool> {
     Ok(!ctx.env.off(switch) && truthy(get(&config(ctx)?, key)))

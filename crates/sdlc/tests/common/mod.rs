@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use tempfile::TempDir;
 
 /// Layers the tests switch off unless a test turns one back on (conftest.py's defaults).
-pub const OFF: &[&str] = &["SDLC_KNOWLEDGE", "SDLC_DOCS", "SDLC_WORKFLOWS", "SDLC_CHECKPOINT", "SDLC_PACKS", "SDLC_SIMPLIFY", "SDLC_BUILTIN_REVIEW"];
+pub const OFF: &[&str] = sdlc::project::OFF_SWITCHES;
 
 pub fn plugin_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin").canonicalize().expect("plugin/ exists")

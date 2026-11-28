@@ -101,6 +101,12 @@ fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
 }
 
+/// The text of CHANGELOG.md's `## <version>` entry, up to the next heading of the same level.
+fn changelog_entry(version: &str) -> String {
+    let changelog = std::fs::read_to_string(repo_root().join("CHANGELOG.md")).unwrap();
+    changelog.split("\n## ").find(|e| e.starts_with(&format!("{version}\n"))).unwrap_or_else(|| panic!("no {version} entry")).to_owned()
+}
+
 fn git(args: &[&str]) -> String {
     let out = std::process::Command::new("git").args(args).current_dir(repo_root()).output().unwrap();
     String::from_utf8_lossy(&out.stdout).into_owned()
@@ -173,9 +179,7 @@ fn docs_name_rust_not_python() {
     }
     let claude = std::fs::read_to_string(root.join("CLAUDE.md")).unwrap();
     assert!(claude.contains("cargo test --workspace") && claude.contains("crates/sdlc"), "CLAUDE.md names the Rust commands and crate");
-    let changelog = std::fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
-    let entry = changelog.split("\n## ").nth(1).unwrap_or("");
-    assert!(entry.starts_with("1.0.0"), "{changelog}");
+    let entry = changelog_entry("1.0.0");
     for word in ["uv", "Python", "Graphify", "Bandit", "download"] {
         assert!(entry.contains(word), "the 1.0.0 entry names {word}");
     }
@@ -190,9 +194,7 @@ fn docs_name_builtin_review() {
             assert!(text.contains(needle), "{rel} names {needle}");
         }
     }
-    let changelog = std::fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
-    let start = changelog.find("## 1.0.0\n").expect("a 1.0.0 entry") + 9;
-    let entry = &changelog[start..changelog[start..].find("\n## ").map_or(changelog.len(), |i| start + i)];
+    let entry = changelog_entry("1.0.0");
     for needle in ["builtin_review", "SDLC_BUILTIN_REVIEW", "already released"] {
         assert!(entry.contains(needle), "the 1.0.0 entry names {needle}");
     }

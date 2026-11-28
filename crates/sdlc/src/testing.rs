@@ -106,18 +106,25 @@ pub fn count(text: &str, tag: &str) -> usize {
 
 /// review.md validated against REVIEW.md's three passes, with its finding counts (`open` holds the unresolved lines).
 pub fn findings(feature: &Path) -> Res<(Verdict, Vec<String>)> {
+    findings_in(feature, &review_text(feature)?)
+}
+
+fn review_text(feature: &Path) -> Res<String> {
     let path = feature.join("review.md");
     if !path.exists() {
         return fail("review.md missing; run the review passes from REVIEW.md and write the findings");
     }
-    let text = project::read_text(&path)?;
-    let problems = a::validate(&text, a::required("review.md"));
+    project::read_text(&path)
+}
+
+fn findings_in(feature: &Path, text: &str) -> Res<(Verdict, Vec<String>)> {
+    let problems = a::validate(text, a::required("review.md"));
     if !problems.is_empty() {
         return fail_with(problems.join("; "), json!({"problems": problems}));
     }
     let spec = feature.join("spec.md");
     let wanted = if spec.exists() { a::requirement_ids(&project::read_text(&spec)?) } else { vec![] };
-    let cited = a::cited(&a::section(&text, "Compliance").unwrap_or_default());
+    let cited = a::cited(&a::section(text, "Compliance").unwrap_or_default());
     let missing: Vec<String> = wanted.iter().filter(|n| !cited.contains(n)).map(|n| format!("R{n}")).collect();
     if !missing.is_empty() {
         return fail_with(
@@ -128,21 +135,19 @@ pub fn findings(feature: &Path) -> Res<(Verdict, Vec<String>)> {
             json!({"missing": missing}),
         );
     }
-    let important: Vec<&str> = IMPORTANT.find_iter(&text).map(|m| m.as_str()).collect();
+    let important: Vec<&str> = IMPORTANT.find_iter(text).map(|m| m.as_str()).collect();
     let still: Vec<String> = important.iter().filter(|l| !RESOLVED.is_match(l)).map(|l| l.trim().to_owned()).collect();
     let wontfix = important.iter().filter(|l| WONTFIX.is_match(l)).count();
-    Ok((verdict(json!({"important": important.len(), "nits": count(&text, "Nit"), "wontfix": wontfix})), still))
+    Ok((verdict(json!({"important": important.len(), "nits": count(text, "Nit"), "wontfix": wontfix})), still))
 }
 
-/// The test stage's exit, and the end of the loop: every requirement has a verdict and no Important finding is open.
 /// Built-in Claude Code review skills with no line under review.md "## Built-in review". The binary cannot see the skill
 /// run; the line is Claude's record that it ran and its findings were merged into the passes.
-pub fn builtin_missing(ctx: &Ctx, feature: &Path) -> Res<Vec<String>> {
+pub fn builtin_missing(ctx: &Ctx, review_md: &str) -> Res<Vec<String>> {
     if ctx.env.off("SDLC_BUILTIN_REVIEW") {
         return Ok(vec![]);
     }
-    let text = std::fs::read_to_string(feature.join("review.md")).unwrap_or_default();
-    let body = crate::artifacts::section(&text, "Built-in review").unwrap_or_default();
+    let body = a::section(review_md, "Built-in review").unwrap_or_default();
     let names = project::strings(project::get(&project::config(ctx)?, &["test", "builtin_review"]));
     Ok(names
         .iter()
@@ -151,9 +156,11 @@ pub fn builtin_missing(ctx: &Ctx, feature: &Path) -> Res<Vec<String>> {
         .collect())
 }
 
+/// The test stage's exit, and the end of the loop: every requirement has a verdict and no Important finding is open.
 pub fn review(ctx: &Ctx, feature: &Path) -> Res {
-    let (counts, still) = findings(feature)?;
-    let missing = builtin_missing(ctx, feature)?;
+    let text = review_text(feature)?;
+    let (counts, still) = findings_in(feature, &text)?;
+    let missing = builtin_missing(ctx, &text)?;
     if !missing.is_empty() {
         return fail_with(
             format!(
