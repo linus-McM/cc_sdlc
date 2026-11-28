@@ -1,6 +1,10 @@
 //! What the Python runtime wrote (crates/sdlc/tests/fixtures/legacy, from `xtask capture-fixtures`) still parses.
 
+mod common;
+
+use common::Repo;
 use sdlc::artifacts as a;
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 fn legacy(rel: &str) -> PathBuf {
@@ -21,6 +25,54 @@ fn artifacts_legacy_parses() {
     assert_eq!(a::title(&read("sdlc/feat/intent.md")), "Feat");
     assert_eq!(a::list_items(&a::section(&read("sdlc/feat/plan.md"), "Files that change").unwrap()), vec!["src/feat.py", "tests/test_feat.py"]);
     assert_eq!(a::requirement_ids(&read("sdlc/feat/spec.md")), vec![1]);
+}
+
+/// The Python run's tree, copied into a fresh repo, read by the Rust runtime with no migration step.
+fn legacy_repo() -> Repo {
+    let repo = Repo::new();
+    let mut stack = vec![legacy("")];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = e.path();
+            let rel = path.strip_prefix(legacy("")).unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                stack.push(path);
+            } else if rel != "verdicts.jsonl" {
+                repo.write(&rel, &std::fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+    repo
+}
+
+/// What the Python runtime printed for `argv` at the end of its walk.
+fn python_verdict(argv: &str) -> Value {
+    read("verdicts.jsonl")
+        .lines()
+        .rev()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find(|v| v["argv"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect::<Vec<_>>().join(" ") == argv)
+        .unwrap_or_else(|| panic!("no Python verdict for {argv}"))["verdict"]
+        .clone()
+}
+
+#[test]
+fn legacy_tree_reads_without_migration() {
+    let repo = legacy_repo();
+    assert_eq!(repo.run(&["status"]), python_verdict("status"), "status over Python-era intent, spec, plan, test-report and review");
+    let watch = repo.run(&["maintain", "watch", "latency"]);
+    let python = python_verdict("maintain watch latency");
+    for key in ["ok", "metric", "tier", "n", "mean", "sigma", "latest"] {
+        assert_eq!(watch.get(key), python.get(key), "maintain watch {key} over the Python metrics.jsonl: {watch}");
+    }
+    let log = sdlc::project::read_jsonl(&repo.path("sdlc/feat/tdd.jsonl")).unwrap();
+    let tdd = sdlc::build::missing_steps(&repo.path("sdlc/feat"), &log).unwrap();
+    assert!(tdd.is_empty(), "the Python tdd.jsonl and approved.json record step 1's cycle: {tdd:?}");
+    let root = repo.root.to_string_lossy().into_owned();
+    let pr = serde_json::to_string(&repo.run(&["deploy", "pr"])).unwrap().replace(&root, "<ROOT>");
+    assert_eq!(serde_json::from_str::<Value>(&pr).unwrap(), python_verdict("deploy pr"), "deploy pr over the Python test-report, review and approved.json");
+    let state = repo.json("sdlc/knowledge/.state.json");
+    assert!(state.get("graph_commit").is_some() && state.get("updates").is_some(), "{state}");
 }
 
 #[test]
