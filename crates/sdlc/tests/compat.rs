@@ -180,3 +180,20 @@ fn docs_name_rust_not_python() {
         assert!(entry.contains(word), "the 1.0.0 entry names {word}");
     }
 }
+
+#[test]
+fn docs_name_builtin_review() {
+    let root = repo_root();
+    for rel in ["README.md", "CLAUDE.md"] {
+        let text = std::fs::read_to_string(root.join(rel)).unwrap();
+        for needle in ["## Built-in review", "SDLC_BUILTIN_REVIEW", "already released"] {
+            assert!(text.contains(needle), "{rel} names {needle}");
+        }
+    }
+    let changelog = std::fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
+    let start = changelog.find("## 1.0.0\n").expect("a 1.0.0 entry") + 9;
+    let entry = &changelog[start..changelog[start..].find("\n## ").map_or(changelog.len(), |i| start + i)];
+    for needle in ["builtin_review", "SDLC_BUILTIN_REVIEW", "already released"] {
+        assert!(entry.contains(needle), "the 1.0.0 entry names {needle}");
+    }
+}
