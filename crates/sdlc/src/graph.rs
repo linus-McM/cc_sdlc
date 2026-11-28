@@ -458,10 +458,10 @@ pub fn built_at(text: &str) -> Option<String> {
 }
 
 /// Tracked code files with their text; unreadable, binary and very large files are skipped.
-pub fn sources(ctx: &Ctx) -> Vec<(String, String)> {
+pub fn sources(ctx: &Ctx, ignore: &[String]) -> Vec<(String, String)> {
     project::git(ctx, &["ls-files", "-z"])
         .split('\0')
-        .filter(|p| is_code(p))
+        .filter(|p| is_code(p) && !crate::artifacts::ignored(p, ignore))
         .filter_map(|p| {
             let path = ctx.root.join(p);
             let meta = std::fs::symlink_metadata(&path).ok()?;
@@ -470,10 +470,10 @@ pub fn sources(ctx: &Ctx) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Build the graph of HEAD's tracked code and write graphify-out/graph.json.
-pub fn write(ctx: &Ctx) -> Res<Verdict> {
+/// Build the graph of HEAD's tracked code (minus `[knowledge] ignore`) and write graphify-out/graph.json.
+pub fn write(ctx: &Ctx, ignore: &[String]) -> Res<Verdict> {
     let commit = project::head_commit(ctx);
-    let graph = build(&sources(ctx), &commit);
+    let graph = build(&sources(ctx, ignore), &commit);
     let path = ctx.root.join(GRAPH_JSON);
     project::write_text(&path, &(pyjson::dumps_pretty(&graph) + "\n"))?;
     Ok(verdict(

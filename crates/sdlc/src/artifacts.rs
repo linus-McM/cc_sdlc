@@ -197,3 +197,28 @@ pub fn glob_regex(pattern: &str) -> Regex {
 pub fn matches(rel: &str, globs: &[String]) -> bool {
     globs.iter().any(|g| glob_regex(g).is_match(rel))
 }
+
+/// Python's `fnmatch.fnmatch` (case-sensitive): `*` and `?` cross `/`, `[...]` is a class.
+pub fn fnmatch(name: &str, pattern: &str) -> bool {
+    let mut out = String::from("(?s)^");
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '*' => out.push_str(".*"),
+            '?' => out.push('.'),
+            '[' => {
+                let class: String = chars.by_ref().take_while(|c| *c != ']').collect();
+                let class = class.strip_prefix('!').map_or_else(|| class.clone(), |rest| format!("^{rest}"));
+                out.push_str(&format!("[{}]", class.replace('\\', "\\\\")));
+            }
+            c => out.push_str(&regex::escape(&c.to_string())),
+        }
+    }
+    out.push('$');
+    Regex::new(&out).is_ok_and(|r| r.is_match(name))
+}
+
+/// A path the `[knowledge] ignore` list leaves out: a directory pattern (`dir/`) covers everything under it.
+pub fn ignored(path: &str, patterns: &[String]) -> bool {
+    patterns.iter().any(|p| if p.ends_with('/') { fnmatch(path, &format!("{p}*")) } else { path == p })
+}

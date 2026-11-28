@@ -364,3 +364,33 @@ pub fn documents(ctx: &Ctx, owner: &Path) -> Res<Vec<String>> {
         })
         .collect())
 }
+
+// --- the `archify` bootstrap step, called from knowledge::STEPS ---
+
+/// The installed version as the step's detail (no subprocess); Skipped when docs are off or Node is unusable.
+pub fn archify_present(ctx: &Ctx, _: &Value) -> crate::knowledge::Step<crate::knowledge::Presence> {
+    use crate::knowledge::{Presence, Stop};
+    if !enabled(ctx)? {
+        return Err(Stop::Skipped("docs disabled".into()));
+    }
+    if installed(ctx) {
+        return Ok(Presence::Yes(Some(format!("Archify skill {}", version(ctx).unwrap_or_else(|| "unknown".into())))));
+    }
+    if let Some(why) = node_problem(ctx)? {
+        return Err(Stop::Skipped(why));
+    }
+    Ok(Presence::No)
+}
+
+/// Third-party npm code runs only when the project opted in ([knowledge] auto_install); otherwise the command is reported.
+pub fn install_archify(ctx: &Ctx, conf: &Value) -> crate::knowledge::Step<String> {
+    use crate::knowledge::{Stop, ran};
+    if !project::truthy(conf.get("auto_install")) {
+        return Err(Stop::Skipped(format!(
+            "Archify skill missing; install it with `{}`, or set [knowledge] auto_install = true and rerun `sdlc knowledge bootstrap`",
+            install_cmd()
+        )));
+    }
+    ran(ctx, INSTALL, || installed(ctx))?;
+    Ok(format!("Archify skill {}", version(ctx).unwrap_or_else(|| "unknown".into())))
+}

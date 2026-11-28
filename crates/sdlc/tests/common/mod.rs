@@ -319,3 +319,41 @@ pub fn sha256(chunks: &[&[u8]]) -> String {
     let out = child.wait_with_output().unwrap();
     String::from_utf8_lossy(&out.stdout).split_whitespace().next().unwrap().to_owned()
 }
+
+/// Code files the fixture graph names, plus lessons, bands and one metric reading.
+pub fn seed_sources(repo: &Repo) {
+    for rel in ["src/app/core.py", "src/app/util.py", "src/web/api.py", "src/web/views.py"] {
+        repo.write(rel, &format!("# {rel}\n"));
+    }
+    repo.write(
+        "sdlc/lessons.md",
+        "# Lessons\n\n- 2026-09-07: rollback rehearsal ran in the working checkout; rehearse in a worktree\n- 2026-09-08: rollback rehearsal ran in the working checkout; now fixed by rehearsing in a worktree per deploy.rehearse\n- 2026-09-08: write one step's failing test, green it, then the next\n",
+    );
+    repo.write("sdlc/bands.toml", "[metrics.tests_passed]\nwindow = 30\ntiers = [\"log\", \"diagnose\", \"propose\"]\nbad = \"low\"\n");
+    repo.write("sdlc/metrics.jsonl", "{\"metric\": \"tests_passed\", \"value\": 76.0, \"ts\": \"2026-09-08\"}\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "seed"]);
+}
+
+impl Repo {
+    /// The knowledge layer on, in a sandbox (no real tools on PATH).
+    pub fn knowledge(&mut self) -> FakeTools {
+        self.on("SDLC_KNOWLEDGE");
+        self.sandbox()
+    }
+
+    /// The fixture code graph (19 nodes, 5 communities) stamped at HEAD, as the old Graphify fake wrote it.
+    pub fn place_graph(&self) {
+        let fixture = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/graphify-graph.json")).unwrap();
+        self.write("graphify-out/graph.json", &fixture.replace("__COMMIT__", &self.git(&["rev-parse", "HEAD"])));
+    }
+
+    pub fn commit_all(&self, message: &str) {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", message]);
+    }
+
+    pub fn head(&self) -> String {
+        self.git(&["rev-parse", "HEAD"])
+    }
+}

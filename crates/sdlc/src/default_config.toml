@@ -32,20 +32,19 @@ threshold = 1.0             # minimum pass rate for `test evals`
 metrics = "sdlc/metrics.jsonl"   # {"metric": str, "value": float, "ts": str} per line
 
 [knowledge]
-enabled = true              # Graphify graph + OKF bundle; SDLC_KNOWLEDGE=off also disables
+enabled = true              # code graph + OKF bundle; SDLC_KNOWLEDGE=off also disables
 auto_install = false        # SessionStart installs missing tools only when true; stage commands always do
 bundle = "sdlc/knowledge"   # OKF bundle root, relative to the project root
 claude_md_pointer = true    # add a two-line pointer block to CLAUDE.md
 clean_every = 5             # force a clean graph rebuild after this many incremental refreshes
 max_behind = 1              # `knowledge status` fails when an index is behind HEAD by more commits
 stale_after_days = 14       # concept stale_after = generation time + this
-artifact_skew_seconds = 300 # graph.json / GRAPH_REPORT.md / graph.html mtimes may differ this much
 pack_max_tokens = 60000     # Repomix context-pack budget per pack; 0 = none (over budget: --compress, then seeds only, each step reported)
 pack_hops = 1               # graph hops from the stage's seed files (callers, callees, community)
 pack_base = "main"          # the test pack covers `git diff <pack_base>...HEAD`
-min_community_nodes = 3     # smaller Graphify communities get no Module concept
-god_nodes = 10              # Hub concepts from `graphify god-nodes --top N`
-ignore = ["sdlc/*/references/", "sdlc/*/docs/", "sdlc/docs/", "sdlc/knowledge/", "graphify-out/", ".venv/"]   # written to .graphifyignore
+min_community_nodes = 3     # smaller code communities get no Module concept
+god_nodes = 10              # Hub concepts: the N most connected code nodes
+ignore = ["sdlc/*/references/", "sdlc/*/docs/", "sdlc/docs/", "sdlc/knowledge/", "graphify-out/", ".venv/"]   # left out of the code graph
 [knowledge.pack_stage_tokens]   # a lower budget for a stage whose agents need structure, not bodies; never raises pack_max_tokens, ignored when that is 0
 plan = 20000
 design = 30000

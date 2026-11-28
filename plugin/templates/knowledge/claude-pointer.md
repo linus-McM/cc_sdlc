@@ -1,3 +1,3 @@
 <!-- sdlc-knowledge-start -->
-Knowledge base: read `{bundle}/index.md` first; for call-graph questions run `graphify query "<question>"` (graphify-out/ is the AST graph; INFERRED edges are hints, EXTRACTED edges are parsed facts).
+Knowledge base: read `{bundle}/index.md` first; for call-graph questions read `graphify-out/graph.json` (nodes are definitions with their file and community; `calls` and `imports` links are parsed from the code).
 <!-- sdlc-knowledge-end -->

@@ -24,3 +24,26 @@ pub fn require(ctx: &Ctx, feature: &Path, stage: &str) -> Res {
     let _ = (feature, stage);
     unimplemented!("packs::require")
 }
+
+pub const REPOMIX_INSTALL: &[&str] = &["npm", "i", "-g", "repomix"];
+
+pub fn repomix_on_path(ctx: &Ctx) -> bool {
+    crate::project::which(ctx, "repomix").is_some()
+}
+
+/// The knowledge bootstrap's `repomix` step.
+pub fn repomix_present(ctx: &Ctx, _: &serde_json::Value) -> crate::knowledge::Step<crate::knowledge::Presence> {
+    use crate::knowledge::{Presence, Stop};
+    if ctx.env.off("SDLC_PACKS") {
+        return Err(Stop::Skipped("packs disabled (SDLC_PACKS=off)".into()));
+    }
+    Ok(if repomix_on_path(ctx) { Presence::Yes(None) } else { Presence::No })
+}
+
+pub fn install_repomix(ctx: &Ctx, _: &serde_json::Value) -> crate::knowledge::Step<String> {
+    crate::knowledge::ran(ctx, REPOMIX_INSTALL, || repomix_on_path(ctx))
+}
+
+pub fn update_repomix(ctx: &Ctx, _: &serde_json::Value) -> crate::knowledge::Step<String> {
+    crate::knowledge::ran(ctx, &["npm", "update", "-g", "repomix"], || repomix_on_path(ctx))
+}

@@ -117,7 +117,7 @@ fn reads_graphify_era_graph() {
     assert_eq!(graph::built_at(&fresh).as_deref(), Some("0123abcd"));
     let repo = Repo::new();
     repo.commit_files("src", &[("src/app/core.py", PY[0].1), ("src/app/util.py", PY[1].1), ("README.md", "x\n")]);
-    let written = graph::write(&repo.ctx).unwrap();
+    let written = graph::write(&repo.ctx, &[]).unwrap();
     assert_eq!(written["ok"], json!(true));
     let on_disk = repo.read("graphify-out/graph.json");
     assert_eq!(graph::built_at(&on_disk), Some(repo.git(&["rev-parse", "HEAD"])));

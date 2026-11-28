@@ -60,7 +60,7 @@ pub fn commit(ctx: &Ctx, stage: &str, action: &str, produced: &Path, silent: boo
         return Ok(verdict(json!({"ok": true, "committed": false, "reason": "nothing to checkpoint"})));
     }
     let message = subject(ctx, stage, action, produced, &files);
-    let env: &[(&str, &str)] = if silent { &[("GRAPHIFY_SKIP_HOOK", "1")] } else { &[] };
+    let env: &[(&str, &str)] = if silent { &[("SDLC_SKIP_HOOK", "1"), ("GRAPHIFY_SKIP_HOOK", "1")] } else { &[] };
     let names: Vec<&str> = files.iter().map(String::as_str).collect();
     for argv in [[&["git", "add", "--"][..], &names].concat(), [&["git", "commit", "--no-verify", "-m", message.as_str(), "--"][..], &names].concat()] {
         let out = project::run_cmd(ctx, &argv, Opts { env, ..Opts::default() });

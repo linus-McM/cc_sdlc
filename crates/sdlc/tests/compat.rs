@@ -22,3 +22,25 @@ fn artifacts_legacy_parses() {
     assert_eq!(a::list_items(&a::section(&read("sdlc/feat/plan.md"), "Files that change").unwrap()), vec!["src/feat.py", "tests/test_feat.py"]);
     assert_eq!(a::requirement_ids(&read("sdlc/feat/spec.md")), vec![1]);
 }
+
+#[test]
+fn bundle_frontmatter_bytes_match() {
+    let home = legacy("sdlc/knowledge");
+    let mut stack = vec![home.clone()];
+    let mut checked = 0;
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|x| x == "md") && path.file_name().is_some_and(|n| n != "index.md" && n != "log.md") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let (front, body) = sdlc::knowledge::split_document(&text);
+                assert!(!front.is_empty() && !front.contains_key("_raw"), "{}", path.display());
+                assert_eq!(sdlc::knowledge::dump_frontmatter(&front) + "\n" + &body, text, "{}", path.display());
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked >= 7, "{checked}");
+}

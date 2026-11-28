@@ -178,7 +178,12 @@ fn route(stage: &str, action: Option<&str>) -> Option<Mechanic> {
         ("docs", "open") => |c, _, ns| docs::mechanic(c, "open", arg(ns), ns.slug.as_deref()),
         ("workflows", "list") => |c, _, _| workflows::catalog(c),
         ("workflows", "env") => |c, _, _| workflows::env(c),
-        ("knowledge", "bootstrap" | "status" | "refresh" | "check" | "unhook" | "pack") => not_ported,
+        ("knowledge", "bootstrap") => |c, _, ns| knowledge::bootstrap(c, arg(ns) == Some("check"), true),
+        ("knowledge", "status") => |c, _, _| knowledge::status(c),
+        ("knowledge", "refresh") => |c, _, _| knowledge::refresh(c),
+        ("knowledge", "check") => |c, _, _| knowledge::check(c),
+        ("knowledge", "unhook") => |c, _, _| knowledge::unhook(c),
+        ("knowledge", "pack") => not_ported,
         _ => return None,
     })
 }
