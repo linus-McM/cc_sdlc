@@ -1,0 +1,482 @@
+//! The code graph behind the knowledge bundle and the context packs: definitions as nodes, calls and imports
+//! as links, communities over the file graph. Written as graphify-out/graph.json in the shape Graphify used,
+//! so the bundle and pack code read either.
+
+use crate::project::{self, Ctx, Res, Verdict, verdict};
+use crate::pyjson;
+use regex::Regex;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
+use std::sync::LazyLock;
+use tree_sitter::{Language, Node, Parser};
+
+pub const GRAPH_JSON: &str = "graphify-out/graph.json";
+const MAX_BYTES: u64 = 1 << 20;
+const ROUNDS: usize = 50;
+
+fn language(path: &str) -> Option<Language> {
+    let ext = Path::new(path).extension()?.to_str()?;
+    Some(match ext {
+        "py" => tree_sitter_python::LANGUAGE.into(),
+        "rs" => tree_sitter_rust::LANGUAGE.into(),
+        "js" | "mjs" | "cjs" | "jsx" => tree_sitter_javascript::LANGUAGE.into(),
+        "ts" | "mts" | "cts" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        "tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
+        "go" => tree_sitter_go::LANGUAGE.into(),
+        _ => return None,
+    })
+}
+
+/// Files the graph covers: the languages it parses.
+pub fn is_code(path: &str) -> bool {
+    language(path).is_some()
+}
+
+fn ident(text: &str) -> String {
+    let mut out: String = text.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
+    while out.contains("__") {
+        out = out.replace("__", "_");
+    }
+    out.trim_matches('_').to_owned()
+}
+
+fn file_id(path: &str) -> String {
+    let stem = Path::new(path).with_extension("");
+    ident(&stem.to_string_lossy())
+}
+
+#[derive(Debug)]
+enum Import {
+    Python { module: String, level: usize, names: Vec<String> },
+    Relative(String),
+    RustMod(String),
+    RustUse(Vec<String>),
+    Go(String),
+}
+
+#[derive(Debug)]
+struct Def {
+    id: String,
+    name: String,
+    label: String,
+    line: usize,
+}
+
+#[derive(Debug, Default)]
+struct Facts {
+    defs: Vec<Def>,
+    calls: Vec<(Option<usize>, String)>,
+    imports: Vec<Import>,
+}
+
+fn text<'a>(node: Node, src: &'a str) -> &'a str {
+    node.utf8_text(src.as_bytes()).unwrap_or("")
+}
+
+fn field<'a>(node: Node, name: &str, src: &'a str) -> Option<&'a str> {
+    node.child_by_field_name(name).map(|n| text(n, src))
+}
+
+fn unquote(s: &str) -> String {
+    s.trim_matches(|c| c == '"' || c == '\'' || c == '`').to_owned()
+}
+
+/// The name a call expression's callee ends in: `f`, `obj.f`, `a::f`, `f::<T>`.
+fn callee(node: Node, src: &str) -> Option<String> {
+    match node.kind() {
+        "identifier" | "field_identifier" | "property_identifier" => Some(text(node, src).to_owned()),
+        "attribute" => node.child_by_field_name("attribute").and_then(|n| callee(n, src)),
+        "member_expression" => node.child_by_field_name("property").and_then(|n| callee(n, src)),
+        "selector_expression" => node.child_by_field_name("field").and_then(|n| callee(n, src)),
+        "field_expression" => node.child_by_field_name("field").and_then(|n| callee(n, src)),
+        "scoped_identifier" => node.child_by_field_name("name").and_then(|n| callee(n, src)),
+        "generic_function" => node.child_by_field_name("function").and_then(|n| callee(n, src)),
+        _ => None,
+    }
+}
+
+struct Walker<'a> {
+    src: &'a str,
+    file: String,
+    facts: Facts,
+    taken: BTreeSet<String>,
+}
+
+impl Walker<'_> {
+    fn def(&mut self, node: Node, name: &str, callable: bool) -> usize {
+        let base = format!("{}_{}", file_id(&self.file), ident(name));
+        let line = node.start_position().row + 1;
+        let id = if self.taken.contains(&base) { format!("{base}_l{line}") } else { base };
+        self.taken.insert(id.clone());
+        let label = if callable { format!("{name}()") } else { name.to_owned() };
+        self.facts.defs.push(Def { id, name: name.to_owned(), label, line });
+        self.facts.defs.len() - 1
+    }
+
+    fn walk(&mut self, node: Node, scope: Option<usize>) {
+        let src = self.src;
+        let mut inner = scope;
+        match node.kind() {
+            "function_definition"
+            | "function_item"
+            | "function_declaration"
+            | "generator_function_declaration"
+            | "method_declaration"
+            | "method_definition" => {
+                if let Some(name) = field(node, "name", src) {
+                    inner = Some(self.def(node, name, true));
+                }
+            }
+            "class_definition" | "class_declaration" | "struct_item" | "enum_item" | "trait_item" | "type_spec" | "interface_declaration" => {
+                if let Some(name) = field(node, "name", src) {
+                    self.def(node, name, false);
+                }
+            }
+            "variable_declarator" => {
+                let value = node.child_by_field_name("value").map(|v| v.kind());
+                if matches!(value, Some("arrow_function" | "function_expression" | "function")) {
+                    if let Some(name) = field(node, "name", src) {
+                        inner = Some(self.def(node, name, true));
+                    }
+                }
+            }
+            "call" | "call_expression" => {
+                if let Some(function) = node.child_by_field_name("function") {
+                    match callee(function, src) {
+                        Some(name) if name == "require" => {
+                            if let Some(arg) = node.child_by_field_name("arguments").and_then(|a| a.named_child(0)) {
+                                self.facts.imports.push(Import::Relative(unquote(text(arg, src))));
+                            }
+                        }
+                        Some(name) => self.facts.calls.push((scope, name)),
+                        None => {}
+                    }
+                }
+            }
+            "import_from_statement" => {
+                let (mut module, mut level) = (String::new(), 0);
+                if let Some(m) = node.child_by_field_name("module_name") {
+                    let t = text(m, src);
+                    level = t.chars().take_while(|c| *c == '.').count();
+                    module = t[level..].to_owned();
+                }
+                let names = (0..node.named_child_count())
+                    .filter_map(|i| node.named_child(i as u32))
+                    .filter(|c| node.child_by_field_name("module_name").is_none_or(|m| m.id() != c.id()))
+                    .map(|c| text(c, src).split(" as ").next().unwrap_or("").trim().to_owned())
+                    .filter(|n| !n.is_empty())
+                    .collect();
+                self.facts.imports.push(Import::Python { module, level, names });
+            }
+            "import_statement" if self.file.ends_with(".py") => {
+                for i in 0..node.named_child_count() {
+                    if let Some(c) = node.named_child(i as u32) {
+                        let module = text(c, src).split(" as ").next().unwrap_or("").trim().to_owned();
+                        self.facts.imports.push(Import::Python { module, level: 0, names: vec![] });
+                    }
+                }
+            }
+            "import_statement" => {
+                if let Some(source) = field(node, "source", src) {
+                    self.facts.imports.push(Import::Relative(unquote(source)));
+                }
+            }
+            "mod_item" if node.child_by_field_name("body").is_none() => {
+                if let Some(name) = field(node, "name", src) {
+                    self.facts.imports.push(Import::RustMod(name.to_owned()));
+                }
+            }
+            "use_declaration" => {
+                if let Some(arg) = field(node, "argument", src) {
+                    let head = arg.split('{').next().unwrap_or("");
+                    let segs: Vec<String> =
+                        head.split("::").map(|s| s.split(" as ").next().unwrap_or("").trim().to_owned()).filter(|s| !s.is_empty()).collect();
+                    self.facts.imports.push(Import::RustUse(segs));
+                }
+                return;
+            }
+            "import_spec" => {
+                if let Some(path) = field(node, "path", src) {
+                    self.facts.imports.push(Import::Go(unquote(path)));
+                }
+            }
+            _ => {}
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            self.walk(child, inner);
+        }
+    }
+}
+
+fn facts(path: &str, src: &str) -> Option<Facts> {
+    let mut parser = Parser::new();
+    parser.set_language(&language(path)?).ok()?;
+    let tree = parser.parse(src, None)?;
+    let mut w = Walker { src, file: path.to_owned(), facts: Facts::default(), taken: BTreeSet::from([file_id(path)]) };
+    w.walk(tree.root_node(), None);
+    Some(w.facts)
+}
+
+fn normalize(path: &str) -> String {
+    let mut out: Vec<&str> = vec![];
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            p => out.push(p),
+        }
+    }
+    out.join("/")
+}
+
+fn parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(d, _)| d)
+}
+
+fn join(dir: &str, rel: &str) -> String {
+    normalize(&if dir.is_empty() { rel.to_owned() } else { format!("{dir}/{rel}") })
+}
+
+struct Files<'a> {
+    paths: &'a BTreeSet<String>,
+}
+
+impl Files<'_> {
+    fn first(&self, candidates: impl IntoIterator<Item = String>) -> Option<String> {
+        candidates.into_iter().find(|c| self.paths.contains(c))
+    }
+
+    /// A Python module `a.b`: `a/b.py` or `a/b/__init__.py` at any depth (a `src/` layout), or relative to `base`.
+    fn python(&self, module: &str, base: Option<&str>) -> Option<String> {
+        let rel = module.replace('.', "/");
+        let forms = [format!("{rel}.py"), format!("{rel}/__init__.py")];
+        if let Some(base) = base {
+            return self.first(forms.iter().map(|f| join(base, f)));
+        }
+        forms.iter().find_map(|f| self.paths.iter().find(|p| *p == f || p.ends_with(&format!("/{f}"))).cloned())
+    }
+
+    fn relative(&self, from: &str, spec: &str) -> Option<String> {
+        if !spec.starts_with('.') {
+            return None;
+        }
+        let base = join(parent(from), spec);
+        let exts = ["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
+        self.first(std::iter::once(base.clone()).chain(exts.iter().map(|e| format!("{base}.{e}"))).chain(exts.iter().map(|e| format!("{base}/index.{e}"))))
+    }
+
+    /// The directory a Rust file's child modules live in.
+    fn rust_mod_dir(from: &str) -> String {
+        let name = Path::new(from).file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if matches!(name, "mod.rs" | "lib.rs" | "main.rs") { parent(from).to_owned() } else { from.trim_end_matches(".rs").to_owned() }
+    }
+
+    fn rust_module(&self, dir: &str, segs: &[String]) -> Option<String> {
+        (1..=segs.len()).rev().find_map(|n| {
+            let rel = segs[..n].join("/");
+            self.first([join(dir, &format!("{rel}.rs")), join(dir, &format!("{rel}/mod.rs"))])
+        })
+    }
+
+    fn rust_use(&self, from: &str, segs: &[String]) -> Option<String> {
+        let (head, rest) = segs.split_first()?;
+        let dir = match head.as_str() {
+            "crate" => {
+                let mut dir = parent(from).to_owned();
+                loop {
+                    if self.paths.contains(&join(&dir, "lib.rs")) || self.paths.contains(&join(&dir, "main.rs")) || dir.is_empty() {
+                        break dir;
+                    }
+                    dir = parent(&dir).to_owned();
+                }
+            }
+            "self" => Self::rust_mod_dir(from),
+            "super" => parent(&Self::rust_mod_dir(from)).to_owned(),
+            _ => return None,
+        };
+        self.rust_module(&dir, rest)
+    }
+
+    fn go(&self, path: &str) -> Vec<String> {
+        let dirs: BTreeSet<&str> = self.paths.iter().filter(|p| p.ends_with(".go")).map(|p| parent(p)).collect();
+        let Some(dir) = dirs.into_iter().filter(|d| !d.is_empty() && (path == *d || path.ends_with(&format!("/{d}")))).max_by_key(|d| d.len()) else {
+            return vec![];
+        };
+        self.paths.iter().filter(|p| p.ends_with(".go") && parent(p) == dir).cloned().collect()
+    }
+
+    fn resolve(&self, from: &str, import: &Import) -> Vec<String> {
+        match import {
+            Import::Python { module, level, names } => {
+                let base = (*level > 0).then(|| (1..*level).fold(parent(from).to_owned(), |d, _| parent(&d).to_owned()));
+                let mut out: Vec<String> = vec![];
+                if !module.is_empty() {
+                    out.extend(self.python(module, base.as_deref()));
+                }
+                for name in names {
+                    let sub = if module.is_empty() { name.clone() } else { format!("{module}.{name}") };
+                    out.extend(self.python(&sub, base.as_deref()));
+                }
+                out
+            }
+            Import::Relative(spec) => self.relative(from, spec).into_iter().collect(),
+            Import::RustMod(name) => self.rust_module(&Self::rust_mod_dir(from), std::slice::from_ref(name)).into_iter().collect(),
+            Import::RustUse(segs) => self.rust_use(from, segs).into_iter().collect(),
+            Import::Go(path) => self.go(path),
+        }
+    }
+}
+
+/// Label propagation over the undirected, weighted file graph: files in sorted order, ties to the smallest label,
+/// so the same tree always gives the same communities. Communities are numbered by their first file.
+fn communities(files: &[String], edges: &BTreeMap<(usize, usize), usize>) -> Vec<usize> {
+    let mut adj: Vec<BTreeMap<usize, usize>> = vec![BTreeMap::new(); files.len()];
+    for (&(a, b), &w) in edges {
+        *adj[a].entry(b).or_default() += w;
+        *adj[b].entry(a).or_default() += w;
+    }
+    let mut label: Vec<usize> = (0..files.len()).collect();
+    for _ in 0..ROUNDS {
+        let mut changed = false;
+        for i in 0..files.len() {
+            let mut votes: BTreeMap<usize, usize> = BTreeMap::new();
+            for (&j, &w) in &adj[i] {
+                *votes.entry(label[j]).or_default() += w;
+            }
+            let Some(best) = votes.values().max().copied() else { continue };
+            let pick = votes.iter().filter(|(_, v)| **v == best).map(|(l, _)| *l).min().expect("one vote at least");
+            let current = votes.get(&label[i]).copied().unwrap_or(0);
+            if pick != label[i] && (current < best || pick < label[i]) {
+                label[i] = pick;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut renumber: HashMap<usize, usize> = HashMap::new();
+    label
+        .iter()
+        .map(|l| {
+            let next = renumber.len();
+            *renumber.entry(*l).or_insert(next)
+        })
+        .collect()
+}
+
+/// The community's name: the deepest directory all its files share, else its first file's name.
+fn community_name(files: &[&String]) -> String {
+    let dirs: Vec<Vec<&str>> = files.iter().map(|f| parent(f).split('/').filter(|s| !s.is_empty()).collect()).collect();
+    let mut common: Vec<&str> = dirs.first().cloned().unwrap_or_default();
+    for d in &dirs[1.min(dirs.len())..] {
+        let n = common.iter().zip(d).take_while(|(a, b)| a == b).count();
+        common.truncate(n);
+    }
+    if common.is_empty() || files.len() == 1 {
+        return files.first().and_then(|f| Path::new(f.as_str()).file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    }
+    common.join("/")
+}
+
+/// graph.json for `sources` (path, text) built at `commit`.
+pub fn build(sources: &[(String, String)], commit: &str) -> Value {
+    let mut parsed: BTreeMap<String, Facts> = BTreeMap::new();
+    for (path, src) in sources {
+        if let Some(f) = facts(path, src) {
+            parsed.insert(path.clone(), f);
+        }
+    }
+    let files: Vec<String> = parsed.keys().cloned().collect();
+    let index: HashMap<&str, usize> = files.iter().enumerate().map(|(i, f)| (f.as_str(), i)).collect();
+    let paths: BTreeSet<String> = files.iter().cloned().collect();
+    let lookup = Files { paths: &paths };
+
+    let mut global: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
+    for (fi, f) in parsed.values().enumerate() {
+        for (di, d) in f.defs.iter().enumerate() {
+            global.entry(d.name.as_str()).or_default().push((fi, di));
+        }
+    }
+    let mut links: BTreeSet<(String, String, &str, usize)> = BTreeSet::new();
+    let mut edges: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    let mut edge = |a: usize, b: usize| {
+        if a != b {
+            *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    };
+    for (fi, (path, f)) in parsed.iter().enumerate() {
+        let imported: BTreeSet<usize> =
+            f.imports.iter().flat_map(|i| lookup.resolve(path, i)).filter_map(|p| index.get(p.as_str()).copied()).filter(|t| *t != fi).collect();
+        for &t in &imported {
+            links.insert((file_id(path), file_id(&files[t]), "imports", fi));
+            edge(fi, t);
+        }
+        for (scope, name) in &f.calls {
+            let candidates = global.get(name.as_str()).map(Vec::as_slice).unwrap_or_default();
+            let local = candidates.iter().find(|(cf, _)| *cf == fi);
+            let via_import = || candidates.iter().find(|(cf, _)| imported.contains(cf));
+            let unique = || (candidates.len() == 1).then(|| &candidates[0]);
+            let Some(&(tf, td)) = local.or_else(via_import).or_else(unique) else { continue };
+            let source = scope.map_or_else(|| file_id(path), |s| f.defs[s].id.clone());
+            let target = parsed[&files[tf]].defs[td].id.clone();
+            if source != target {
+                links.insert((source, target, "calls", fi));
+                edge(fi, tf);
+            }
+        }
+    }
+    let community = communities(&files, &edges);
+    let mut members: BTreeMap<usize, Vec<&String>> = BTreeMap::new();
+    for (i, f) in files.iter().enumerate() {
+        members.entry(community[i]).or_default().push(f);
+    }
+    let names: BTreeMap<usize, String> = members.iter().map(|(c, fs)| (*c, community_name(fs))).collect();
+    let mut nodes = vec![];
+    for (fi, (path, f)) in parsed.iter().enumerate() {
+        let node = |id: &str, label: &str, line: usize| json!({"id": id, "label": label, "community": community[fi], "community_name": names[&community[fi]], "source_file": path, "source_location": format!("L{line}"), "_origin": "ast", "file_type": "code"});
+        let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        nodes.push(node(&file_id(path), &name, 1));
+        nodes.extend(f.defs.iter().map(|d| node(&d.id, &d.label, d.line)));
+    }
+    let links: Vec<Value> = links
+        .into_iter()
+        .map(|(s, t, r, fi)| json!({"source": s, "target": t, "relation": r, "confidence": "EXTRACTED", "confidence_score": 1, "source_file": files[fi]}))
+        .collect();
+    json!({"directed": false, "multigraph": false, "graph": {}, "built_at_commit": commit, "nodes": nodes, "links": links})
+}
+
+static BUILT_AT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""built_at_commit"\s*:\s*"([0-9a-f]{7,40})""#).expect("valid"));
+
+/// The commit a graph.json was built at, read with a regex so a large file is never parsed for it.
+pub fn built_at(text: &str) -> Option<String> {
+    BUILT_AT.captures(text).map(|c| c[1].to_owned())
+}
+
+/// Tracked code files with their text; unreadable, binary and very large files are skipped.
+pub fn sources(ctx: &Ctx) -> Vec<(String, String)> {
+    project::git(ctx, &["ls-files", "-z"])
+        .split('\0')
+        .filter(|p| is_code(p))
+        .filter_map(|p| {
+            let path = ctx.root.join(p);
+            let meta = std::fs::symlink_metadata(&path).ok()?;
+            (meta.is_file() && meta.len() <= MAX_BYTES).then(|| std::fs::read_to_string(&path).ok().map(|t| (p.to_owned(), t)))?
+        })
+        .collect()
+}
+
+/// Build the graph of HEAD's tracked code and write graphify-out/graph.json.
+pub fn write(ctx: &Ctx) -> Res<Verdict> {
+    let commit = project::head_commit(ctx);
+    let graph = build(&sources(ctx), &commit);
+    let path = ctx.root.join(GRAPH_JSON);
+    project::write_text(&path, &(pyjson::dumps_pretty(&graph) + "\n"))?;
+    Ok(verdict(
+        json!({"ok": true, "path": path, "commit": commit, "nodes": graph["nodes"].as_array().map_or(0, Vec::len), "links": graph["links"].as_array().map_or(0, Vec::len)}),
+    ))
+}
