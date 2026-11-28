@@ -3,9 +3,10 @@
 //! COMMANDS lists every (stage, action) with the artifact that must already be accepted (None = no feature
 //! needed); `dispatch` maps each to its mechanic.
 
-use crate::project::{Ctx, Env, Res, Verdict};
-use crate::{pyjson, stages};
+use crate::project::{self, Ctx, Env, Res, Verdict};
+use crate::{checkpoint, handover, knowledge, pyjson, stages, workflows};
 use clap::{Arg, ArgMatches, Command, value_parser};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// (stage, action, gate): the gate names the artifact that must be accepted before the mechanic runs.
@@ -118,9 +119,59 @@ fn gate_of(stage: &str, action: Option<&str>) -> Option<&'static str> {
     COMMANDS.iter().find(|(s, a, _)| *s == stage && *a == action).and_then(|(_, _, g)| *g)
 }
 
+/// A mechanic: the root and env, the gated feature (when the command has a gate) and the parsed arguments.
+pub type Mechanic = fn(&Ctx, Option<&Path>, &Args) -> Res;
+
+fn not_ported(_: &Ctx, _: Option<&Path>, ns: &Args) -> Res {
+    project::fail(format!("not ported yet: {} {}", ns.stage, ns.action.as_deref().unwrap_or("")))
+}
+
+fn arg(ns: &Args) -> Option<&str> {
+    ns.arg.as_deref()
+}
+
+fn route(stage: &str, action: Option<&str>) -> Option<Mechanic> {
+    if (stage, action) == ("status", None) {
+        return Some(|c, _, ns| stages::status(c, ns.slug.as_deref()));
+    }
+    Some(match (stage, action?) {
+        (s @ ("plan" | "design" | "build"), "new") => match s {
+            "plan" => |c, _, ns| stages::new("plan", c, arg(ns), ns.slug.as_deref()),
+            "design" => |c, _, ns| stages::new("design", c, None, ns.slug.as_deref()),
+            _ => |c, _, ns| stages::new("build", c, None, ns.slug.as_deref()),
+        },
+        (s @ ("plan" | "design" | "build"), "check") => match s {
+            "plan" => |c, _, ns| stages::check("plan", c, ns.slug.as_deref()),
+            "design" => |c, _, ns| stages::check("design", c, ns.slug.as_deref()),
+            _ => |c, _, ns| stages::check("build", c, ns.slug.as_deref()),
+        },
+        (s @ ("plan" | "design" | "build"), "accept") => match s {
+            "plan" => |c, _, ns| stages::accept("plan", c, ns.slug.as_deref()),
+            "design" => |c, _, ns| stages::accept("design", c, ns.slug.as_deref()),
+            _ => |c, _, ns| stages::accept("build", c, ns.slug.as_deref()),
+        },
+        ("workflows", "gate") => |c, _, ns| workflows::gate(c, arg(ns)),
+        ("build", "red" | "green" | "sync" | "simplify" | "fix")
+        | ("test", "run" | "review" | "evals")
+        | ("deploy", "check" | "rehearse" | "record" | "pr")
+        | ("maintain", "watch" | "propose" | "ingest" | "lesson")
+        | ("docs", "draft" | "render" | "check" | "open")
+        | ("knowledge", "bootstrap" | "status" | "refresh" | "check" | "unhook" | "pack")
+        | ("workflows", "list" | "env") => not_ported,
+        _ => return None,
+    })
+}
+
+/// Whether (stage, action) has a mechanic.
+pub fn handled(stage: &str, action: Option<&str>) -> bool {
+    route(stage, action).is_some()
+}
+
 fn dispatch(ctx: &Ctx, feature: Option<&Path>, ns: &Args) -> Res {
-    let _ = (ctx, feature);
-    unimplemented!("cli::dispatch {} {:?}", ns.stage, ns.action)
+    match route(&ns.stage, ns.action.as_deref()) {
+        Some(mechanic) => mechanic(ctx, feature, ns),
+        None => project::fail(format!("unknown command: {} {}", ns.stage, ns.action.as_deref().unwrap_or(""))),
+    }
 }
 
 fn run(ctx: &Ctx, ns: &Args) -> Res {
@@ -131,10 +182,67 @@ fn run(ctx: &Ctx, ns: &Args) -> Res {
     dispatch(ctx, feature.as_deref(), ns)
 }
 
+/// Each stage's first mechanic: its verdict carries the workflow gate and any knowledge tool that is missing, so the command asks for neither.
+pub const ENTRY: &[(&str, &str)] = &[("plan", "new"), ("design", "new"), ("build", "new"), ("test", "run"), ("deploy", "pr"), ("maintain", "watch")];
+
+/// Stage boundaries: after a successful run, the checkpoint commits the verdict's `path` with this action label.
+pub fn boundary(stage: &str, action: Option<&str>) -> Option<&'static str> {
+    match (stage, action?) {
+        ("plan" | "design" | "build", "accept") => Some("accept"),
+        ("test", "review") => Some("review"),
+        ("deploy", "record") => Some("record {env}"),
+        ("maintain", "propose") => Some("propose"),
+        ("maintain", "lesson") => Some("lesson"),
+        ("knowledge", "refresh") => Some("refresh"),
+        _ => None,
+    }
+}
+
+/// Its commit skips the post-commit hooks: they would refresh, commit, and refresh again.
+pub const SILENT: &[(&str, &str)] = &[("knowledge", "refresh")];
+
+fn is(table: &[(&str, &str)], stage: &str, action: Option<&str>) -> bool {
+    table.iter().any(|(s, a)| *s == stage && Some(*a) == action)
+}
+
+/// What a stage's first verdict adds: `workflow` (name, run, reason) and, only when a tool is missing or broken, `knowledge`.
+fn entry_notes(ctx: &Ctx, stage: &str, result: &mut Verdict) {
+    let gate = project::attempt(|| workflows::gate(ctx, Some(stage)));
+    if gate["ok"] == true {
+        result.insert("workflow".into(), json!({"name": gate["workflow"], "run": gate["run"], "reason": gate["reason"]}));
+    }
+    if !result.contains_key("knowledge") {
+        let boot = project::attempt(|| knowledge::bootstrap(ctx, true, false));
+        if boot["ok"] != true {
+            result.insert("knowledge".into(), json!({"ok": false, "reason": boot["reason"], "next": "sdlc knowledge bootstrap"}));
+        }
+    }
+}
+
+/// `record {env}` with the verdict's env.
+fn label_for(label: &str, result: &Verdict) -> String {
+    label.replace("{env}", result.get("env").and_then(Value::as_str).unwrap_or(""))
+}
+
 /// The one place a Blocked becomes a verdict; never prints.
 pub fn main(argv: &[&str], ctx: &Ctx) -> Result<Verdict, clap::Error> {
     let ns = parse(argv)?;
+    let action = ns.action.as_deref();
     let mut result = run(ctx, &ns).unwrap_or_else(|b| b.verdict);
+    let ok = result.get("ok") == Some(&Value::Bool(true));
+    if ok && is(ENTRY, &ns.stage, action) {
+        entry_notes(ctx, &ns.stage, &mut result);
+    }
+    let path = result.get("path").and_then(Value::as_str).map(PathBuf::from);
+    if let (true, Some(path), Some(label)) = (ok, path, boundary(&ns.stage, action)) {
+        let label = label_for(label, &result);
+        if handover::boundary(&ns.stage, action) && handover::enabled(ctx).unwrap_or(false) {
+            let written = handover::write(ctx, &ns.stage, &label, &result).map_or_else(|b| Value::Object(b.verdict), Value::String);
+            result.insert("handover".into(), written);
+        }
+        let commit = project::attempt(|| checkpoint::commit(ctx, &ns.stage, &label, &path, is(SILENT, &ns.stage, action)));
+        result.insert("checkpoint".into(), Value::Object(commit));
+    }
     result.insert("stage".into(), ns.stage.clone().into());
     Ok(result)
 }

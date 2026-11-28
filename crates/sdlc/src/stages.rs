@@ -1,13 +1,196 @@
 //! The ordered stage table, and the new/check/accept lifecycle shared by intent.md, spec.md, plan.md.
 
-use crate::project::{self, Ctx, Res};
-use std::path::PathBuf;
+use crate::artifacts as a;
+use crate::project::{self, Ctx, Res, Verdict, fail, fail_with, verdict};
+use crate::{build, deploy, knowledge, packs};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+/// stage -> artifact it writes. Order is the pipeline: each artifact gates the next stage.
+pub const ARTIFACTS: &[(&str, &str)] = &[("plan", "intent.md"), ("design", "spec.md"), ("build", "plan.md")];
+pub const COMMANDS: &[&str] = &["/sdlc:plan", "/sdlc:design", "/sdlc:build", "/sdlc:test", "/sdlc:deploy", "/sdlc:maintain"];
+/// The one acceptance the user gives: it covers intent.md, spec.md and plan.md; the earlier accepts only record that a check passed.
+pub const APPROVAL: &str = "build";
+/// The loop ends when the test stage is done; deploy and maintain are optional follow-ups.
+pub const COMPLETE: &str = "complete";
+
+pub fn order() -> impl Iterator<Item = &'static str> {
+    ARTIFACTS.iter().map(|(s, _)| *s)
+}
+
+pub fn artifact(stage: &str) -> &'static str {
+    ARTIFACTS.iter().find(|(s, _)| *s == stage).map(|(_, a)| *a).expect("an artifact stage")
+}
+
+pub fn prerequisite(stage: &str) -> Option<&'static str> {
+    let i = ARTIFACTS.iter().position(|(s, _)| *s == stage)?;
+    (i > 0).then(|| ARTIFACTS[i - 1].1)
+}
+
+pub fn next_command(stage: &str) -> &'static str {
+    let i = COMMANDS.iter().position(|c| *c == format!("/sdlc:{stage}")).expect("a known stage");
+    COMMANDS[i + 1]
+}
+
+pub fn accepted(feature: &Path, artifact: &str) -> bool {
+    std::fs::read_to_string(feature.join(artifact)).is_ok_and(|t| a::status(&t).as_deref() == Some("accepted"))
+}
 
 /// The feature directory, provided `artifact` (if any) has been accepted.
 pub fn gated(ctx: &Ctx, slug: Option<&str>, artifact: Option<&str>) -> Res<PathBuf> {
     let feature = project::feature(ctx, slug)?;
-    if artifact.is_some() {
-        unimplemented!("stages::gated artifact check");
+    if let Some(artifact) = artifact {
+        if !feature.join(artifact).exists() {
+            return fail(format!("{artifact} missing; run the previous stage first"));
+        }
+        if !accepted(&feature, artifact) {
+            let stage = ARTIFACTS.iter().find(|(_, n)| *n == artifact).map_or("", |(s, _)| *s);
+            return fail(format!("{artifact} is not accepted; run `sdlc {stage} accept` before this stage"));
+        }
     }
     Ok(feature)
+}
+
+fn create_feature(ctx: &Ctx, title: &str) -> Res<PathBuf> {
+    if title.is_empty() {
+        return fail("plan new needs a title");
+    }
+    let feature = project::home(ctx).join(a::slugify(title));
+    if feature.join("intent.md").exists() {
+        return fail_with(format!("{} already exists", feature.join("intent.md").display()), json!({"slug": name(&feature)}));
+    }
+    std::fs::create_dir_all(&feature).or_else(|e| fail(format!("cannot create {}: {e}", feature.display())))?;
+    project::ensure_config(ctx)?;
+    Ok(feature)
+}
+
+pub fn name(feature: &Path) -> String {
+    feature.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+pub fn new(stage: &str, ctx: &Ctx, title: Option<&str>, slug: Option<&str>) -> Res {
+    let artifact = artifact(stage);
+    let (feature, title, author) = if stage == "plan" {
+        let title = title.unwrap_or("");
+        (create_feature(ctx, title)?, title.to_owned(), Some(project::author(ctx)))
+    } else {
+        let feature = gated(ctx, slug, prerequisite(stage))?;
+        let title = a::title(&project::read_text(&feature.join("intent.md"))?);
+        (feature, title, None)
+    };
+    let date = project::today();
+    let mut fields = vec![("date", date.as_str()), ("title", title.as_str())];
+    if let Some(author) = &author {
+        fields.push(("author", author));
+    }
+    let path = feature.join(artifact);
+    project::write_text(&path, &a::render(&ctx.templates().join(artifact), &fields)?)?;
+    let mut out = verdict(json!({"ok": true, "slug": name(&feature), "path": path, "next": format!("fill every section of {artifact}, then `{stage} check`")}));
+    if stage == "plan" {
+        out.insert("knowledge".into(), Value::Object(knowledge::brief(project::attempt(|| knowledge::bootstrap(ctx, false, true)))));
+    }
+    Ok(out)
+}
+
+pub fn check(stage: &str, ctx: &Ctx, slug: Option<&str>) -> Res {
+    let artifact = artifact(stage);
+    let feature = gated(ctx, slug, prerequisite(stage))?;
+    let path = feature.join(artifact);
+    if !path.exists() {
+        return fail_with(format!("{artifact} missing; run `{stage} new`"), json!({"slug": name(&feature)}));
+    }
+    let text = project::read_text(&path)?;
+    let mut problems = a::validate(&text, a::required(artifact));
+    if problems.is_empty() {
+        problems = trace(stage, &feature, &text)?;
+    }
+    if !problems.is_empty() {
+        return fail_with(problems.join("; "), json!({"slug": name(&feature), "path": path, "problems": problems}));
+    }
+    Ok(verdict(json!({"ok": true, "slug": name(&feature), "path": path, "problems": []})))
+}
+
+/// Problems with the chain requirement -> step: spec.md numbers its requirements, plan.md numbers its steps and every requirement is cited by one.
+pub fn trace(stage: &str, feature: &Path, text: &str) -> Res<Vec<String>> {
+    if stage == "design" {
+        return Ok(if a::requirement_ids(text).is_empty() {
+            vec!["Requirements must be a numbered list (`1. ...`): plan.md and review.md cite each one as R1, R2, ...".to_owned()]
+        } else {
+            vec![]
+        });
+    }
+    if stage != "build" {
+        return Ok(vec![]);
+    }
+    let order = a::section(text, "Order of work").unwrap_or_default();
+    let mut problems = vec![];
+    if a::numbered(&order).is_empty() {
+        problems.push("Order of work must be numbered steps (`1. ...`): `build red|green <n>` records each one".to_owned());
+    }
+    let wanted = a::requirement_ids(&project::read_text(&feature.join("spec.md"))?);
+    let cited = a::cited(&order);
+    if !wanted.is_empty() {
+        let missing: Vec<String> = wanted.iter().filter(|n| !cited.contains(n)).map(|n| format!("R{n}")).collect();
+        if !missing.is_empty() {
+            problems.push(format!("no Order of work step delivers {}; cite each spec.md requirement in the step that builds it", missing.join(", ")));
+        }
+        let unknown: Vec<String> = cited.iter().filter(|n| !wanted.contains(n)).map(|n| format!("R{n}")).collect();
+        if !unknown.is_empty() {
+            problems.push(format!("Order of work cites {}, which spec.md does not define", unknown.join(", ")));
+        }
+    }
+    Ok(problems)
+}
+
+pub fn accept(stage: &str, ctx: &Ctx, slug: Option<&str>) -> Res {
+    let mut out = check(stage, ctx, slug)?;
+    let path = PathBuf::from(out["path"].as_str().expect("check returns a path"));
+    let feature = path.parent().expect("an artifact sits in its feature").to_path_buf();
+    let pack = packs::GATED.contains(&stage).then(|| project::attempt(|| packs::require(ctx, &feature, stage)));
+    project::write_text(&path, &a::set_meta(&project::read_text(&path)?, "Status", "accepted"))?;
+    let approved = if stage == APPROVAL { Some(build::approve(ctx, &feature)?) } else { None };
+    let actor = if stage == APPROVAL { project::author(ctx) } else { format!("process:sdlc-{stage}") };
+    let published = project::attempt(|| knowledge::publish(ctx, &feature, &actor));
+    out.insert("status".into(), "accepted".into());
+    out.insert("knowledge".into(), Value::Object(published));
+    if let Some(pack) = pack {
+        out.insert("pack".into(), Value::Object(pack));
+    }
+    if let Some(approved) = approved {
+        out.insert("approved".into(), Value::Object(approved));
+    }
+    out.insert("next".into(), next_command(stage).into());
+    Ok(out)
+}
+
+/// The one /sdlc command to run next, or COMPLETE once the test stage is done (deploy readiness is that definition).
+pub fn next_for(feature: &Path, state: &Verdict) -> Res<String> {
+    for (stage, artifact) in ARTIFACTS {
+        if state[*artifact] != "accepted" {
+            return Ok(format!("/sdlc:{stage}"));
+        }
+    }
+    Ok(if deploy::readiness(feature)?.is_empty() { COMPLETE.to_owned() } else { "/sdlc:test".to_owned() })
+}
+
+pub fn status(ctx: &Ctx, slug: Option<&str>) -> Res {
+    let feature = project::feature(ctx, slug)?;
+    let mut state = Verdict::new();
+    for (_, name) in ARTIFACTS {
+        let path = feature.join(name);
+        let value = match std::fs::read_to_string(&path) {
+            Ok(text) => a::status(&text).unwrap_or_else(|| "draft".into()),
+            Err(_) => "missing".into(),
+        };
+        state.insert((*name).into(), value.into());
+    }
+    for name in ["test-report.json", "review.md", "deploy.json"] {
+        state.insert(name.into(), if feature.join(name).exists() { "present" } else { "missing" }.into());
+    }
+    let next = next_for(&feature, &state)?;
+    let mut out = verdict(json!({"ok": true, "slug": name(&feature), "artifacts": state, "next": next}));
+    if next == COMPLETE {
+        out.insert("optional".into(), if deploy::released(&feature)? { "/sdlc:maintain" } else { "/sdlc:deploy" }.into());
+    }
+    Ok(out)
 }

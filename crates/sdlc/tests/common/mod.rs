@@ -1,8 +1,8 @@
 //! Test harness: a fresh git repo per test, the CLI driven in-process, every layer off by default.
 #![allow(dead_code)]
 
-use sdlc::cli;
 use sdlc::project::{Ctx, Env};
+use sdlc::{artifacts, cli};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -110,5 +110,60 @@ impl Repo {
             }
         }
         self.write(".sdlc.toml", &(lines.join("\n") + "\n"));
+    }
+}
+
+pub const INTENT_BODY: &[(&str, &str)] =
+    &[("Problem", "p"), ("Proposed outcome", "o"), ("Affected users and systems", "u"), ("Constraints", "c"), ("Open questions", "none")];
+pub const SPEC_BODY: &[(&str, &str)] =
+    &[("Requirements", "1. r"), ("Design", "d"), ("Concerns", "none"), ("Open questions", "none"), ("Proof", "tests/test_feat.py")];
+pub const PLAN_BODY: &[(&str, &str)] = &[
+    ("Files that change", "- src/feat.py (new)\n- tests/test_feat.py (new)"),
+    ("Order of work", "1. failing test, then implement (R1)"),
+    ("Risks", "none"),
+    ("Proof", "tests/test_feat.py passes"),
+];
+/// Every SPEC_BODY requirement has its verdict.
+pub const REVIEW_OK: &str = "# Review\n\n## Bugs\n- none\n\n## Security\n- none\n\n## Compliance\n- R1: met, tests/test_feat.py\n";
+
+impl Repo {
+    /// Replace placeholder bodies under named sections with real text.
+    pub fn fill(&self, rel: &str, sections: &[(&str, &str)]) {
+        let mut text = self.read(rel);
+        for (heading, body) in sections {
+            text = artifacts::set_section(&text, heading, body);
+        }
+        self.write(rel, &text);
+    }
+
+    pub fn accepted_intent(&self) -> &'static str {
+        self.run(&["plan", "new", "Feat"]);
+        self.fill("sdlc/feat/intent.md", INTENT_BODY);
+        assert_eq!(self.run(&["plan", "accept"])["ok"], true);
+        "feat"
+    }
+
+    pub fn accepted_spec(&self) -> &'static str {
+        self.accepted_intent();
+        self.run(&["design", "new"]);
+        self.fill("sdlc/feat/spec.md", SPEC_BODY);
+        assert_eq!(self.run(&["design", "accept"])["ok"], true);
+        "feat"
+    }
+
+    pub fn accepted_plan(&self) -> &'static str {
+        self.accepted_spec();
+        self.run(&["build", "new"]);
+        self.fill("sdlc/feat/plan.md", PLAN_BODY);
+        let out = self.run(&["build", "accept"]);
+        assert_eq!(out["ok"], true, "{out}");
+        "feat"
+    }
+
+    /// Change the files PLAN_BODY plans, as the build would: `test run` refuses a planned file nobody touched.
+    pub fn build_out(&self) {
+        for rel in ["src/feat.py", "tests/test_feat.py"] {
+            self.write(rel, "x\n");
+        }
     }
 }

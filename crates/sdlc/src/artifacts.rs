@@ -116,7 +116,12 @@ pub fn status(md: &str) -> Option<String> {
     meta(md, "Status")
 }
 
-fn placeholder(line: &str) -> bool {
+/// The list marker a line starts with removed.
+pub fn strip_bullet(line: &str) -> String {
+    BULLET.replace(line, "").into_owned()
+}
+
+pub fn placeholder(line: &str) -> bool {
     PLACEHOLDER.is_match(line)
 }
 
