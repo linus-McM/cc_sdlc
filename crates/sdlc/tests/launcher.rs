@@ -194,3 +194,13 @@ fn hooks_json_is_launcher_only() {
     assert_eq!(hooks.values().map(|v| v.as_array().unwrap().len()).sum::<usize>(), seen, "no other hooks");
     assert!(env!("CARGO_PKG_VERSION") == version, "the binary and plugin.json carry one version");
 }
+
+/// A release PR may only fill a draft: the assets of a published version are what installed trees checksum against.
+#[test]
+fn release_never_replaces_published_assets() {
+    let text = std::fs::read_to_string(common::plugin_dir().join("../.github/workflows/release.yml")).unwrap();
+    let draft = &text[text.find("  draft:").unwrap()..text.find("  publish:").unwrap()];
+    let guard = draft.find("--json isDraft").expect("the draft job checks whether v<version> is still a draft");
+    assert!(guard < draft.find("gh release upload").unwrap(), "the check runs before any upload:\n{draft}");
+    assert!(draft.contains("is already published"), "a published version refuses the job:\n{draft}");
+}

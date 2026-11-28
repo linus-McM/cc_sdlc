@@ -61,7 +61,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           V=$(jq -r .version plugin/.claude-plugin/plugin.json)
-          gh release view "v$V" >/dev/null 2>&1 || gh release create "v$V" --draft --title "v$V" --notes-file CHANGELOG.md
+          # Only a draft may take assets: installed v$V trees checksum against what a published release holds.
+          if draft=$(gh release view "v$V" --json isDraft -q .isDraft 2>/dev/null); then
+            [ "$draft" = true ] || { echo "::error::v$V is already published; bump the version before building its assets"; exit 1; }
+          else
+            gh release create "v$V" --draft --title "v$V" --notes-file CHANGELOG.md
+          fi
           gh release upload "v$V" dist/sdlc-* plugin/bin/SHA256SUMS --clobber
       - name: Commit the checksums into the PR
         run: |
