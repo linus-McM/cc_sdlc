@@ -318,3 +318,15 @@ fn status_reports_corrupt_json_as_verdict_not_traceback() {
     assert_eq!(out["ok"], false);
     assert!(out["reason"].as_str().unwrap().starts_with("test-report.json is not valid JSON"), "{out}");
 }
+
+/// A timeout bounds the whole call, like Python's `subprocess.run(timeout=...)`: a process the tool started that keeps its
+/// stdout open (a browser behind `docs open`) never holds the verdict past the deadline.
+#[test]
+fn timeout_bounds_a_child_that_leaves_its_pipe_open() {
+    let repo = common::Repo::new();
+    let opts = sdlc::project::Opts { timeout: Some(std::time::Duration::from_secs(1)), ..Default::default() };
+    let start = std::time::Instant::now();
+    let out = sdlc::project::run_cmd(&repo.ctx, &["sh", "-c", "sleep 6 & echo started"], opts);
+    assert!(start.elapsed() < std::time::Duration::from_secs(4), "returned after {:?}", start.elapsed());
+    assert_eq!(out.code, 124, "{}", out.stderr);
+}

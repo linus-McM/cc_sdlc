@@ -283,13 +283,15 @@ fn spawn(mut cmd: Command, name: &str, opts: Opts) -> Output {
         std::thread::spawn(move || stdin.write_all(text.as_bytes()));
     }
     let pipe = |r: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             if let Some(mut r) = r {
                 let _ = r.read_to_end(&mut buf);
             }
-            String::from_utf8_lossy(&buf).into_owned()
-        })
+            let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+        });
+        rx
     };
     let out = pipe(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
     let err = pipe(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
@@ -306,11 +308,16 @@ fn spawn(mut cmd: Command, name: &str, opts: Opts) -> Output {
             Err(_) => break None,
         }
     };
-    let stdout = out.join().unwrap_or_default();
-    let stderr = err.join().unwrap_or_default();
-    match status {
-        Some(status) => Output { code: status.code().unwrap_or(-1), stdout, stderr },
-        None => Output { code: 124, stdout, stderr: format!("timed out after {}s", opts.timeout.map_or(0.0, |t| t.as_secs_f64())) },
+    // A process the child started can hold the pipes open after the child exits; the deadline bounds the reads too.
+    let drain = |rx: std::sync::mpsc::Receiver<String>| match deadline {
+        Some(d) => rx.recv_timeout(d.saturating_duration_since(Instant::now())).ok(),
+        None => rx.recv().ok(),
+    };
+    let (stdout, stderr) = (drain(out), drain(err));
+    let timed_out = || format!("timed out after {}s", opts.timeout.map_or(0.0, |t| t.as_secs_f64()));
+    match (status, stdout, stderr) {
+        (Some(status), Some(stdout), Some(stderr)) => Output { code: status.code().unwrap_or(-1), stdout, stderr },
+        (_, stdout, _) => Output { code: 124, stdout: stdout.unwrap_or_default(), stderr: timed_out() },
     }
 }
 
