@@ -65,3 +65,36 @@ pub fn cfg(ctx: &Ctx) -> Res<Value> {
     }
     Ok(conf)
 }
+
+/// Bundle concepts that describe `rel` (its module and hubs), for the post-edit note.
+pub fn concepts_for(ctx: &Ctx, rel: &str) -> Res<Vec<String>> {
+    if !enabled(ctx)? {
+        return Ok(vec![]);
+    }
+    let _ = rel;
+    unimplemented!("knowledge::concepts_for")
+}
+
+/// How far the graph and the bundle are behind HEAD.
+pub fn status(ctx: &Ctx) -> Res {
+    if !enabled(ctx)? {
+        return Ok(skipped());
+    }
+    unimplemented!("knowledge::status")
+}
+
+/// The session-start line about the knowledge tools; None when the layer is off.
+pub fn session_note(ctx: &Ctx) -> Res<Option<String>> {
+    if !enabled(ctx)? {
+        return Ok(None);
+    }
+    unimplemented!("knowledge::session_note")
+}
+
+/// The post-commit work: rebuild the graph, refresh the bundle, commit it silently.
+pub fn post_commit(ctx: &Ctx) -> Res<()> {
+    if !enabled(ctx)? {
+        return Ok(());
+    }
+    unimplemented!("knowledge::post_commit")
+}

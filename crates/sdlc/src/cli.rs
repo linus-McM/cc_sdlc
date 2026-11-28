@@ -275,6 +275,9 @@ pub fn render(verdict: &Verdict) -> String {
 
 pub fn entry() -> i32 {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.first().map(String::as_str) == Some("hook") {
+        return crate::hooks::entry(argv.get(1).map_or("", String::as_str));
+    }
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
     let ctx = Ctx::new(std::env::current_dir().unwrap_or_default(), Env::process());
     match main(&argv, &ctx) {

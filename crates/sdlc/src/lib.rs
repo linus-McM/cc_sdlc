@@ -10,6 +10,7 @@ pub mod drafts;
 pub mod evals;
 pub mod graph;
 pub mod handover;
+pub mod hooks;
 pub mod knowledge;
 pub mod maintain;
 pub mod packs;
