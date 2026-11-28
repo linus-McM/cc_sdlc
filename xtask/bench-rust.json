@@ -1,0 +1,10 @@
+{
+  "runs": 50,
+  "median_ms": {
+    "post-bash": 5.3292915,
+    "post-commit": 179.749771,
+    "post-edit": 4.817645499999999,
+    "pre-bash": 5.1167495,
+    "pre-edit": 4.8919165
+  }
+}

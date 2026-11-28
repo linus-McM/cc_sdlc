@@ -163,15 +163,29 @@ pub fn parse_toml(text: &str, name: &str) -> Res<Value> {
     Ok(serde_json::to_value(table).expect("TOML values are JSON values"))
 }
 
-/// DEFAULT_CONFIG deep-merged with .sdlc.toml, so every key is always present.
+static DEFAULTS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| parse_toml(DEFAULT_CONFIG, "DEFAULT_CONFIG").expect("DEFAULT_CONFIG is valid TOML"));
+/// A config file version: its path, mtime and size.
+type ConfigKey = (PathBuf, Option<SystemTime>, u64);
+/// Parsed configs by file version: a hook reads the config many times per call, the file once.
+static CONFIGS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<ConfigKey, Value>>> = std::sync::LazyLock::new(Default::default);
+
+/// DEFAULT_CONFIG deep-merged with .sdlc.toml, so every key is always present; parsed once per file version.
 pub fn config(ctx: &Ctx) -> Res<Value> {
-    let defaults = parse_toml(DEFAULT_CONFIG, "DEFAULT_CONFIG")?;
     let path = ctx.root.join(CONFIG_NAME);
-    let user = match fs::read_to_string(&path) {
-        Ok(text) => parse_toml(&text, CONFIG_NAME)?,
-        Err(_) => json!({}),
+    let meta = fs::metadata(&path).ok();
+    let key = (path.clone(), meta.as_ref().and_then(|m| m.modified().ok()), meta.as_ref().map_or(0, std::fs::Metadata::len));
+    if let Some(hit) = CONFIGS.lock().ok().and_then(|c| c.get(&key).cloned()) {
+        return Ok(hit);
+    }
+    let user = match meta.and_then(|_| fs::read_to_string(&path).ok()) {
+        Some(text) => parse_toml(&text, CONFIG_NAME)?,
+        None => json!({}),
     };
-    Ok(merge(&defaults, &user))
+    let merged = merge(&DEFAULTS, &user);
+    if let Ok(mut cache) = CONFIGS.lock() {
+        cache.insert(key, merged.clone());
+    }
+    Ok(merged)
 }
 
 pub fn ensure_config(ctx: &Ctx) -> Res<()> {

@@ -150,7 +150,6 @@ fn time_once(runner: &Runner, root: &Path, event: &str) -> io::Result<f64> {
         .current_dir(root)
         .env("CLAUDE_PLUGIN_ROOT", runner.plugin())
         .env("CLAUDE_PROJECT_DIR", root)
-        .env("GRAPHIFY_SKIP_HOOK", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

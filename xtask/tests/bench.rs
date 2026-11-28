@@ -32,3 +32,17 @@ fn fixture_has_an_accepted_plan_and_deploy_command() {
     assert!(std::fs::read_to_string(root.join("sdlc/feat/plan.md")).unwrap().contains("Status: accepted"));
     assert!(std::fs::read_to_string(root.join(".sdlc.toml")).unwrap().contains("./deploy.sh {env}"));
 }
+
+#[test]
+fn graph_build_within_post_commit_budget() {
+    let root = xtask::repo_root();
+    let built = std::process::Command::new(env!("CARGO")).args(["build", "-q", "--release", "-p", "sdlc"]).current_dir(&root).status().unwrap();
+    assert!(built.success());
+    let baseline = Report::from_json(&serde_json::from_str(&std::fs::read_to_string(root.join("xtask/bench-python.json")).unwrap()).unwrap()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let report =
+        bench(&Runner::Bin(root.join("target/release/sdlc")), 5, &["post-commit", "pre-edit", "pre-bash", "post-edit", "post-bash"], dir.path()).unwrap();
+    assert!(slower(&baseline, &report).is_empty(), "{:?}", slower(&baseline, &report));
+    let graph = std::fs::read_to_string(dir.path().join("fixture/graphify-out/graph.json")).expect("post-commit built the graph: the run measured real work");
+    assert!(graph.contains("src_app_core_run"), "the graph names the fixture's code");
+}
