@@ -370,7 +370,8 @@ pub mod parity {
 /// Bump the plugin version in every file that carries it (plugin.json is the source of truth).
 ///
 /// `xtask bump --part patch|minor|major [--labels a,b] [--base <version> | --base-ref <git ref>] [--root <dir>]`: with a base (the version on
-/// the target branch), bump only when head equals base, say so when head is already ahead, exit 1 when head is behind.
+/// the target branch), set head to the part bump of base unless head is already at or past it, so a release label added
+/// after an earlier bump raises it and removing one never lowers it; exit 1 when head is behind.
 pub mod bump {
     use regex::Regex;
     use std::path::{Path, PathBuf};
@@ -459,15 +460,15 @@ pub mod bump {
                 (None, Some(r)) => Some(base_from_ref(&root, r)?),
                 _ => None,
             };
-            if let Some(base) = base {
-                if parse(&head)? > parse(&base)? {
-                    return Ok((0, format!("version already ahead of base: {head} > {base}; nothing to do\n")));
-                }
-                if parse(&head)? < parse(&base)? {
+            let new = bump(base.as_deref().unwrap_or(&head), part)?;
+            if let Some(base) = &base {
+                if parse(&head)? < parse(base)? {
                     return Ok((1, format!("version behind base: {head} < {base}; rebase or merge the target branch first\n")));
                 }
+                if parse(&head)? >= parse(&new)? {
+                    return Ok((0, format!("version already at or past the {part} bump of {base}: {head} >= {new}; nothing to do\n")));
+                }
             }
-            let new = bump(&head, part)?;
             let lines: Vec<String> =
                 write(&root, &new)?.iter().map(|p| format!("{}: {head} -> {new}\n", p.strip_prefix(&root).unwrap_or(p).display())).collect();
             Ok((0, lines.concat()))

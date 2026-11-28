@@ -55,11 +55,29 @@ fn main_bumps_only_when_head_equals_base() {
     assert_eq!(code, 0);
     assert!(out.contains("0.2.0 -> 0.2.1"), "{out}");
     let (code, out) = run(&["--root", &root, "--base", "0.2.0", "--part", "patch"]);
-    assert!(code == 0 && out.contains("already ahead") && bump::current(dir.path()).unwrap() == "0.2.1");
+    assert_eq!((code, out.as_str()), (0, "version already at or past the patch bump of 0.2.0: 0.2.1 >= 0.2.1; nothing to do\n"));
+    assert_eq!(bump::current(dir.path()).unwrap(), "0.2.1");
     let (code, out) = run(&["--root", &root, "--base", "0.3.0", "--part", "patch"]);
     assert!(code == 1 && out.contains("behind"));
     let (code, _) = run(&["--root", &root, "--labels", "bug,release:minor"]);
     assert!(code == 0 && bump::current(dir.path()).unwrap() == "0.3.0");
+}
+
+#[test]
+fn main_raises_an_earlier_bump_to_a_label_added_later() {
+    let dir = tree();
+    let root = dir.path().to_string_lossy().into_owned();
+    let run = |args: &[&str]| bump::main(&args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+    assert_eq!(run(&["--root", &root, "--base", "0.2.0", "--part", "patch"]).0, 0, "opened before the label landed");
+    let (code, out) = run(&["--root", &root, "--base", "0.2.0", "--part", "minor"]);
+    assert!(code == 0 && out.contains("0.2.1 -> 0.3.0") && bump::current(dir.path()).unwrap() == "0.3.0", "the labeled run: {out}");
+    let (code, out) = run(&["--root", &root, "--base", "0.2.0", "--part", "patch"]);
+    assert_eq!(
+        (code, out.as_str()),
+        (0, "version already at or past the patch bump of 0.2.0: 0.3.0 >= 0.2.1; nothing to do\n"),
+        "removing the label never lowers it"
+    );
+    assert_eq!(bump::current(dir.path()).unwrap(), "0.3.0");
 }
 
 #[test]
