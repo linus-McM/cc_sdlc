@@ -135,8 +135,34 @@ pub fn findings(feature: &Path) -> Res<(Verdict, Vec<String>)> {
 }
 
 /// The test stage's exit, and the end of the loop: every requirement has a verdict and no Important finding is open.
+/// Built-in Claude Code review skills with no line under review.md "## Built-in review". The binary cannot see the skill
+/// run; the line is Claude's record that it ran and its findings were merged into the passes.
+pub fn builtin_missing(ctx: &Ctx, feature: &Path) -> Res<Vec<String>> {
+    if ctx.env.off("SDLC_BUILTIN_REVIEW") {
+        return Ok(vec![]);
+    }
+    let text = std::fs::read_to_string(feature.join("review.md")).unwrap_or_default();
+    let body = crate::artifacts::section(&text, "Built-in review").unwrap_or_default();
+    let names = project::strings(project::get(&project::config(ctx)?, &["test", "builtin_review"]));
+    Ok(names
+        .iter()
+        .filter(|name| !project::regex(&format!(r"(?m)^\s*[-*]\s*/{}\b", regex::escape(name))).is_match(&body))
+        .map(|name| format!("/{name}"))
+        .collect())
+}
+
 pub fn review(ctx: &Ctx, feature: &Path) -> Res {
     let (counts, still) = findings(feature)?;
+    let missing = builtin_missing(ctx, feature)?;
+    if !missing.is_empty() {
+        return fail_with(
+            format!(
+                "review.md records no {} pass; run each skill over the branch, merge its findings into Bugs and Security, and add one line per skill under `## Built-in review`: `- /<skill>: <count> findings, merged` or `- /<skill>: none`",
+                missing.join(", ")
+            ),
+            json!({"missing": missing}),
+        );
+    }
     if !still.is_empty() {
         return fail_with(
             format!(

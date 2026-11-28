@@ -232,7 +232,7 @@ impl Walker<'_> {
         let mut cmd = Command::new(&self.runtime.bin);
         cmd.args(argv).current_dir(&self.root).env("HOME", &self.home).env("CLAUDE_CONFIG_DIR", self.home.join(".claude"));
         cmd.env("CLAUDE_PLUGIN_ROOT", repo_root().join("plugin"));
-        for key in ["SDLC_KNOWLEDGE", "SDLC_DOCS", "SDLC_WORKFLOWS", "SDLC_CHECKPOINT", "SDLC_PACKS", "SDLC_SIMPLIFY"] {
+        for key in ["SDLC_KNOWLEDGE", "SDLC_DOCS", "SDLC_WORKFLOWS", "SDLC_CHECKPOINT", "SDLC_PACKS", "SDLC_SIMPLIFY", "SDLC_BUILTIN_REVIEW"] {
             cmd.env(key, "off");
         }
         cmd.env_remove("CLAUDE_ENV_FILE").env_remove("GIT_DIR").env_remove("GIT_INDEX_FILE");

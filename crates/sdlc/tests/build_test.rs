@@ -1,6 +1,6 @@
 mod common;
 
-use common::{PLAN_BODY, Repo};
+use common::{PLAN_BODY, REVIEW_OK, Repo};
 use serde_json::{Value, json};
 
 fn phases(repo: &Repo) -> Vec<String> {
@@ -388,4 +388,43 @@ fn test_run_waits_for_a_simplify_pass_after_the_last_green() {
     assert_eq!(repo.run(&["test", "run"])["ok"], false);
     repo.toml_config(&[("commands", &[("test", json!("exit 0"))]), ("build", &[("require_simplify", json!(false))])]);
     assert_eq!(repo.run(&["test", "run"])["ok"], true);
+}
+
+const BUILTIN_REASON: &str = "review.md records no /code-review, /security-review pass; run each skill over the branch, merge its findings into Bugs and Security, and add one line per skill under `## Built-in review`: `- /<skill>: <count> findings, merged` or `- /<skill>: none`";
+
+#[test]
+fn review_waits_for_the_builtin_review_record() {
+    let mut repo = Repo::new();
+    repo.on("SDLC_BUILTIN_REVIEW");
+    repo.accepted_plan();
+    let review = "sdlc/feat/review.md";
+    repo.write(review, &REVIEW_OK.replace("## Security\n- none", "## Security\n- Important: PII in log (src/feat.py:3)"));
+    let out = repo.run(&["test", "review"]);
+    assert_eq!(
+        (out["ok"].clone(), out["reason"].clone(), out["missing"].clone()),
+        (json!(false), json!(BUILTIN_REASON), json!(["/code-review", "/security-review"])),
+        "{out}"
+    );
+    repo.write(review, &format!("{REVIEW_OK}\n## Built-in review\n- /code-review high: 2 findings, merged into Bugs\n"));
+    let out = repo.run(&["test", "review"]);
+    assert_eq!((out["ok"].clone(), out["missing"].clone()), (json!(false), json!(["/security-review"])), "{out}");
+    assert!(out["reason"].as_str().unwrap().starts_with("review.md records no /security-review pass;"), "{out}");
+    repo.write(review, &(repo.read(review) + "- /security-review: none\n"));
+    assert_eq!(repo.run(&["test", "review"])["ok"], true);
+    repo.write(review, REVIEW_OK);
+    let conf = repo.read(".sdlc.toml");
+    let line = conf.lines().find(|l| l.starts_with("builtin_review")).expect("the default config sets builtin_review").to_owned();
+    repo.write(".sdlc.toml", &conf.replace(&line, "builtin_review = []"));
+    assert_eq!(repo.run(&["test", "review"])["ok"], true);
+    let off = Repo::new();
+    off.accepted_plan();
+    off.write(review, REVIEW_OK);
+    assert_eq!(off.run(&["test", "review"])["ok"], true, "SDLC_BUILTIN_REVIEW=off skips the gate");
+}
+
+#[test]
+fn builtin_review_default_config() {
+    let repo = Repo::new();
+    repo.run(&["plan", "new", "Feat"]);
+    assert!(repo.read(".sdlc.toml").contains("[test]\nbuiltin_review = [\"code-review\", \"security-review\"]"), "{}", repo.read(".sdlc.toml"));
 }
