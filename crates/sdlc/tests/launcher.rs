@@ -242,3 +242,20 @@ fn ci_checks_the_version_bump_and_never_pushes_it() {
     assert!(!job.contains("git push") && !job.contains("git commit"), "the version job never commits or pushes:\n{job}");
     assert!(job.contains("::error::") && job.contains("cargo run -q -p xtask -- bump --labels"), "it fails with the bump command to run:\n{job}");
 }
+
+/// dtolnay/rust-toolchain has no ref per Rust release: every use is `@master` with the channel rust-toolchain.toml pins.
+#[test]
+fn workflows_install_the_pinned_toolchain() {
+    let pinned = std::fs::read_to_string(common::plugin_dir().join("../rust-toolchain.toml")).unwrap();
+    let channel = pinned.lines().find_map(|l| l.strip_prefix("channel = ")).expect("a pinned channel").trim_matches('"').to_owned();
+    for name in ["ci.yml", "release.yml"] {
+        let text = workflow(name);
+        let uses: Vec<&str> = text.split("- uses: dtolnay/rust-toolchain").skip(1).collect();
+        assert!(!uses.is_empty(), "{name} installs Rust");
+        for step in uses {
+            let block = &step[..step.find("\n      - ").unwrap_or(step.len())];
+            assert!(block.starts_with("@master\n"), "{name}: {block}");
+            assert!(block.lines().any(|l| l.trim() == format!("toolchain: {channel}")), "{name} installs {channel}: {block}");
+        }
+    }
+}
