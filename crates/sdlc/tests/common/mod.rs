@@ -167,3 +167,24 @@ impl Repo {
         }
     }
 }
+
+impl Repo {
+    /// .sdlc.toml with just a [commands] table.
+    pub fn commands(&self, commands: &[(&str, &str)]) {
+        let values: Vec<(&str, Value)> = commands.iter().map(|(k, v)| (*k, Value::from(*v))).collect();
+        self.toml_config(&[("commands", &values)]);
+    }
+
+    pub fn json(&self, rel: &str) -> Value {
+        serde_json::from_str(&self.read(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+    }
+
+    /// A red then a green for `step` (the test command flips from failing to passing).
+    pub fn cycle(&self, step: &str) {
+        self.commands(&[("test", "exit 1")]);
+        assert_eq!(self.run(&["build", "red", step])["ok"], true);
+        self.commands(&[("test", "exit 0")]);
+        let out = self.run(&["build", "green", step]);
+        assert_eq!(out["ok"], true, "{out}");
+    }
+}

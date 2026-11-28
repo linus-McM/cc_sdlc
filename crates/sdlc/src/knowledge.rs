@@ -40,3 +40,11 @@ pub fn publish(ctx: &Ctx, feature: &Path, actor: &str) -> Res {
     let _ = (feature, actor);
     unimplemented!("knowledge::publish")
 }
+
+/// The OKF conformance and policy check of the bundle.
+pub fn check(ctx: &Ctx) -> Res {
+    if !enabled(ctx)? {
+        return Ok(skipped());
+    }
+    unimplemented!("knowledge::check")
+}

@@ -12,4 +12,5 @@ pub mod packs;
 pub mod project;
 pub mod pyjson;
 pub mod stages;
+pub mod testing;
 pub mod workflows;

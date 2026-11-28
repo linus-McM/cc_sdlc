@@ -20,3 +20,11 @@ pub fn commit(ctx: &Ctx, stage: &str, action: &str, produced: &Path, silent: boo
     let _ = (stage, action, produced, silent);
     unimplemented!("checkpoint::commit")
 }
+
+const IN_PROGRESS: &[&str] = &["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"];
+
+/// A merge, rebase, cherry-pick or revert is in progress (per worktree, so a linked worktree's rebase is seen).
+pub fn busy(ctx: &Ctx) -> bool {
+    let git_dir = ctx.root.join(project::git(ctx, &["rev-parse", "--git-dir"]));
+    IN_PROGRESS.iter().any(|m| git_dir.join(m).exists())
+}

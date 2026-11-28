@@ -4,7 +4,7 @@
 //! needed); `dispatch` maps each to its mechanic.
 
 use crate::project::{self, Ctx, Env, Res, Verdict};
-use crate::{checkpoint, handover, knowledge, pyjson, stages, workflows};
+use crate::{build, checkpoint, handover, knowledge, pyjson, stages, testing, workflows};
 use clap::{Arg, ArgMatches, Command, value_parser};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -126,6 +126,11 @@ fn not_ported(_: &Ctx, _: Option<&Path>, ns: &Args) -> Res {
     project::fail(format!("not ported yet: {} {}", ns.stage, ns.action.as_deref().unwrap_or("")))
 }
 
+/// The gated feature: every command with a gate receives one.
+fn need(feature: Option<&Path>) -> &Path {
+    feature.expect("a gated command has a feature")
+}
+
 fn arg(ns: &Args) -> Option<&str> {
     ns.arg.as_deref()
 }
@@ -151,8 +156,14 @@ fn route(stage: &str, action: Option<&str>) -> Option<Mechanic> {
             _ => |c, _, ns| stages::accept("build", c, ns.slug.as_deref()),
         },
         ("workflows", "gate") => |c, _, ns| workflows::gate(c, arg(ns)),
-        ("build", "red" | "green" | "sync" | "simplify" | "fix")
-        | ("test", "run" | "review" | "evals")
+        ("build", "red") => |c, f, ns| build::tdd(c, need(f), "red", arg(ns).unwrap_or("unnamed"), ns.only.as_deref()),
+        ("build", "green") => |c, f, ns| build::tdd(c, need(f), "green", arg(ns).unwrap_or("unnamed"), ns.only.as_deref()),
+        ("build", "sync") => |c, f, _| build::sync(c, need(f)),
+        ("build", "simplify") => |c, f, _| build::simplify(c, need(f)),
+        ("build", "fix") => |_, f, ns| build::fix(need(f), arg(ns).unwrap_or("on")),
+        ("test", "run") => |c, f, _| testing::run(c, need(f)),
+        ("test", "review") => |c, f, _| testing::review(c, need(f)),
+        ("test", "evals")
         | ("deploy", "check" | "rehearse" | "record" | "pr")
         | ("maintain", "watch" | "propose" | "ingest" | "lesson")
         | ("docs", "draft" | "render" | "check" | "open")

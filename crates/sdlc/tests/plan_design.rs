@@ -1,6 +1,6 @@
 mod common;
 
-use common::{INTENT_BODY, Repo, SPEC_BODY};
+use common::{INTENT_BODY, REVIEW_OK, Repo, SPEC_BODY};
 use sdlc::cli;
 use sdlc::project::{self, Ctx, Env};
 use serde_json::json;
@@ -281,4 +281,40 @@ fn every_python_command_is_dispatched() {
     assert_eq!(cli::parse(&["maintain", "ingest", "m", "--value", "-1.5"]).unwrap().value, Some(-1.5));
     assert!(cli::parse(&["plan", "nope"]).is_err());
     let _ = SPEC_BODY;
+}
+
+#[test]
+fn status_next_ends_at_the_test_stage() {
+    let repo = Repo::new();
+    repo.accepted_plan();
+    assert_eq!(repo.run(&["status"])["next"], "/sdlc:test");
+    repo.write("sdlc/feat/test-report.json", "{\"passed\": true}");
+    assert_eq!(repo.run(&["status"])["next"], "/sdlc:test");
+    repo.write("sdlc/feat/review.md", REVIEW_OK);
+    let out = repo.run(&["status"]);
+    assert_eq!(out["next"], "complete");
+    assert_eq!(out["optional"], "/sdlc:deploy");
+    repo.write("sdlc/feat/deploy.json", "{\"deployments\": [{\"env\": \"staging\"}]}");
+    assert_eq!(repo.run(&["status"])["optional"], "/sdlc:deploy");
+    repo.write("sdlc/feat/deploy.json", "{\"deployments\": [{\"env\": \"staging\"}, {\"env\": \"production\"}]}");
+    assert_eq!(repo.run(&["status"])["optional"], "/sdlc:maintain");
+}
+
+#[test]
+fn status_next_agrees_with_deploy_gate_on_failed_report() {
+    let repo = Repo::new();
+    repo.accepted_plan();
+    repo.write("sdlc/feat/test-report.json", "{\"passed\": false}");
+    repo.write("sdlc/feat/review.md", "# Review\n## Bugs\n- none\n## Security\n- none\n## Compliance\n- none\n");
+    assert_eq!(repo.run(&["status"])["next"], "/sdlc:test");
+}
+
+#[test]
+fn status_reports_corrupt_json_as_verdict_not_traceback() {
+    let repo = Repo::new();
+    repo.accepted_plan();
+    repo.write("sdlc/feat/test-report.json", "{\"passed\": tr");
+    let out = repo.run(&["status"]);
+    assert_eq!(out["ok"], false);
+    assert!(out["reason"].as_str().unwrap().starts_with("test-report.json is not valid JSON"), "{out}");
 }
