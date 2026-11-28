@@ -1,6 +1,6 @@
 {
   "name": "sdlc",
-  "description": "Six-stage AI-native SDLC plugin: Python-gated artifacts, hooks as guardrails, TDD from build to maintain.",
+  "description": "Six-stage AI-native SDLC plugin: Rust-gated artifacts, hooks as guardrails, TDD from build to maintain.",
   "owner": {
     "name": "Linus McManamey"
   },
@@ -13,7 +13,7 @@
         "path": "plugin",
         "ref": "main"
       },
-      "description": "Six-stage AI-native SDLC: Python-gated artifacts, hooks as guardrails, TDD from build to maintain.",
+      "description": "Six-stage AI-native SDLC: Rust-gated artifacts, hooks as guardrails, TDD from build to maintain.",
       "version": "1.0.0",
       "category": "development",
       "homepage": "https://github.com/linus-McM/cc_sdlc"

@@ -83,3 +83,48 @@ fn no_python_or_shell_tracked() {
     let left: Vec<&str> = hits.lines().filter(|l| !allowed(l)).collect();
     assert!(left.is_empty(), "files still call the old tools:\n{}", left.join("\n"));
 }
+
+#[test]
+fn docs_name_rust_not_python() {
+    let root = repo_root();
+    for rel in [
+        "README.md",
+        "plugin/README.md",
+        "CLAUDE.md",
+        "plugin/.claude-plugin/plugin.json",
+        ".claude-plugin/marketplace.json",
+        "diagrams/sdlc-commands.workflow.json",
+        "diagrams/sdlc-commands.html",
+    ] {
+        let text = std::fs::read_to_string(root.join(rel)).unwrap();
+        for word in [
+            "uv run",
+            "uv sync",
+            "uv tool",
+            "Python gate",
+            "pure Python",
+            "Gates are Python",
+            "Python does",
+            "Python 3",
+            "python3",
+            "uv run pytest",
+            "ruff",
+            "sdlc.py",
+            "hook.py",
+            "graphify query",
+            "Bandit",
+            "bandit",
+            "graphifyy",
+        ] {
+            assert!(!text.contains(word), "{rel} still says {word:?}");
+        }
+    }
+    let claude = std::fs::read_to_string(root.join("CLAUDE.md")).unwrap();
+    assert!(claude.contains("cargo test --workspace") && claude.contains("crates/sdlc"), "CLAUDE.md names the Rust commands and crate");
+    let changelog = std::fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
+    let entry = changelog.split("\n## ").nth(1).unwrap_or("");
+    assert!(entry.starts_with("1.0.0"), "{changelog}");
+    for word in ["uv", "Python", "Graphify", "Bandit", "download"] {
+        assert!(entry.contains(word), "the 1.0.0 entry names {word}");
+    }
+}
