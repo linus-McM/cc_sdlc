@@ -64,6 +64,7 @@ fn installed_legacy_workflow_reported() {
 #[test]
 fn agent_evals_template_calls_binary() {
     let text = std::fs::read_to_string(common::plugin_dir().join("templates/agent-evals.yml")).unwrap();
-    assert!(text.contains("run: \"$SDLC_PLUGIN/bin/sdlc\" test evals"), "{text}");
+    let run = text.lines().map(str::trim).find(|l| l.starts_with("run:") && l.contains("test evals")).expect("a run step for the evals");
+    assert_eq!(run, r#"run: '"$SDLC_PLUGIN/bin/sdlc" test evals'"#, "the whole command is one single-quoted YAML scalar");
     assert!(!text.contains("python") && !text.contains("sdlc.py"));
 }
