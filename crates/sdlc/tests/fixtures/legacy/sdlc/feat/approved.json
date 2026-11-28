@@ -1,0 +1,11 @@
+{
+  "base": "9609a855b3586fb330e9c4d5f429431489212890",
+  "ts": "2026-11-28",
+  "files": [
+    "src/feat.py",
+    "tests/test_feat.py"
+  ],
+  "steps": {
+    "1": "failing test, then implement (R1)"
+  }
+}

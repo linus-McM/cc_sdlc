@@ -13,4 +13,4 @@ jobs:
       - name: Run eval suite
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: python3 "$SDLC_PLUGIN/scripts/sdlc.py" test evals
+        run: '"$SDLC_PLUGIN/bin/sdlc" test evals'

@@ -1,0 +1,16 @@
+[package]
+name = "xtask"
+description = "Dev and CI tasks for the sdlc plugin: gen-launcher, bump, parity, bench-hooks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+regex.workspace = true
+sdlc = { path = "../crates/sdlc" }
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

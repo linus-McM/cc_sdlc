@@ -15,14 +15,14 @@ See the [six-command workflow diagram](https://linus-mcm.github.io/cc_sdlc/diagr
 
 ## Project Memory
 
-- The first run of every command calls Graphify, which builds/updates the call graph of the repo.
+- The first run of every command builds the code graph of the repo (`graphify-out/graph.json`): definitions, calls and imports parsed with tree-sitter for Rust, Python, JavaScript/TypeScript and Go, grouped into communities. No LLM is involved.
 - From that graph the plugin writes or updates the `./sdlc/knowledge/`
 - Each `/sdlc:` command reads sdlc/knowledge/index.md when starting a feature (`new`) and follows links only as deep as needed; the top index lists at most 15 entries per section and links to the full sub-indexes.
 - Every stage boundary (plan/design/build `accept`, `test review`, `deploy record`) writes `sdlc/<slug>/HANDOVER.md` into the checkpoint commit, so a fresh session can pick the feature up without the chat history (`[checkpoint] handover = false` turns it off).
-- "What calls this" and blast-radius questions go to `graphify query`.
+- "What calls this" and blast-radius questions read the `calls` and `imports` links in `graphify-out/graph.json`.
 - Each stage's Workflow agents share one Repomix context pack: the files the stage artifact names, one graph hop out, with secrets kept out. `plan accept` and `test review` build the pack themselves when it is missing or behind and report it; a pack never blocks a stage, except that `test review` refuses a changed file excluded as a secret.
 - Hooks keep it honest. After an edit, Claude is told which module concepts cover the file.
-- The git post-commit hook refreshes the bundle and warns when indexes fall behind HEAD.
+- The git post-commit hook rebuilds the graph and refreshes the bundle; a Bash hook warns when either falls behind HEAD.
 
 ## Refactor Your Codebase via the Archify Diagrams
 
@@ -38,6 +38,8 @@ See the [six-command workflow diagram](https://linus-mcm.github.io/cc_sdlc/diagr
 claude plugin marketplace add linus-McM/cc_sdlc
 claude plugin install sdlc@sdlc
 ```
+
+The plugin is one Rust binary. The first session downloads the build for your machine (macOS or Linux, arm64 or x86_64) from the matching GitHub release into the plugin's `bin/`, and installs it only when its SHA-256 matches the `bin/SHA256SUMS` committed with that version; nothing else is needed (no uv, no Python). If the download fails, the hooks stay out of the way and the session start says so.
 
 ## Set up a project
 
@@ -84,7 +86,7 @@ Claude reads the code the idea touches, asks you only what that leaves open (wha
 
 `plan.md` lists the files that change, the order of work as numbered steps (each names the failing test written first and cites the requirement it delivers), the risks and the proof. `check` refuses a requirement no step delivers and a citation of a requirement the spec does not have. `accept` is where you sign off: Claude shows you the outcome, the requirements, the files and the steps, asks, and on yes pins them with the current commit in `approved.json`. `red`, `green`, `sync`, `simplify` and `fix` are refused until then.
 
-After approval the plan is the contract. Every numbered step is a red→green cycle recorded in `tdd.jsonl` under its step number; `test run` later refuses while a step has none, and while a planned file was never changed. Claude may edit plan.md when the code proves a step wrong: the difference from `approved.json` (files added, files removed, steps changed) is reported by `test run`, `test review` and the PR body, and a change to what you get goes back to you for a new `accept`. `red` and `green` take `--only <test id>`: with `[commands] test_one = "pytest -q {selector}"` set, `red` runs that one test and `green` runs it first and the full suite once it passes. A passing `green` also runs plan sync and commits the step as `build(<slug>): <step>` (`[build] commit_steps = false` turns the commit off). `fix on` reproduces a bug as a failing test, then denies edits to test files until the fix passes, so a fix cannot rewrite the test that caught it. When every step is green the command runs `/simplify` over the branch, then `sdlc build simplify` re-runs the test and lint commands and plan sync, commits the result as `build(<slug>): simplify` and records the pass. `test run` is refused until a pass is recorded after the last green (`[build] require_simplify = false` turns the gate off); the record is Claude's word that the skill ran, Python cannot see it.
+After approval the plan is the contract. Every numbered step is a red→green cycle recorded in `tdd.jsonl` under its step number; `test run` later refuses while a step has none, and while a planned file was never changed. Claude may edit plan.md when the code proves a step wrong: the difference from `approved.json` (files added, files removed, steps changed) is reported by `test run`, `test review` and the PR body, and a change to what you get goes back to you for a new `accept`. `red` and `green` take `--only <test id>`: with `[commands] test_one = "pytest -q {selector}"` set, `red` runs that one test and `green` runs it first and the full suite once it passes. A passing `green` also runs plan sync and commits the step as `build(<slug>): <step>` (`[build] commit_steps = false` turns the commit off). `fix on` reproduces a bug as a failing test, then denies edits to test files until the fix passes, so a fix cannot rewrite the test that caught it. When every step is green the command runs `/simplify` over the branch, then `sdlc build simplify` re-runs the test and lint commands and plan sync, commits the result as `build(<slug>): simplify` and records the pass. `test run` is refused until a pass is recorded after the last green (`[build] require_simplify = false` turns the gate off); the record is Claude's word that the skill ran; the binary cannot see it.
 
 ### 4. `/sdlc:test` — feedback loop, review and evals
 
@@ -94,7 +96,7 @@ After approval the plan is the contract. Every numbered step is a red→green cy
 /sdlc:test evals              # runs evals/*.json through `claude -p` and gates on the pass rate
 ```
 
-`run` refuses when a plan step has no red→green cycle or a planned file was never changed, reports the deviations from the approved plan, and spawns a fresh-context verifier agent that checks the change matches `plan.md`. `review` runs the review workflow (or the reviewer agent); its Compliance section carries one line per requirement, `- R<n>: met, <evidence>`, and `test review` is refused while a requirement has no verdict or an `Important:` line ends with neither `fixed: <commit>` (after another red→green cycle) nor `wontfix: <reason>` (your decision, never Claude's). A passing `test review` returns `complete: true`: the feature is built, tested and reviewed, and the loop ends here. Add one eval per production incident.
+`run` refuses when a plan step has no red→green cycle or a planned file was never changed, reports the deviations from the approved plan, and spawns a fresh-context verifier agent that checks the change matches `plan.md`. `review` runs the review workflow (or the reviewer agent); its Compliance section carries one line per requirement, `- R<n>: met, <evidence>`, and `test review` is refused while a requirement has no verdict or an `Important:` line ends with neither `fixed: <commit>` (after another red→green cycle) nor `wontfix: <reason>` (your decision, never Claude's). After the review passes, Claude runs Claude Code's built-in `/code-review` and `/security-review` over the branch. It merges their findings into Bugs and Security and records one line per skill under `## Built-in review`. `test review` is refused while a skill in `[test] builtin_review` has no line (`builtin_review = []` turns the gate off, `SDLC_BUILTIN_REVIEW=off` skips it for one run). As with `/simplify`, the line is Claude's word that the skill ran. A passing `test review` returns `complete: true`: the feature is built, tested and reviewed, and the loop ends here. Add one eval per production incident.
 
 ### 5. `/sdlc:deploy` (optional) — PR, tiers, rollback rehearsal
 
@@ -105,7 +107,7 @@ After approval the plan is the contract. Every numbered step is a red→green cy
 /sdlc:deploy record <env>     # appends env, date and sha to deploy.json
 ```
 
-Run this stage when you want a PR or a release; the loop is already complete without it. Environments are tiered in `.sdlc.toml`: `free` (Claude deploys), `ask` (Claude asks first) and `gate` (Claude asks first, and only once the rollback is configured and rehearsed). Every tier needs a passing test report and a review with no open Important finding. A hook also puts the release command for a gated environment to you as a permission prompt. Claude never pushes to `main`; branch protection closes the PR.
+Run this stage when you want a PR or a release; the loop is already complete without it. Environments are tiered in `.sdlc.toml`: `free` (Claude deploys), `ask` (Claude asks first) and `gate` (Claude asks first, and only once the rollback is configured and rehearsed). Every tier needs a passing test report and a review with no open Important finding. A hook also puts the release command for a gated environment to you as a permission prompt. Claude never pushes to `main`; branch protection closes the PR. Once the PR is open, type `/steward` to have Claude watch it (failing checks, conflicts, review comments) until it merges. Or type `/ship` to get one more in-session review first; it keeps the PR and its body. Claude cannot start either one. Before a production release, Claude offers `/code-review ultra <PR#>`, a billed cloud review that only you can start.
 
 **Rollback rehearsal.** `deploy rehearse` runs the rollback in a throwaway detached worktree of HEAD, at the project's own path within the repository. Isolated: the checked-out files, the index and the current branch. Not isolated: the shared object store, tags, other branches, remotes (`git push`, `git tag`, `git branch -f`) and anything outside git (`kubectl`, `gh`), which all run for real. Commits the rehearsal makes become dangling objects that git's own gc prunes. A worktree that cannot be removed is reported with its path after the result is recorded.
 
@@ -118,7 +120,7 @@ Run this stage when you want a PR or a release; the loop is already complete wit
 /sdlc:maintain lesson "<text>"          # appends to sdlc/lessons.md
 ```
 
-Readings land in `sdlc/metrics.jsonl`; bands in `sdlc/bands.toml`. Detection is Western Electric rules on a rolling baseline, pure Python: 1σ logs, 2σ triggers a read-only diagnosis and a three-line SITREP, 3σ writes an intent with the evidence and returns you to `/sdlc:plan`. Claude never acts beyond a PR or the rehearsed rollback; you decide whether to fix now, schedule or dismiss.
+Readings land in `sdlc/metrics.jsonl`; bands in `sdlc/bands.toml`. Detection is Western Electric rules on a rolling baseline, deterministic code: 1σ logs, 2σ triggers a read-only diagnosis and a three-line SITREP, 3σ writes an intent with the evidence and returns you to `/sdlc:plan`. Claude never acts beyond a PR or the rehearsed rollback; you decide whether to fix now, schedule or dismiss.
 
 **Readings and bands.** `sdlc/metrics.jsonl` holds one `{"metric","value","ts"}` object per line, fed by `sdlc maintain ingest` from CI or a webhook. In `sdlc/bands.toml` set `bad = "high"` or `"low"` per metric so an improvement never counts as a breach. `sdlc knowledge refresh` appends `knowledge_nodes`, `knowledge_communities`, `knowledge_stale`, `knowledge_unverified` and `knowledge_behind` readings, so the `knowledge_stale` and `knowledge_behind` bands in the template watch index freshness like any production signal.
 
@@ -138,20 +140,25 @@ Off switches: `SDLC_KNOWLEDGE=off`, `SDLC_DOCS=off`, `SDLC_CHECKPOINT=off`, `SDL
 ## Develop
 
 ```sh
-uv sync && uv run pytest            # TDD: red test first, then code (runs in parallel, pytest-xdist)
-uv run ruff check plugin/scripts scripts tests
+cargo test --workspace                        # TDD: red test first, then code
+cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all --check
 claude plugin validate --strict plugin && claude plugin validate --strict .
+just build                                    # release binary into plugin/bin/sdlc, so `claude --plugin-dir plugin` never downloads
 ```
+
+The runtime is the `crates/sdlc` crate; `xtask` holds the dev and CI tasks (`bump`, `gen-launcher`, `parity`, `bench-hooks`).
+
+Releases: every PR into `main` carries its own version bump. CI checks it and fails with the command to run, `cargo run -q -p xtask -- bump --labels <labels> --base-ref origin/main` then `gen-launcher` (the `release:patch|minor|major` label decides the part, and a label added later raises an earlier bump); CI never pushes the bump itself, because a push made with the workflow token starts no workflow. The same PR builds the four binaries into a draft release `v<version>` and commits `plugin/bin/SHA256SUMS` into the PR; that bot commit gets no checks of its own, so push once more (an empty commit will do) to run the required `test` check before merging. Merging publishes that draft at the merge commit; a version that is already released is left alone (`v<version> already released`), and a version with no draft fails the job.
 
 ## Acknowledgements
 
 Runtime tools and skills the plugin installs or drives:
 
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) by Anthropic, the host for the commands, agents and hooks, and the [AI-native SDLC playbook](https://claude.com/blog/the-ai-native-sdlc-playbook) the six stages follow.
-- [uv](https://github.com/astral-sh/uv) by Astral, which runs every mechanic and hook through `uv run --no-project`.
-- [Graphify](https://github.com/Graphify-Labs/graphify) (`graphifyy` on PyPI) by Safi Shamsi and Graphify Labs, the AST knowledge graph behind `graphify-out/` and the call-graph queries.
+- [tree-sitter](https://tree-sitter.github.io/) and its Rust, Python, JavaScript, TypeScript and Go grammars, which the code graph is parsed with.
+- [Graphify](https://github.com/Graphify-Labs/graphify) by Safi Shamsi and Graphify Labs, whose AST knowledge graph the plugin used up to 0.10; the built-in graph keeps its `graphify-out/graph.json` shape.
 - [Open Knowledge Format](https://github.com/GoogleCloudPlatform/open-knowledge-format) v0.2 by Google Cloud, the bundle layout of `sdlc/knowledge/`; the articles by Udaykiran Estari on combining Graphify and OKF shaped the trust model and freshness checks.
 - [Archify](https://github.com/tt-a1i/archify) by tt-a1i, which renders the stage diagrams, installed through the [skills](https://www.npmjs.com/package/skills) CLI.
 - [GitHub CLI](https://cli.github.com/), used by the deploy and maintain stages.
 
-Development tooling: [pytest](https://pytest.org/), [pytest-cov](https://github.com/pytest-dev/pytest-cov), [ruff](https://github.com/astral-sh/ruff), [bandit](https://github.com/PyCQA/bandit), [pre-commit](https://pre-commit.com/) with [pre-commit-hooks](https://github.com/pre-commit/pre-commit-hooks), and [just](https://github.com/casey/just).
+Built with Rust and [clap](https://github.com/clap-rs/clap), [serde_json](https://github.com/serde-rs/json), [toml](https://github.com/toml-rs/toml), [regex](https://github.com/rust-lang/regex), [sha2](https://github.com/RustCrypto/hashes) and [shlex](https://github.com/comex/rust-shlex). Development tooling: cargo, clippy, rustfmt, [pre-commit](https://pre-commit.com/) with [pre-commit-hooks](https://github.com/pre-commit/pre-commit-hooks), and [just](https://github.com/casey/just).

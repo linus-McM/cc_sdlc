@@ -17,7 +17,7 @@ const PACK_NOTE = args && args.pack
     'Read outside it only to follow a lead, and say when you do. '
   : ''
 const GROUND = PACK_NOTE + `Read REVIEW.md (else the plugin template), sdlc/${slug}/intent.md, spec.md, plan.md and \`git diff ${base}...HEAD\`. ` +
-  'Start from sdlc/knowledge/index.md when it exists; for call-graph questions run `graphify query "<question>"`. ' +
+  'Start from sdlc/knowledge/index.md when it exists; for call-graph questions read graphify-out/graph.json. ' +
   'Skip generated paths and anything CI already enforces. Read-only: never edit, write or commit a file. ' +
   'If a hook denies a command, quote the denial; never rewrite a command to get past a hook. ' +
   'Return only the JSON the schema asks for; never paste file or pack contents.'

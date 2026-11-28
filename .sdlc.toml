@@ -1,12 +1,13 @@
 # sdlc plugin repository. dev and main carry the package only; the plugin dogfoods itself on the
 # `dogfood` branch, where sdlc/, docs/ and the knowledge bundle are tracked.
 [commands]
-test = "uv run pytest"
-lint = "uv run ruff check plugin/scripts scripts tests && uv run ruff format --check plugin/scripts scripts tests"
+test = "cargo test --workspace"
+test_one = "cargo test --workspace --test {selector}"
+lint = "cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all --check"
 build = "claude plugin validate --strict plugin && claude plugin validate --strict ."
 
 [build]
-protected_paths = ["uv.lock"]
+protected_paths = ["Cargo.lock"]
 
 [deploy]
 rollback = "git revert --no-edit HEAD"

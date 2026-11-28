@@ -1,12 +1,7 @@
 .claude/settings.local.json
 .claude/worktrees/
 .DS_Store
-.venv/
-__pycache__/
-.pytest_cache/
-.ruff_cache/
 graphify-out/
-.coverage
 # dogfood output lives on the `dogfood` branch, never on dev/main
 /sdlc/
 /docs/
@@ -14,3 +9,4 @@ graphify-out/
 
 # mashed screenshots
 .screenshots/
+/target/

@@ -55,7 +55,7 @@
     },
     {
       "id": "mechanics",
-      "label": "sdlc.py gates and hooks"
+      "label": "sdlc binary: gates and hooks"
     },
     {
       "id": "exceptions",
@@ -375,7 +375,7 @@
       "title": "Participants",
       "items": [
         "Claude accepts intent and spec once they validate; the user approves once, at build accept, with intent, requirements and plan in view",
-        "Claude runs the commands; sdlc.py returns the verdict; hooks deny protected edits and ask before a gated release"
+        "Claude runs the commands; the sdlc binary returns the verdict; hooks deny protected edits and ask before a gated release"
       ]
     },
     {

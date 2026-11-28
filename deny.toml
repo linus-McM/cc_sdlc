@@ -1,0 +1,17 @@
+# cargo deny check: every dependency is from crates.io under a licence compatible with the plugin's MIT licence.
+[graph]
+all-features = true
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "Zlib", "Unlicense"]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+# workspace path dependencies (xtask on sdlc) are not wildcards for crates that are never published
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -1,0 +1,21 @@
+{
+  "commit": "cb386c0da310cba6fd1d7c7b28bd5d60d617f2f9",
+  "graph_commit": "cb386c0da310cba6fd1d7c7b28bd5d60d617f2f9",
+  "updates": 2,
+  "ts": "2026-11-28T02:34:57Z",
+  "files": {
+    "src/app/core.py": [
+      "modules/core-py.md"
+    ],
+    "src/app/util.py": [
+      "modules/core-py.md",
+      "modules/fmt.md"
+    ],
+    "src/web/api.py": [
+      "modules/api-py.md"
+    ],
+    "src/web/views.py": [
+      "modules/api-py.md"
+    ]
+  }
+}
