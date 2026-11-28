@@ -123,3 +123,22 @@ fn reads_graphify_era_graph() {
     assert_eq!(graph::built_at(&on_disk), Some(repo.git(&["rev-parse", "HEAD"])));
     assert!(on_disk.contains("src_app_util_helper"));
 }
+
+/// graph.json and the JSON state files are replaced by a rename of a per-writer temp file: a reader never sees half a
+/// file, and a leftover or concurrent temp file never blocks the write.
+#[test]
+fn graph_and_state_writes_replace_the_file_whole() {
+    use std::os::unix::fs::MetadataExt;
+    let repo = Repo::new();
+    repo.write("src/a.py", "def a():\n    return 1\n");
+    graph::write(&repo.ctx, &[]).unwrap();
+    let path = repo.path("graphify-out/graph.json");
+    let before = std::fs::metadata(&path).unwrap().ino();
+    graph::write(&repo.ctx, &[]).unwrap();
+    assert_ne!(std::fs::metadata(&path).unwrap().ino(), before, "a rename, not an in-place rewrite");
+    let state = repo.path("sdlc/knowledge/.state.json");
+    std::fs::create_dir_all(repo.path("sdlc/knowledge/..state.json.tmp")).unwrap();
+    std::fs::create_dir_all(repo.path("sdlc/knowledge/.state.json.tmp")).unwrap();
+    sdlc::project::write_json(&state, &json!({"a": 1})).unwrap();
+    assert_eq!(repo.json("sdlc/knowledge/.state.json"), json!({"a": 1}));
+}

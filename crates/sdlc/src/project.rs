@@ -469,9 +469,20 @@ fn msg(e: &serde_json::Error) -> String {
 
 /// Written to a sibling temp file, then renamed into place: a reader never sees half a file.
 pub fn write_json(path: &Path, data: &Value) -> Res<()> {
-    let tmp = path.with_file_name(format!(".{}.tmp", file_name(path)));
-    write_text(&tmp, &(pyjson::dumps_pretty(data) + "\n"))?;
-    fs::rename(&tmp, path).or_else(|e| fail(format!("cannot write {}: {e}", path.display())))
+    write_whole(path, &(pyjson::dumps_pretty(data) + "\n"))
+}
+
+/// Write `text` to a temp file unique to this process and write, then rename it over `path`: readers see the old file or
+/// the new one, and two writers (two backgrounded post-commit runs) never share a temp file.
+pub fn write_whole(path: &Path, text: &str) -> Res<()> {
+    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".{}.{}-{n}.tmp", file_name(path), std::process::id()));
+    write_text(&tmp, text)?;
+    fs::rename(&tmp, path).or_else(|e| {
+        let _ = fs::remove_file(&tmp);
+        fail(format!("cannot write {}: {e}", path.display()))
+    })
 }
 
 /// `path` relative to the root, as a string.

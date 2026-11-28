@@ -475,7 +475,7 @@ pub fn write(ctx: &Ctx, ignore: &[String]) -> Res<Verdict> {
     let commit = project::head_commit(ctx);
     let graph = build(&sources(ctx, ignore), &commit);
     let path = ctx.root.join(GRAPH_JSON);
-    project::write_text(&path, &(pyjson::dumps_pretty(&graph) + "\n"))?;
+    project::write_whole(&path, &(pyjson::dumps_pretty(&graph) + "\n"))?;
     Ok(verdict(
         json!({"ok": true, "path": path, "commit": commit, "nodes": graph["nodes"].as_array().map_or(0, Vec::len), "links": graph["links"].as_array().map_or(0, Vec::len)}),
     ))
