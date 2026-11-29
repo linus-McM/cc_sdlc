@@ -536,7 +536,8 @@ pub fn strings(v: Option<&Value>) -> Vec<String> {
 }
 
 /// Every `SDLC_<NAME>=off` switch; the tests and the xtask parity walk run with all of them off unless a test turns one on.
-pub const OFF_SWITCHES: &[&str] = &["SDLC_KNOWLEDGE", "SDLC_DOCS", "SDLC_WORKFLOWS", "SDLC_CHECKPOINT", "SDLC_PACKS", "SDLC_SIMPLIFY", "SDLC_BUILTIN_REVIEW"];
+pub const OFF_SWITCHES: &[&str] =
+    &["SDLC_KNOWLEDGE", "SDLC_DOCS", "SDLC_WORKFLOWS", "SDLC_CHECKPOINT", "SDLC_PACKS", "SDLC_SIMPLIFY", "SDLC_BUILTIN_REVIEW", "SDLC_GORTEX"];
 
 /// A layer is on unless its `SDLC_<NAME>=off` switch is set or its config key (`[section] key`) is false.
 pub fn layer_on(ctx: &Ctx, switch: &str, key: &[&str]) -> Res<bool> {

@@ -8,6 +8,7 @@ pub mod deploy;
 pub mod docs;
 pub mod drafts;
 pub mod evals;
+pub mod gortex;
 pub mod graph;
 pub mod handover;
 pub mod hooks;

@@ -5,7 +5,7 @@
 
 use crate::artifacts as a;
 use crate::project::{self, Ctx, Opts, Res, Verdict, fail, fail_with, verdict};
-use crate::{build, cli, deploy, docs, graph, maintain, packs, pyjson, testing};
+use crate::{build, cli, deploy, docs, gortex, graph, maintain, packs, pyjson, testing};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -329,9 +329,7 @@ pub fn unhook(ctx: &Ctx) -> Res {
             removed = true;
         }
     }
-    Ok(verdict(
-        json!({"ok": true, "removed": removed, "path": hook, "next": "the sdlc post-commit block is gone"}),
-    ))
+    Ok(verdict(json!({"ok": true, "removed": removed, "path": hook, "next": "the sdlc post-commit block is gone"})))
 }
 
 // --- bootstrap: check and, unless `check`, install what is missing, in a fixed order ---
@@ -484,9 +482,33 @@ const STEPS: &[StepDef] = &[
     },
     StepDef { name: "bundle", present: bundle_present, install: build_bundle, done: "built", detail: "OKF bundle", update: None },
     StepDef { name: "claude_md", present: pointer_present, install: write_pointer, done: "built", detail: "CLAUDE.md pointer", update: None },
+    StepDef {
+        name: "gortex",
+        present: gortex::binary_present,
+        install: gortex::install_binary,
+        done: "installed",
+        detail: "pinned gortex binary",
+        update: None,
+    },
+    StepDef {
+        name: "gortex_setup",
+        present: gortex::setup_present,
+        install: gortex::install_setup,
+        done: "installed",
+        detail: "Gortex wired into Claude Code (gortex install)",
+        update: None,
+    },
+    StepDef {
+        name: "gortex_track",
+        present: gortex::track_present,
+        install: gortex::install_track,
+        done: "installed",
+        detail: "project tracked by Gortex",
+        update: None,
+    },
 ];
-/// Documents and packs are layers on top; the graph and bundle never wait for them.
-const OPTIONAL: &[&str] = &["archify", "repomix"];
+/// Documents, packs and Gortex are layers on top; the graph and bundle never wait for them.
+const OPTIONAL: &[&str] = &["archify", "repomix", "gortex", "gortex_setup", "gortex_track"];
 
 pub fn bootstrap(ctx: &Ctx, check: bool, update: bool) -> Res {
     if !enabled(ctx)? {
@@ -666,6 +688,10 @@ pub fn status(ctx: &Ctx) -> Res {
     if present && docs::version_tuple(version.as_deref()) < docs::version_tuple(Some(&min_version)) {
         notes.push(format!("archify {} is older than [docs] min_version {min_version}", version.clone().unwrap_or_else(|| "None".into())));
     }
+    let gortex_state = gortex::status(ctx)?;
+    if let Some((_, extra)) = &gortex_state {
+        notes.extend(extra.iter().cloned());
+    }
     let mut out = verdict(json!({
         "ok": reasons.is_empty(),
         "graph": {"commit": st["graph_commit"], "behind": st["graph_behind"]},
@@ -675,6 +701,9 @@ pub fn status(ctx: &Ctx) -> Res {
         "reasons": reasons,
         "notes": notes,
     }));
+    if let Some((state, _)) = gortex_state {
+        out.insert("gortex".into(), state);
+    }
     if !reasons.is_empty() {
         out.insert("reason".into(), reasons.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ").into());
     }

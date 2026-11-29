@@ -49,7 +49,7 @@ fn refreshed() -> (Repo, common::FakeTools) {
     (repo, tools)
 }
 
-const STEP_NAMES: [&str; 6] = ["archify", "hooks", "graph", "repomix", "bundle", "claude_md"];
+const STEP_NAMES: [&str; 9] = ["archify", "hooks", "graph", "repomix", "bundle", "claude_md", "gortex", "gortex_setup", "gortex_track"];
 const GORTEX_BLOCK: &str = "#!/bin/sh\n# gortex-managed:post-commit:begin\ngortex wiki .\n# gortex-managed:post-commit:end\n";
 const LEGACY_BLOCK: &str = "# sdlc-knowledge-start\n# Regenerates the OKF bundle after Graphify's rebuild. Installed by: sdlc knowledge bootstrap\n[ \"${GRAPHIFY_SKIP_HOOK:-0}\" = \"1\" ] && exit 0\ncommand -v uv >/dev/null 2>&1 || exit 0\n(\n  uv run --no-project \"/old/plugin/0.10.2/scripts/sdlc.py\" knowledge refresh\n) >>\"$HOME/.cache/sdlc-knowledge.log\" 2>&1 &\n# sdlc-knowledge-end\n";
 
@@ -108,11 +108,20 @@ fn bootstrap_installs_in_order_and_reports_steps() {
     let out = repo.run(&["knowledge", "bootstrap"]);
     assert_eq!(out["ok"], true, "{out}");
     assert_eq!(out["steps"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect::<Vec<_>>(), STEP_NAMES);
-    let want: BTreeMap<String, String> =
-        [("archify", "skipped"), ("hooks", "installed"), ("graph", "built"), ("repomix", "skipped"), ("bundle", "built"), ("claude_md", "built")]
-            .iter()
-            .map(|(a, b)| ((*a).into(), (*b).into()))
-            .collect();
+    let want: BTreeMap<String, String> = [
+        ("archify", "skipped"),
+        ("hooks", "installed"),
+        ("graph", "built"),
+        ("repomix", "skipped"),
+        ("bundle", "built"),
+        ("claude_md", "built"),
+        ("gortex", "skipped"),
+        ("gortex_setup", "skipped"),
+        ("gortex_track", "skipped"),
+    ]
+    .iter()
+    .map(|(a, b)| ((*a).into(), (*b).into()))
+    .collect();
     assert_eq!(states(&out), want);
     assert_eq!(step(&out, "archify")["detail"], "docs disabled");
     assert!(repo.path(".sdlc/graph.json").exists() && !repo.path("graphify-out").exists());

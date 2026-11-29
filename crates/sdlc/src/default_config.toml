@@ -67,6 +67,12 @@ test = "sequence"
 deploy = "lifecycle"
 maintain = "lifecycle"
 
+[gortex]
+enabled = true              # Gortex code intelligence for Claude: `knowledge bootstrap` installs the binary pinned in the plugin's bin/GORTEX_SHA256SUMS, wires it into Claude Code (`gortex install`) and tracks the project; SDLC_GORTEX=off also disables
+hook_mode = "consult-unlock" # `gortex install --hook-mode` when Claude Code has no Gortex hooks yet (deny, enrich, consult-unlock, nudge); existing hooks are never changed
+track = true                # `gortex track` the project from its primary checkout
+install_dir = "~/.local/bin" # where the downloaded binary goes when no gortex at the pinned version is on PATH
+
 [workflows]
 enabled = true              # stage Workflow scripts (sdlc:<name>); SDLC_WORKFLOWS=off also disables
 auto_env = true             # session start merges [workflows.env] into .claude/settings.local.json
