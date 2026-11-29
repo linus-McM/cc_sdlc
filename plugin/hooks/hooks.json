@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; A=\"sdlc-$(uname -s)-$(uname -m)\"; [ \"$(\"$D/sdlc\" --version 2>/dev/null)\" = \"sdlc 1.1.0\" ] || (cd \"$D\" && curl -fsSL -o \"$A\" \"https://github.com/linus-McM/cc_sdlc/releases/download/v1.1.0/$A\" && [ \"$(shasum -a 256 \"$A\" 2>/dev/null || sha256sum \"$A\")\" = \"$(sed -n \"/  $A\\$/p\" SHA256SUMS)\" ] && chmod 755 \"$A\" && mv -f \"$A\" sdlc) || { rm -f \"$D/$A\"; printf '%s\\n' '{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"sdlc: the sdlc binary for this host could not be installed (download or checksum failed); the /sdlc commands and hooks are off until it is.\"}}'; exit 0; }; exec \"$D/sdlc\" hook session-start",
+            "command": "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; A=\"sdlc-$(uname -s)-$(uname -m)\"; [ \"$(\"$D/sdlc\" --version 2>/dev/null)\" = \"sdlc 1.2.0\" ] || (cd \"$D\" && curl -fsSL -o \"$A\" \"https://github.com/linus-McM/cc_sdlc/releases/download/v1.2.0/$A\" && [ \"$(shasum -a 256 \"$A\" 2>/dev/null || sha256sum \"$A\")\" = \"$(sed -n \"/  $A\\$/p\" SHA256SUMS)\" ] && chmod 755 \"$A\" && mv -f \"$A\" sdlc) || { rm -f \"$D/$A\"; printf '%s\\n' '{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"sdlc: the sdlc binary for this host could not be installed (download or checksum failed); the /sdlc commands and hooks are off until it is.\"}}'; exit 0; }; exec \"$D/sdlc\" hook session-start",
             "timeout": 60
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; A=\"sdlc-$(uname -s)-$(uname -m)\"; [ \"$(\"$D/sdlc\" --version 2>/dev/null)\" = \"sdlc 1.1.0\" ] || (cd \"$D\" && curl -fsSL -o \"$A\" \"https://github.com/linus-McM/cc_sdlc/releases/download/v1.1.0/$A\" && [ \"$(shasum -a 256 \"$A\" 2>/dev/null || sha256sum \"$A\")\" = \"$(sed -n \"/  $A\\$/p\" SHA256SUMS)\" ] && chmod 755 \"$A\" && mv -f \"$A\" sdlc) || { rm -f \"$D/$A\"; exit 0; }; exec \"$D/sdlc\" hook pre-edit",
+            "command": "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; A=\"sdlc-$(uname -s)-$(uname -m)\"; [ \"$(\"$D/sdlc\" --version 2>/dev/null)\" = \"sdlc 1.2.0\" ] || (cd \"$D\" && curl -fsSL -o \"$A\" \"https://github.com/linus-McM/cc_sdlc/releases/download/v1.2.0/$A\" && [ \"$(shasum -a 256 \"$A\" 2>/dev/null || sha256sum \"$A\")\" = \"$(sed -n \"/  $A\\$/p\" SHA256SUMS)\" ] && chmod 755 \"$A\" && mv -f \"$A\" sdlc) || { rm -f \"$D/$A\"; exit 0; }; exec \"$D/sdlc\" hook pre-edit",
             "timeout": 10
           }
         ]
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; A=\"sdlc-$(uname -s)-$(uname -m)\"; [ \"$(\"$D/sdlc\" --version 2>/dev/null)\" = \"sdlc 1.1.0\" ] || (cd \"$D\" && curl -fsSL -o \"$A\" \"https://github.com/linus-McM/cc_sdlc/releases/download/v1.1.0/$A\" && [ \"$(shasum -a 256 \"$A\" 2>/dev/null || sha256sum \"$A\")\" = \"$(sed -n \"/  $A\\$/p\" SHA256SUMS)\" ] && chmod 755 \"$A\" && mv -f \"$A\" sdlc) || { rm -f \"$D/$A\"; exit 0; }; exec \"$D/sdlc\" hook pre-bash",
+            "command": "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; A=\"sdlc-$(uname -s)-$(uname -m)\"; [ \"$(\"$D/sdlc\" --version 2>/dev/null)\" = \"sdlc 1.2.0\" ] || (cd \"$D\" && curl -fsSL -o \"$A\" \"https://github.com/linus-McM/cc_sdlc/releases/download/v1.2.0/$A\" && [ \"$(shasum -a 256 \"$A\" 2>/dev/null || sha256sum \"$A\")\" = \"$(sed -n \"/  $A\\$/p\" SHA256SUMS)\" ] && chmod 755 \"$A\" && mv -f \"$A\" sdlc) || { rm -f \"$D/$A\"; exit 0; }; exec \"$D/sdlc\" hook pre-bash",
             "timeout": 10
           }
         ]
@@ -39,7 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; A=\"sdlc-$(uname -s)-$(uname -m)\"; [ \"$(\"$D/sdlc\" --version 2>/dev/null)\" = \"sdlc 1.1.0\" ] || (cd \"$D\" && curl -fsSL -o \"$A\" \"https://github.com/linus-McM/cc_sdlc/releases/download/v1.1.0/$A\" && [ \"$(shasum -a 256 \"$A\" 2>/dev/null || sha256sum \"$A\")\" = \"$(sed -n \"/  $A\\$/p\" SHA256SUMS)\" ] && chmod 755 \"$A\" && mv -f \"$A\" sdlc) || { rm -f \"$D/$A\"; exit 0; }; exec \"$D/sdlc\" hook post-edit",
+            "command": "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; A=\"sdlc-$(uname -s)-$(uname -m)\"; [ \"$(\"$D/sdlc\" --version 2>/dev/null)\" = \"sdlc 1.2.0\" ] || (cd \"$D\" && curl -fsSL -o \"$A\" \"https://github.com/linus-McM/cc_sdlc/releases/download/v1.2.0/$A\" && [ \"$(shasum -a 256 \"$A\" 2>/dev/null || sha256sum \"$A\")\" = \"$(sed -n \"/  $A\\$/p\" SHA256SUMS)\" ] && chmod 755 \"$A\" && mv -f \"$A\" sdlc) || { rm -f \"$D/$A\"; exit 0; }; exec \"$D/sdlc\" hook post-edit",
             "timeout": 10
           }
         ]
@@ -49,7 +49,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; A=\"sdlc-$(uname -s)-$(uname -m)\"; [ \"$(\"$D/sdlc\" --version 2>/dev/null)\" = \"sdlc 1.1.0\" ] || (cd \"$D\" && curl -fsSL -o \"$A\" \"https://github.com/linus-McM/cc_sdlc/releases/download/v1.1.0/$A\" && [ \"$(shasum -a 256 \"$A\" 2>/dev/null || sha256sum \"$A\")\" = \"$(sed -n \"/  $A\\$/p\" SHA256SUMS)\" ] && chmod 755 \"$A\" && mv -f \"$A\" sdlc) || { rm -f \"$D/$A\"; exit 0; }; exec \"$D/sdlc\" hook post-bash",
+            "command": "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; A=\"sdlc-$(uname -s)-$(uname -m)\"; [ \"$(\"$D/sdlc\" --version 2>/dev/null)\" = \"sdlc 1.2.0\" ] || (cd \"$D\" && curl -fsSL -o \"$A\" \"https://github.com/linus-McM/cc_sdlc/releases/download/v1.2.0/$A\" && [ \"$(shasum -a 256 \"$A\" 2>/dev/null || sha256sum \"$A\")\" = \"$(sed -n \"/  $A\\$/p\" SHA256SUMS)\" ] && chmod 755 \"$A\" && mv -f \"$A\" sdlc) || { rm -f \"$D/$A\"; exit 0; }; exec \"$D/sdlc\" hook post-bash",
             "timeout": 10
           }
         ]

@@ -46,6 +46,7 @@ pub const COMMANDS: &[(&str, Option<&str>, Option<&str>)] = &[
     ("knowledge", Some("check"), None),
     ("knowledge", Some("unhook"), None),
     ("knowledge", Some("pack"), None),
+    ("knowledge", Some("facts"), None),
     ("workflows", Some("list"), None),
     ("workflows", Some("env"), None),
     ("workflows", Some("gate"), None),
@@ -168,6 +169,7 @@ fn route(stage: &str, action: Option<&str>) -> Option<Mechanic> {
         ("knowledge", "check") => |c, _, _| knowledge::check(c),
         ("knowledge", "unhook") => |c, _, _| knowledge::unhook(c),
         ("knowledge", "pack") => |c, _, ns| packs::build(c, ns.slug.as_deref(), arg(ns), ns.max_tokens),
+        ("knowledge", "facts") => |c, _, ns| gortex::facts(c, ns.slug.as_deref(), arg(ns)),
         _ => return None,
     })
 }

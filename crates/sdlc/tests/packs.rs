@@ -624,3 +624,21 @@ fn packs_never_committed_or_checkpointed() {
     assert!(!repo.git(&["status", "--porcelain", "--untracked-files=all"]).contains(".sdlc/packs"));
     assert!(!repo.git(&["ls-files"]).lines().any(|f| f.starts_with(".sdlc/packs")));
 }
+
+/// With Gortex ready, the files depending on a seed (its impact closure) join the graph hop, tagged `gortex`.
+#[test]
+fn pack_adds_gortex_impact_files() {
+    let (mut repo, _tools) = on();
+    repo.gortex();
+    ready(&repo);
+    std::fs::write(
+        repo.ctx.home_dir().join("impact.json"),
+        json!({"symbols": [{"file": "x/src/web/api.py"}, {"file": "x/src/app/util.py"}, {"file": "other/z.py"}]}).to_string(),
+    )
+    .unwrap();
+    let v = pack(&repo, "plan", None);
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["files"]["src/app/util.py"], "gortex", "{v}");
+    assert_eq!(v["files"]["src/app/core.py"], "callee", "the graph hop is kept: {v}");
+    assert!(v["files"].get("other/z.py").is_none() && v["files"].get("z.py").is_none());
+}
