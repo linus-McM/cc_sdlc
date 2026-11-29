@@ -232,9 +232,10 @@ pub fn post_bash(payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
     Ok(Some(context(&format!("knowledge: {} (the post-commit hook may still be running; check `sdlc knowledge status`)", reasons.join("; ")), "PostToolUse")))
 }
 
-/// Session report: the workflow env merge, then the knowledge bootstrap (check-only unless [knowledge] auto_install).
+/// Session report: the workflow env merge, the Gortex skill overrides, then the knowledge bootstrap (check-only unless
+/// [knowledge] auto_install).
 pub fn session_start(_payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
-    let notes: Vec<String> = [workflow_note(ctx), knowledge::session_note(ctx)?].into_iter().flatten().collect();
+    let notes: Vec<String> = [workflow_note(ctx), crate::gortex::skill_note(ctx), knowledge::session_note(ctx)?].into_iter().flatten().collect();
     Ok((!notes.is_empty()).then(|| context(&notes.join(" "), "SessionStart")))
 }
 

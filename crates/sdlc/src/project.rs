@@ -475,6 +475,18 @@ fn msg(e: &serde_json::Error) -> String {
 }
 
 /// Written to a sibling temp file, then renamed into place: a reader never sees half a file.
+/// `dir`, created with a `*` .gitignore (git) and .ignore (Gortex, ripgrep) on first use, so nothing in it is committed,
+/// indexed or searched.
+pub fn private_dir(dir: &Path) -> Res<()> {
+    for name in [".gitignore", ".ignore"] {
+        let path = dir.join(name);
+        if !path.exists() {
+            write_text(&path, "*\n")?;
+        }
+    }
+    Ok(())
+}
+
 pub fn write_json(path: &Path, data: &Value) -> Res<()> {
     write_whole(path, &(pyjson::dumps_pretty(data) + "\n"))
 }
@@ -524,7 +536,8 @@ pub fn strings(v: Option<&Value>) -> Vec<String> {
 }
 
 /// Every `SDLC_<NAME>=off` switch; the tests and the xtask parity walk run with all of them off unless a test turns one on.
-pub const OFF_SWITCHES: &[&str] = &["SDLC_KNOWLEDGE", "SDLC_DOCS", "SDLC_WORKFLOWS", "SDLC_CHECKPOINT", "SDLC_PACKS", "SDLC_SIMPLIFY", "SDLC_BUILTIN_REVIEW"];
+pub const OFF_SWITCHES: &[&str] =
+    &["SDLC_KNOWLEDGE", "SDLC_DOCS", "SDLC_WORKFLOWS", "SDLC_CHECKPOINT", "SDLC_PACKS", "SDLC_SIMPLIFY", "SDLC_BUILTIN_REVIEW", "SDLC_GORTEX"];
 
 /// A layer is on unless its `SDLC_<NAME>=off` switch is set or its config key (`[section] key`) is false.
 pub fn layer_on(ctx: &Ctx, switch: &str, key: &[&str]) -> Res<bool> {

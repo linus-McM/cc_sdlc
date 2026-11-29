@@ -1,11 +1,11 @@
-//! The knowledge layer: the code graph (graphify-out/graph.json, built by `graph`) plus an OKF v0.2 bundle (sdlc/knowledge/).
+//! The knowledge layer: the code graph (.sdlc/graph.json, built by `graph`) plus an OKF v0.2 bundle (sdlc/knowledge/).
 //!
 //! Public mechanics: bootstrap, status, refresh, check, publish, unhook. Every one is a no-op verdict when the layer is
 //! off (`[knowledge] enabled = false` or SDLC_KNOWLEDGE=off). Nothing here calls an LLM.
 
 use crate::artifacts as a;
 use crate::project::{self, Ctx, Opts, Res, Verdict, fail, fail_with, verdict};
-use crate::{build, cli, deploy, docs, graph, maintain, packs, pyjson, testing};
+use crate::{build, cli, deploy, docs, gortex, graph, maintain, packs, pyjson, testing};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -19,9 +19,10 @@ pub const GRAPH_JSON: &str = graph::GRAPH_JSON;
 const BLOCK_START: &str = "# sdlc-knowledge-start";
 const BLOCK_END: &str = "# sdlc-knowledge-end";
 const WORKTREE_HOOK: &str = "linked worktree: the shared post-commit hook is owned by the primary checkout; run `sdlc knowledge bootstrap` there";
-/// Graphify's own post-commit block, left by plugin versions before 1.0; the binary never installs or runs it.
-const LEGACY_GRAPHIFY_MARKER: &str = "# graphify-hook-start";
-const LEGACY_GRAPHIFY_NOTE: &str = "Graphify's own post-commit block is still installed and no longer used: run `graphify hook uninstall`";
+/// `gortex githook`'s block: it runs in the foreground on every commit, checkpoints included, and the daemon already keeps
+/// the graph current, so sdlc never installs it and says so when it is there.
+const GORTEX_HOOK_MARKER: &str = "# gortex-managed:post-commit:begin";
+const GORTEX_HOOK_NOTE: &str = "a `gortex githook` post-commit block runs on every sdlc checkpoint commit and the Gortex daemon keeps its graph current without it: run `gortex githook uninstall post-commit`";
 /// The recommended keys, written first.
 const HEAD_KEYS: &[&str] = &["type", "title", "description", "resource", "tags"];
 const DIRS: &[&str] = &["features", "modules", "hubs", "lessons", "bands"];
@@ -328,9 +329,7 @@ pub fn unhook(ctx: &Ctx) -> Res {
             removed = true;
         }
     }
-    Ok(verdict(
-        json!({"ok": true, "removed": removed, "path": hook, "next": format!("the sdlc post-commit block is gone; {LEGACY_GRAPHIFY_NOTE} if one is left")}),
-    ))
+    Ok(verdict(json!({"ok": true, "removed": removed, "path": hook, "next": "the sdlc post-commit block is gone"})))
 }
 
 // --- bootstrap: check and, unless `check`, install what is missing, in a fixed order ---
@@ -376,7 +375,7 @@ fn hooks_present(ctx: &Ctx, _: &Value) -> Step<Presence> {
     if !ours {
         return Ok(Presence::No);
     }
-    Ok(Presence::Yes(text.contains(LEGACY_GRAPHIFY_MARKER).then(|| format!("git post-commit hook; {LEGACY_GRAPHIFY_NOTE}"))))
+    Ok(Presence::Yes(text.contains(GORTEX_HOOK_MARKER).then(|| format!("git post-commit hook; {GORTEX_HOOK_NOTE}"))))
 }
 
 fn install_hooks(ctx: &Ctx, _: &Value) -> Step<String> {
@@ -384,8 +383,8 @@ fn install_hooks(ctx: &Ctx, _: &Value) -> Step<String> {
         return Err(Stop::Skipped(WORKTREE_HOOK.into()));
     }
     install_hook(ctx)?;
-    let legacy = std::fs::read_to_string(post_commit_path(ctx)).is_ok_and(|t| t.contains(LEGACY_GRAPHIFY_MARKER));
-    Ok(if legacy { format!("sdlc block appended to post-commit; {LEGACY_GRAPHIFY_NOTE}") } else { "sdlc block appended to post-commit".into() })
+    let gortex = std::fs::read_to_string(post_commit_path(ctx)).is_ok_and(|t| t.contains(GORTEX_HOOK_MARKER));
+    Ok(if gortex { format!("sdlc block appended to post-commit; {GORTEX_HOOK_NOTE}") } else { "sdlc block appended to post-commit".into() })
 }
 
 fn ignore_list(conf: &Value) -> Vec<String> {
@@ -483,9 +482,33 @@ const STEPS: &[StepDef] = &[
     },
     StepDef { name: "bundle", present: bundle_present, install: build_bundle, done: "built", detail: "OKF bundle", update: None },
     StepDef { name: "claude_md", present: pointer_present, install: write_pointer, done: "built", detail: "CLAUDE.md pointer", update: None },
+    StepDef {
+        name: "gortex",
+        present: gortex::binary_present,
+        install: gortex::install_binary,
+        done: "installed",
+        detail: "pinned gortex binary",
+        update: None,
+    },
+    StepDef {
+        name: "gortex_setup",
+        present: gortex::setup_present,
+        install: gortex::install_setup,
+        done: "installed",
+        detail: "Gortex wired into Claude Code (gortex install)",
+        update: None,
+    },
+    StepDef {
+        name: "gortex_track",
+        present: gortex::track_present,
+        install: gortex::install_track,
+        done: "installed",
+        detail: "project tracked by Gortex",
+        update: None,
+    },
 ];
-/// Documents and packs are layers on top; the graph and bundle never wait for them.
-const OPTIONAL: &[&str] = &["archify", "repomix"];
+/// Documents, packs and Gortex are layers on top; the graph and bundle never wait for them.
+const OPTIONAL: &[&str] = &["archify", "repomix", "gortex", "gortex_setup", "gortex_track"];
 
 pub fn bootstrap(ctx: &Ctx, check: bool, update: bool) -> Res {
     if !enabled(ctx)? {
@@ -587,7 +610,7 @@ fn conf_i64(conf: &Value, key: &str) -> i64 {
 fn staleness(ctx: &Ctx, conf: &Value, state: &Map<String, Value>) -> Res<Map<String, Value>> {
     let gcommit = graph_commit(ctx);
     let metrics = project::s(&project::config(ctx)?, &["maintain", "metrics"]).to_owned();
-    let outputs = ["graphify-out".to_owned(), bundle_name(conf), metrics];
+    let outputs = [graph::OUT_DIR.to_owned(), bundle_name(conf), metrics];
     let bundle_commit = state.get("commit").and_then(Value::as_str).map(str::to_owned);
     let graph_behind = behind(ctx, gcommit.as_deref(), &outputs);
     let bundle_behind = behind(ctx, bundle_commit.as_deref(), &[]);
@@ -665,6 +688,10 @@ pub fn status(ctx: &Ctx) -> Res {
     if present && docs::version_tuple(version.as_deref()) < docs::version_tuple(Some(&min_version)) {
         notes.push(format!("archify {} is older than [docs] min_version {min_version}", version.clone().unwrap_or_else(|| "None".into())));
     }
+    let gortex_state = gortex::status(ctx)?;
+    if let Some((_, extra)) = &gortex_state {
+        notes.extend(extra.iter().cloned());
+    }
     let mut out = verdict(json!({
         "ok": reasons.is_empty(),
         "graph": {"commit": st["graph_commit"], "behind": st["graph_behind"]},
@@ -674,6 +701,9 @@ pub fn status(ctx: &Ctx) -> Res {
         "reasons": reasons,
         "notes": notes,
     }));
+    if let Some((state, _)) = gortex_state {
+        out.insert("gortex".into(), state);
+    }
     if !reasons.is_empty() {
         out.insert("reason".into(), reasons.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ").into());
     }
@@ -1568,7 +1598,7 @@ fn log_line(ctx: &Ctx, line: &str) {
 /// (SDLC_SKIP_HOOK), a linked worktree, a rebase or merge, and a commit that changed only the bundle or the graph;
 /// otherwise the graph is rebuilt, the run gives way to a newer commit's, and the bundle is refreshed and committed.
 pub fn post_commit(ctx: &Ctx) -> Res<()> {
-    if !enabled(ctx)? || ctx.env.get("SDLC_SKIP_HOOK") == Some("1") || ctx.env.get("GRAPHIFY_SKIP_HOOK") == Some("1") {
+    if !enabled(ctx)? || ctx.env.get("SDLC_SKIP_HOOK") == Some("1") {
         return Ok(());
     }
     let Some((git, common)) = git_dirs(ctx) else { return Ok(()) };
@@ -1580,7 +1610,7 @@ pub fn post_commit(ctx: &Ctx) -> Res<()> {
     let diff = project::run_git(ctx, &["diff", "--name-only", "HEAD~1", "HEAD"]);
     let changed = if diff.code == 0 { diff.stdout } else { project::git(ctx, &["show", "--name-only", "--format=", "HEAD"]) };
     let lines: Vec<&str> = changed.lines().collect();
-    if !lines.is_empty() && lines.iter().all(|l| l.starts_with(&bundle) || l.starts_with("graphify-out/")) {
+    if !lines.is_empty() && lines.iter().all(|l| l.starts_with(&bundle) || l.starts_with(&format!("{}/", graph::OUT_DIR))) {
         return Ok(());
     }
     let head = project::head_commit(ctx);

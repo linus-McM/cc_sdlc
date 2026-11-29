@@ -17,7 +17,7 @@ const PACK_NOTE = args && args.pack
     'Read outside it only to follow a lead, and say when you do. '
   : ''
 const GROUND = PACK_NOTE + `Read sdlc/${slug}/intent.md (accepted) and CLAUDE.md, then the modules it touches. ` +
-  'Start from sdlc/knowledge/index.md when it exists; for call-graph questions read graphify-out/graph.json. ' +
+  'Start from sdlc/knowledge/index.md when it exists. Code questions (definitions, callers, blast radius): use the Gortex tools (search, read, relations, analyze) when you have them, else Grep and Read; never call Gortex explore with operation localize. ' +
   'Read-only: never edit, write or commit a file. Cite path:line for claims about existing code. ' +
   'Return only the JSON the schema asks for; never paste file or pack contents.'
 

@@ -4,7 +4,7 @@
 //! needed); `dispatch` maps each to its mechanic.
 
 use crate::project::{self, Ctx, Env, Res, Verdict};
-use crate::{build, checkpoint, deploy, docs, evals, handover, knowledge, maintain, packs, pyjson, stages, testing, workflows};
+use crate::{build, checkpoint, deploy, docs, evals, gortex, handover, knowledge, maintain, packs, pyjson, stages, testing, workflows};
 use clap::{Arg, ArgMatches, Command, value_parser};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -215,11 +215,15 @@ fn is(table: &[(&str, &str)], stage: &str, action: Option<&str>) -> bool {
     table.iter().any(|(s, a)| *s == stage && Some(*a) == action)
 }
 
-/// What a stage's first verdict adds: `workflow` (name, run, reason) and, only when a tool is missing or broken, `knowledge`.
+/// What a stage's first verdict adds: `workflow` (name, run, reason), `gortex` (ready, and why not) when Gortex is on, and,
+/// only when a tool is missing or broken, `knowledge`.
 fn entry_notes(ctx: &Ctx, stage: &str, result: &mut Verdict) {
     let gate = project::attempt(|| workflows::gate(ctx, Some(stage)));
     if gate["ok"] == true {
         result.insert("workflow".into(), json!({"name": gate["workflow"], "run": gate["run"], "reason": gate["reason"]}));
+    }
+    if let Some(ready) = gortex::readiness(ctx) {
+        result.insert("gortex".into(), ready);
     }
     if !result.contains_key("knowledge") {
         let boot = project::attempt(|| knowledge::bootstrap(ctx, true, false));

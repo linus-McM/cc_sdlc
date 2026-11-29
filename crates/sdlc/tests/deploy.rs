@@ -209,7 +209,7 @@ fn templates_and_config_carry_knowledge_bands_and_evals() {
     assert_eq!(evals["questions"].as_array().unwrap().len(), 5);
     let repo = plugin.parent().unwrap();
     let ignored = read(&repo.join(".gitignore"));
-    assert!(ignored.lines().any(|l| l == "graphify-out/"));
+    assert!(ignored.lines().any(|l| l == ".sdlc/"));
     let conf: toml::Table = read(&repo.join(".sdlc.toml")).parse().unwrap();
     let package_only = ignored.lines().any(|l| l == "/sdlc/");
     assert_eq!(conf["knowledge"]["enabled"].as_bool(), Some(!package_only));

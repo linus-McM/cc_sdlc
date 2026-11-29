@@ -141,14 +141,18 @@ fn findings_in(feature: &Path, text: &str) -> Res<(Verdict, Vec<String>)> {
     Ok((verdict(json!({"important": important.len(), "nits": count(text, "Nit"), "wontfix": wontfix})), still))
 }
 
-/// Built-in Claude Code review skills with no line under review.md "## Built-in review". The binary cannot see the skill
-/// run; the line is Claude's record that it ran and its findings were merged into the passes.
+/// Built-in review skills with no line under review.md "## Built-in review"; a `gortex-*` skill counts only while Gortex is
+/// on. The binary cannot see the skill run; the line is Claude's record that it ran and its findings were merged into the passes.
 pub fn builtin_missing(ctx: &Ctx, review_md: &str) -> Res<Vec<String>> {
     if ctx.env.off("SDLC_BUILTIN_REVIEW") {
         return Ok(vec![]);
     }
     let body = a::section(review_md, "Built-in review").unwrap_or_default();
-    let names = project::strings(project::get(&project::config(ctx)?, &["test", "builtin_review"]));
+    let gortex = crate::gortex::enabled(ctx)?;
+    let names: Vec<String> = project::strings(project::get(&project::config(ctx)?, &["test", "builtin_review"]))
+        .into_iter()
+        .filter(|n| gortex || !n.starts_with("gortex-"))
+        .collect();
     Ok(names
         .iter()
         .filter(|name| !project::regex(&format!(r"(?m)^\s*[-*]\s*/{}\b", regex::escape(name))).is_match(&body))

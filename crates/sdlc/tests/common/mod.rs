@@ -191,7 +191,7 @@ impl Repo {
 }
 
 /// Tools the plugin looks for; only the fakes provide them.
-pub const PROBED: &[&str] = &["node", "npm", "npx", "uv", "uvx", "graphify", "repomix", "bandit", "archify", "curl"];
+pub const PROBED: &[&str] = &["node", "npm", "npx", "uv", "uvx", "graphify", "repomix", "bandit", "archify", "curl", "gortex"];
 
 /// Symlinks to the system tools (git and the system dirs) minus PROBED, made once per test process.
 pub fn system_bin() -> &'static Path {
@@ -335,7 +335,73 @@ pub fn seed_sources(repo: &Repo) {
     repo.git(&["commit", "-qm", "seed"]);
 }
 
+/// The fake `gortex`: calls go to $HOME/gortex.log; `version` prints the version in a `gortex.version` file beside it
+/// (else 0.64.11); `install` writes settings.json with one hook in the requested mode; `track` and `repos --json` keep the
+/// tracked paths in $HOME/tracked.
+pub const FAKE_GORTEX: &str = r#"#!/bin/sh
+echo "gortex $*" >> "$HOME/gortex.log"
+case "$1" in
+  version) echo "gortex v$(cat "$(dirname "$0")/gortex.version" 2>/dev/null || echo 0.64.11)+c7abb9b"; echo "  commit:  c7abb9b" ;;
+  install)
+    MODE=deny; DIR=
+    while [ $# -gt 0 ]; do case "$1" in --hook-mode) MODE=$2; shift ;; --claude-config-dir) DIR=$2; shift ;; esac; shift; done
+    mkdir -p "$DIR"
+    printf '{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "gortex hook --mode=%s"}]}]}}\n' "$MODE" > "$DIR/settings.json" ;;
+  repos)
+    printf '['; SEP=
+    [ -f "$HOME/tracked" ] && while read -r P; do printf '%s{"name": "x", "path": "%s"}' "$SEP" "$P"; SEP=,; done < "$HOME/tracked"
+    echo ']' ;;
+  track) echo "$2" >> "$HOME/tracked"; echo "tracked $2" ;;
+  *) echo "fake gortex: $*" >&2; exit 1 ;;
+esac
+"#;
+
+/// The fake `curl`: logs the call and writes the tarball named by FAKE_GORTEX_TARBALL to the `-o` path.
+pub const FAKE_CURL: &str = r#"#!/bin/sh
+echo "curl $*" >> "$HOME/gortex.log"
+OUT=
+while [ $# -gt 0 ]; do [ "$1" = "-o" ] && { OUT=$2; shift; }; shift; done
+cp "$FAKE_GORTEX_TARBALL" "$OUT"
+"#;
+
 impl Repo {
+    /// Gortex on, in the knowledge sandbox: a fake release tarball (holding FAKE_GORTEX) that the fake `curl` serves, and a
+    /// plugin root whose bin/GORTEX_SHA256SUMS pins 0.64.11 at that tarball's checksum for this host.
+    pub fn gortex(&mut self) -> FakeTools {
+        let tools = self.knowledge();
+        self.on("SDLC_GORTEX");
+        tools.install("curl", FAKE_CURL);
+        let base = self.tmp.path();
+        let release = base.join("gortex-release");
+        fs::create_dir_all(&release).unwrap();
+        fs::write(release.join("gortex"), FAKE_GORTEX).unwrap();
+        Command::new("chmod").args(["755", release.join("gortex").to_str().unwrap()]).status().unwrap();
+        let tarball = base.join("gortex.tar.gz");
+        sh(base, &["tar", "-czf", tarball.to_str().unwrap(), "-C", release.to_str().unwrap(), "gortex"]);
+        let plugin = base.join("plugin");
+        fs::create_dir_all(plugin.join("bin")).unwrap();
+        for entry in fs::read_dir(plugin_dir()).unwrap().flatten() {
+            if entry.file_name() != "bin" {
+                std::os::unix::fs::symlink(entry.path(), plugin.join(entry.file_name())).unwrap();
+            }
+        }
+        self.pin_gortex(&sdlc::docs::sha256(&fs::read(&tarball).unwrap()));
+        self.ctx.env.set("CLAUDE_PLUGIN_ROOT", plugin.to_string_lossy());
+        self.ctx.env.set("FAKE_GORTEX_TARBALL", tarball.to_string_lossy());
+        tools
+    }
+
+    /// Rewrite the sandbox plugin's GORTEX_SHA256SUMS to pin 0.64.11 at `sha` for this host.
+    pub fn pin_gortex(&self, sha: &str) {
+        let line = format!("# gortex 0.64.11\n{sha}  {}\n", sdlc::gortex::asset().expect("a supported host"));
+        fs::write(self.tmp.path().join("plugin/bin/GORTEX_SHA256SUMS"), line).unwrap();
+    }
+
+    /// What the fake gortex and curl were asked to do, one call per line.
+    pub fn gortex_calls(&self) -> String {
+        fs::read_to_string(self.ctx.home_dir().join("gortex.log")).unwrap_or_default()
+    }
+
     /// The knowledge layer on, in a sandbox (no real tools on PATH).
     pub fn knowledge(&mut self) -> FakeTools {
         self.on("SDLC_KNOWLEDGE");
@@ -344,8 +410,8 @@ impl Repo {
 
     /// The fixture code graph (19 nodes, 5 communities) stamped at HEAD, as the old Graphify fake wrote it.
     pub fn place_graph(&self) {
-        let fixture = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/graphify-graph.json")).unwrap();
-        self.write("graphify-out/graph.json", &fixture.replace("__COMMIT__", &self.git(&["rev-parse", "HEAD"])));
+        let fixture = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/node-link-graph.json")).unwrap();
+        self.write(".sdlc/graph.json", &fixture.replace("__COMMIT__", &self.git(&["rev-parse", "HEAD"])));
     }
 
     pub fn commit_all(&self, message: &str) {

@@ -18,6 +18,7 @@ const PACK_NOTE = args && args.pack
   : ''
 const BRIEF = `Metric "${metric}" breached its band in sdlc/bands.toml (readings in sdlc/metrics.jsonl). ` +
   'Read-only diagnosis: change nothing, deploy nothing, roll nothing back. Cite the evidence (file:line, commit sha, run id) for every claim. ' +
+  'Code questions (definitions, callers, blast radius): use the Gortex tools (search, read, relations, analyze) when you have them, else Grep and Read; never call Gortex explore with operation localize. ' +
   'Return only the JSON the schema asks for; never paste file or pack contents.'
 const GROUND = PACK_NOTE + BRIEF
 // a skeptic checks one hypothesis: no pack, only the evidence the hypothesis cites

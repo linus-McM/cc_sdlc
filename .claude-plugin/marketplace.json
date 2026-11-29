@@ -14,7 +14,7 @@
         "ref": "main"
       },
       "description": "Six-stage AI-native SDLC: Rust-gated artifacts, hooks as guardrails, TDD from build to maintain.",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "development",
       "homepage": "https://github.com/linus-McM/cc_sdlc"
     }

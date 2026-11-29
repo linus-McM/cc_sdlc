@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 const INTENT: &str = "# Intent: Feat\nAuthor: t. Status: draft.\n\n## Affected users and systems\n- `src/web/api.py`\n";
 
 fn graph() -> Value {
-    serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/graphify-graph.json")).unwrap()).unwrap()
+    serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node-link-graph.json")).unwrap()).unwrap()
 }
 
 fn map(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -37,7 +37,7 @@ fn pack(repo: &Repo, stage: &str, max_tokens: Option<i64>) -> Value {
 }
 
 fn pack_dir(repo: &Repo) -> PathBuf {
-    repo.path("graphify-out/packs/feat")
+    repo.path(".sdlc/packs/feat")
 }
 
 fn repomix_calls(tools: &FakeTools) -> Vec<String> {
@@ -144,10 +144,10 @@ fn exclude_list_applies_after_expansion() {
         (".npmrc", "t\n"),
         ("my_credentials.json", "{}\n"),
         (".claude/settings.local.json", "{}\n"),
-        (".gitignore", "ignored.txt\ngraphify-out/\n"),
+        (".gitignore", "ignored.txt\n.sdlc/\n"),
     ]);
     repo.commit_files("all", &files);
-    for name in ["ignored.txt", "graphify-out/x"] {
+    for name in ["ignored.txt", ".sdlc/x"] {
         repo.write(name, "i\n");
         repo.git(&["add", "-f", name]);
     }
@@ -162,7 +162,7 @@ fn exclude_list_applies_after_expansion() {
         ".npmrc",
         "my_credentials.json",
         ".claude/settings.local.json",
-        "graphify-out/x",
+        ".sdlc/x",
         "ignored.txt",
         "link.py",
         "new.py",
@@ -175,7 +175,7 @@ fn exclude_list_applies_after_expansion() {
     let rule = |p: &str| excluded.iter().find(|e| e["path"] == p).map(|e| e["rule"].as_str().unwrap().to_owned()).unwrap();
     assert_eq!(excluded.len(), names.len() - 1);
     assert_eq!((rule("new.py"), rule("link.py"), rule("ignored.txt")), ("untracked".into(), "symlink".into(), "git-ignored".into()));
-    assert_eq!((rule(".env.local"), rule("keys/id_rsa"), rule("graphify-out/x")), (".env*".into(), "id_rsa*".into(), "graphify-out/**".into()));
+    assert_eq!((rule(".env.local"), rule("keys/id_rsa"), rule(".sdlc/x")), (".env*".into(), "id_rsa*".into(), ".sdlc/**".into()));
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn checkpoint_paths_do_not_stale_the_graph() {
 fn pack_refuses_missing_graph() {
     let (repo, _) = on();
     ready(&repo);
-    std::fs::remove_file(repo.path("graphify-out/graph.json")).unwrap();
+    std::fs::remove_file(repo.path(".sdlc/graph.json")).unwrap();
     let v = pack(&repo, "plan", None);
     assert!(v["ok"] == false && v["reason"].as_str().unwrap().contains("graph.json"));
 }
@@ -282,7 +282,7 @@ fn pack_writes_xml_and_manifest() {
     let config = common::plugin_dir().join("templates/knowledge/repomix.config.json");
     let call = repomix_calls(&tools).remove(0);
     assert!(call.contains(&format!("--stdin --config {} --style xml --output", config.display())) && !call.contains("--compress"), "{call}");
-    assert_eq!(repo.read("graphify-out/packs/.gitignore"), "*\n");
+    assert_eq!((repo.read(".sdlc/packs/.gitignore"), repo.read(".sdlc/packs/.ignore")), ("*\n".into(), "*\n".into()));
     let mut stdin: Vec<String> = std::fs::read_to_string(tools.bin.join("stdin.log")).unwrap().split_whitespace().map(str::to_owned).collect();
     stdin.sort();
     assert_eq!(stdin, ["src/app/core.py", "src/web/api.py", "src/web/views.py"]);
@@ -503,7 +503,7 @@ const REVIEW: &str = "# Review\n\n## Bugs\n- none\n\n## Security\n- none\n\n## C
 
 /// Sources on main, a feat branch committing `changes`, the graph fresh at HEAD and review.md written.
 fn branch_with_change(repo: &Repo, changes: &[(&str, &str)]) {
-    repo.write(".git/info/exclude", "graphify-out/\n");
+    repo.write(".git/info/exclude", ".sdlc/\n");
     repo.commit_files("sources", SOURCES);
     repo.git(&["checkout", "-qb", "feat"]);
     repo.commit_files("change", changes);
@@ -621,6 +621,6 @@ fn packs_never_committed_or_checkpointed() {
     assert_eq!(repo.run(&["knowledge", "pack", "plan"])["ok"], true);
     let accepted = repo.run(&["plan", "accept"]);
     assert_eq!(accepted["checkpoint"]["committed"], true, "{accepted}");
-    assert!(!repo.git(&["status", "--porcelain", "--untracked-files=all"]).contains("graphify-out/packs"));
-    assert!(!repo.git(&["ls-files"]).lines().any(|f| f.starts_with("graphify-out/packs")));
+    assert!(!repo.git(&["status", "--porcelain", "--untracked-files=all"]).contains(".sdlc/packs"));
+    assert!(!repo.git(&["ls-files"]).lines().any(|f| f.starts_with(".sdlc/packs")));
 }

@@ -1,5 +1,5 @@
 {
-  "purpose": "Five fixed codebase questions answered twice: from raw file reads, then from sdlc/knowledge/index.md plus graphify-out/graph.json. Record both token counts in docs/knowledge-measurement.md; rerun after a rename and a deletion.",
+  "purpose": "Five fixed codebase questions answered twice: from raw file reads, then from sdlc/knowledge/index.md plus the Gortex MCP tools. Record both token counts in docs/knowledge-measurement.md; rerun after a rename and a deletion.",
   "questions": [
     {"question": "Which module owns the release gate for gate-tier environments, and which hook only asks before the release command?", "check": "grep -q 'pub fn check' crates/sdlc/src/deploy.rs && grep -q 'ADVISORY' crates/sdlc/src/hooks.rs"},
     {"question": "What calls project::fail, and what does the CLI do with the Blocked it returns?", "check": "grep -q 'unwrap_or_else(|b| b.verdict)' crates/sdlc/src/cli.rs"},

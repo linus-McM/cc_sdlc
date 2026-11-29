@@ -354,3 +354,30 @@ fn stage_commands_carry_the_builtin_passes() {
     assert!(deploy.contains("/steward") && deploy.contains("/ship"));
     assert!(deploy.lines().any(|l| l.contains("For production") && l.contains("/code-review ultra <PR#>")), "production readiness offers ultra");
 }
+
+/// One tool per job: every stage command, plugin agent and workflow routes code questions to Gortex (falling back to Grep and
+/// Read), none sends Claude to the graph file or to Graphify, and no command calls Gortex's turn-ending `localize`.
+#[test]
+fn prompts_route_code_questions_to_gortex() {
+    let plugin = common::plugin_dir();
+    let mut files: Vec<std::path::PathBuf> = vec![plugin.join("templates/knowledge/claude-pointer.md")];
+    for dir in ["commands", "agents", "workflows"] {
+        files.extend(std::fs::read_dir(plugin.join(dir)).unwrap().flatten().map(|e| e.path()));
+    }
+    for path in files {
+        let text = std::fs::read_to_string(&path).unwrap();
+        let name = path.strip_prefix(&plugin).unwrap().display().to_string();
+        assert!(!text.contains("graph.json") && !text.to_lowercase().contains("graphify"), "{name} still points Claude at the graph file or Graphify");
+        if name.starts_with("commands/") || name.starts_with("agents/") || name.ends_with(".js") || name.ends_with("claude-pointer.md") {
+            assert!(text.contains("Gortex"), "{name} does not route code questions to Gortex");
+        }
+        if name.starts_with("commands/") {
+            assert!(text.contains("gortex.ready") && text.contains("localize"), "{name} names neither the readiness field nor the localize rule");
+        }
+    }
+    for agent in ["reviewer", "verifier"] {
+        let text = std::fs::read_to_string(plugin.join(format!("agents/{agent}.md"))).unwrap();
+        let tools = text.lines().find(|l| l.starts_with("tools:")).unwrap();
+        assert!(tools.contains("Read") && tools.contains("mcp__gortex__*"), "{agent}: {tools}");
+    }
+}

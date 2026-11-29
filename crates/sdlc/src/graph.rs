@@ -1,6 +1,6 @@
 //! The code graph behind the knowledge bundle and the context packs: definitions as nodes, calls and imports
-//! as links, communities over the file graph. Written as graphify-out/graph.json in the shape Graphify used,
-//! so the bundle and pack code read either.
+//! as links, communities over the file graph. Written as .sdlc/graph.json (node-link JSON), a directory that ignores
+//! itself; the bundle and the packs read it, Claude asks Gortex.
 
 use crate::project::{self, Ctx, Res, Verdict, verdict};
 use crate::pyjson;
@@ -11,7 +11,11 @@ use std::path::Path;
 use std::sync::LazyLock;
 use tree_sitter::{Language, Node, Parser};
 
-pub const GRAPH_JSON: &str = "graphify-out/graph.json";
+/// sdlc's own generated data: never committed, indexed or searched.
+pub const OUT_DIR: &str = ".sdlc";
+pub const GRAPH_JSON: &str = ".sdlc/graph.json";
+/// Where plugin versions before 1.1 wrote the graph and the packs.
+const LEGACY_DIR: &str = "graphify-out";
 const MAX_BYTES: u64 = 1 << 20;
 const ROUNDS: usize = 50;
 
@@ -470,13 +474,41 @@ pub fn sources(ctx: &Ctx, ignore: &[String]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Build the graph of HEAD's tracked code (minus `[knowledge] ignore`) and write graphify-out/graph.json.
+/// Build the graph of HEAD's tracked code (minus `[knowledge] ignore`), write .sdlc/graph.json and retire the old one.
 pub fn write(ctx: &Ctx, ignore: &[String]) -> Res<Verdict> {
     let commit = project::head_commit(ctx);
     let graph = build(&sources(ctx, ignore), &commit);
+    project::private_dir(&ctx.root.join(OUT_DIR))?;
     let path = ctx.root.join(GRAPH_JSON);
     project::write_whole(&path, &(pyjson::dumps_pretty(&graph) + "\n"))?;
-    Ok(verdict(
+    let mut out = verdict(
         json!({"ok": true, "path": path, "commit": commit, "nodes": graph["nodes"].as_array().map_or(0, Vec::len), "links": graph["links"].as_array().map_or(0, Vec::len)}),
-    ))
+    );
+    let retired = retire_legacy(ctx);
+    if !retired.is_empty() {
+        out.insert("retired".into(), json!(retired));
+    }
+    Ok(out)
+}
+
+/// A graph this module wrote: every node carries `_origin`, which Graphify strips on export.
+fn written_here(graph: &Value) -> bool {
+    graph["nodes"].as_array().is_some_and(|nodes| nodes.iter().all(|n| n.get("_origin").is_some()) && (!nodes.is_empty() || graph["graph"] == json!({})))
+}
+
+/// Remove what older versions wrote under graphify-out/ (the graph, when written here, and the packs), then the directory
+/// when nothing else is in it; returns the paths removed. Another tool's files there are never touched.
+fn retire_legacy(ctx: &Ctx) -> Vec<String> {
+    let dir = ctx.root.join(LEGACY_DIR);
+    let mut retired = vec![];
+    let graph = dir.join("graph.json");
+    let ours = std::fs::read_to_string(&graph).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).is_some_and(|g| written_here(&g));
+    if ours && std::fs::remove_file(&graph).is_ok() {
+        retired.push(format!("{LEGACY_DIR}/graph.json"));
+    }
+    if std::fs::remove_dir_all(dir.join("packs")).is_ok() {
+        retired.push(format!("{LEGACY_DIR}/packs"));
+    }
+    let _ = std::fs::remove_dir(&dir);
+    retired
 }

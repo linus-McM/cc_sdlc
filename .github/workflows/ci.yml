@@ -37,6 +37,9 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check licenses bans sources
+      - uses: sigstore/cosign-installer@v3
+      - name: Gortex pin matches its signed release
+        run: cargo run -q -p xtask -- gortex-pin --check
 
   manifest:
     name: plugin manifest
