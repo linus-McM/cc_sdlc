@@ -1,14 +1,14 @@
 //! Graph-selected Repomix context packs: one commit-pinned snapshot per stage that its Workflow agents share.
 //!
-//! Seeds come from the stage artifact, grow one hop through graphify-out/graph.json, pass a frozen secret exclude list,
-//! the built-in secret scan and Repomix's own secret check, and land in graphify-out/packs/ (never committed).
+//! Seeds come from the stage artifact, grow one hop through .sdlc/graph.json, pass a frozen secret exclude list,
+//! the built-in secret scan and Repomix's own secret check, and land in .sdlc/packs/ (never committed).
 //! `require` builds the plan and test pack at HEAD, at test one covering every changed file; its callers report the result
 //! rather than refuse on it, except for a changed file excluded as a secret.
 
 use crate::artifacts as a;
 use crate::build::{is_sdlc_owned, planned_files};
 use crate::project::{self, Ctx, Opts, Res, Verdict, fail, fail_with, verdict};
-use crate::{deploy, knowledge, pyjson, secrets};
+use crate::{deploy, graph, knowledge, pyjson, secrets};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,6 +39,7 @@ pub const EXCLUDE: &[&str] = &[
     ".npmrc",
     ".pypirc",
     "*credentials*",
+    ".sdlc/**",
     "graphify-out/**",
     ".git/**",
 ];
@@ -318,16 +319,13 @@ pub fn stage_budget(conf: &Value, stage: &str) -> i64 {
 }
 
 fn packs_dir(ctx: &Ctx) -> PathBuf {
-    ctx.root.join("graphify-out").join("packs")
+    ctx.root.join(graph::OUT_DIR).join("packs")
 }
 
-/// packs_dir, created with a `*` .gitignore on first use so nothing in it is ever committed.
+/// packs_dir, private on first use so nothing in it is ever committed, indexed or searched.
 fn store(ctx: &Ctx) -> Res<PathBuf> {
     let base = packs_dir(ctx);
-    let ignore = base.join(".gitignore");
-    if !ignore.exists() {
-        project::write_text(&ignore, "*\n")?;
-    }
+    project::private_dir(&base)?;
     Ok(base)
 }
 

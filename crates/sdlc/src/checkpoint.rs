@@ -60,7 +60,7 @@ pub fn commit(ctx: &Ctx, stage: &str, action: &str, produced: &Path, silent: boo
         return Ok(verdict(json!({"ok": true, "committed": false, "reason": "nothing to checkpoint"})));
     }
     let message = subject(ctx, stage, action, produced, &files);
-    let env: &[(&str, &str)] = if silent { &[("SDLC_SKIP_HOOK", "1"), ("GRAPHIFY_SKIP_HOOK", "1")] } else { &[] };
+    let env: &[(&str, &str)] = if silent { &[("SDLC_SKIP_HOOK", "1")] } else { &[] };
     commit_files(ctx, &files, &message, Commit { hooks: false, env, stdout_fallback: false })?;
     Ok(verdict(json!({"ok": true, "committed": true, "message": message, "files": files})))
 }

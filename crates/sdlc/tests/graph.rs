@@ -90,7 +90,7 @@ fn communities_are_deterministic() {
 }
 
 #[test]
-fn graph_json_has_graphify_shape() {
+fn graph_json_has_node_link_shape() {
     let g = graph::build(&src(PY), "abc1234");
     for key in ["directed", "multigraph", "graph", "built_at_commit", "nodes", "links"] {
         assert!(g.get(key).is_some(), "missing {key}");
@@ -110,8 +110,8 @@ fn graph_json_has_graphify_shape() {
 }
 
 #[test]
-fn reads_graphify_era_graph() {
-    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/graphify-graph.json")).unwrap();
+fn reads_a_stamped_graph() {
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node-link-graph.json")).unwrap();
     assert_eq!(graph::built_at(&text), None, "a placeholder is not a commit");
     let fresh = text.replace("__COMMIT__", "0123abcd");
     assert_eq!(graph::built_at(&fresh).as_deref(), Some("0123abcd"));
@@ -119,7 +119,7 @@ fn reads_graphify_era_graph() {
     repo.commit_files("src", &[("src/app/core.py", PY[0].1), ("src/app/util.py", PY[1].1), ("README.md", "x\n")]);
     let written = graph::write(&repo.ctx, &[]).unwrap();
     assert_eq!(written["ok"], json!(true));
-    let on_disk = repo.read("graphify-out/graph.json");
+    let on_disk = repo.read(".sdlc/graph.json");
     assert_eq!(graph::built_at(&on_disk), Some(repo.git(&["rev-parse", "HEAD"])));
     assert!(on_disk.contains("src_app_util_helper"));
 }
@@ -132,7 +132,7 @@ fn graph_and_state_writes_replace_the_file_whole() {
     let repo = Repo::new();
     repo.write("src/a.py", "def a():\n    return 1\n");
     graph::write(&repo.ctx, &[]).unwrap();
-    let path = repo.path("graphify-out/graph.json");
+    let path = repo.path(".sdlc/graph.json");
     let before = std::fs::metadata(&path).unwrap().ino();
     graph::write(&repo.ctx, &[]).unwrap();
     assert_ne!(std::fs::metadata(&path).unwrap().ino(), before, "a rename, not an in-place rewrite");
@@ -141,4 +141,36 @@ fn graph_and_state_writes_replace_the_file_whole() {
     std::fs::create_dir_all(repo.path("sdlc/knowledge/.state.json.tmp")).unwrap();
     sdlc::project::write_json(&state, &json!({"a": 1})).unwrap();
     assert_eq!(repo.json("sdlc/knowledge/.state.json"), json!({"a": 1}));
+}
+
+/// The graph lives in .sdlc/, which ignores itself for git (.gitignore) and for Gortex and ripgrep (.ignore).
+#[test]
+fn graph_lands_in_a_self_ignoring_dir() {
+    let repo = Repo::new();
+    repo.write("src/a.py", "def a():\n    return 1\n");
+    graph::write(&repo.ctx, &[]).unwrap();
+    assert!(repo.path(".sdlc/graph.json").exists());
+    assert_eq!(repo.read(".sdlc/.gitignore"), "*\n");
+    assert_eq!(repo.read(".sdlc/.ignore"), "*\n");
+    assert!(!repo.path("graphify-out").exists());
+}
+
+/// A graph.json sdlc wrote at the old path (every node carries `_origin`) and its packs are removed when the graph is
+/// written; a graph another tool wrote there, and anything else in that directory, is left alone.
+#[test]
+fn write_retires_only_the_old_graph_sdlc_wrote() {
+    let repo = Repo::new();
+    repo.write("src/a.py", "def a():\n    return 1\n");
+    repo.write("graphify-out/graph.json", &graph::build(&src(PY), "abc1234").to_string());
+    repo.write("graphify-out/packs/.gitignore", "*\n");
+    repo.write("graphify-out/packs/plan/pack.xml", "<x/>");
+    let out = graph::write(&repo.ctx, &[]).unwrap();
+    assert_eq!(out["retired"], json!(["graphify-out/graph.json", "graphify-out/packs"]), "{out:?}");
+    assert!(!repo.path("graphify-out").exists());
+    let theirs = json!({"directed": false, "graph": {"schema_version": 2}, "built_at_commit": "abc1234", "nodes": [{"id": "x", "label": "x"}], "links": []});
+    repo.write("graphify-out/graph.json", &theirs.to_string());
+    repo.write("graphify-out/GRAPH_REPORT.md", "# report\n");
+    let out = graph::write(&repo.ctx, &[]).unwrap();
+    assert!(out.get("retired").is_none(), "{out:?}");
+    assert!(repo.path("graphify-out/graph.json").exists() && repo.path("graphify-out/GRAPH_REPORT.md").exists());
 }

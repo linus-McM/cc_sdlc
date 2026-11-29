@@ -140,9 +140,9 @@ fn a_merge_in_progress_defers_the_checkpoint() {
 }
 
 #[test]
-fn silent_commit_skips_graphify_hooks() {
+fn silent_commit_skips_post_commit_work() {
     let repo = on();
-    repo.write(".git/hooks/post-commit", "#!/bin/sh\necho \"skip=${GRAPHIFY_SKIP_HOOK:-unset}\" >> \"$(git rev-parse --show-toplevel)/hook.log\"\n");
+    repo.write(".git/hooks/post-commit", "#!/bin/sh\necho \"skip=${SDLC_SKIP_HOOK:-unset}\" >> \"$(git rev-parse --show-toplevel)/hook.log\"\n");
     std::process::Command::new("chmod").args(["755", repo.path(".git/hooks/post-commit").to_str().unwrap()]).status().unwrap();
     repo.write("sdlc/knowledge/index.md", "x\n");
     let out = checkpoint::commit(&repo.ctx, "knowledge", "refresh", &repo.path("sdlc/knowledge"), true).unwrap();

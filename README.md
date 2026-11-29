@@ -15,11 +15,11 @@ See the [six-command workflow diagram](https://linus-mcm.github.io/cc_sdlc/diagr
 
 ## Project Memory
 
-- The first run of every command builds the code graph of the repo (`graphify-out/graph.json`): definitions, calls and imports parsed with tree-sitter for Rust, Python, JavaScript/TypeScript and Go, grouped into communities. No LLM is involved.
+- The first run of every command builds the code graph of the repo (`.sdlc/graph.json`, in a directory that ignores itself): definitions, calls and imports parsed with tree-sitter for Rust, Python, JavaScript/TypeScript and Go, grouped into communities. No LLM is involved. The bundle and the context packs are built from it.
 - From that graph the plugin writes or updates the `./sdlc/knowledge/`
 - Each `/sdlc:` command reads sdlc/knowledge/index.md when starting a feature (`new`) and follows links only as deep as needed; the top index lists at most 15 entries per section and links to the full sub-indexes.
 - Every stage boundary (plan/design/build `accept`, `test review`, `deploy record`) writes `sdlc/<slug>/HANDOVER.md` into the checkpoint commit, so a fresh session can pick the feature up without the chat history (`[checkpoint] handover = false` turns it off).
-- "What calls this" and blast-radius questions read the `calls` and `imports` links in `graphify-out/graph.json`.
+- "Where is this defined", "what calls this" and blast-radius questions go to [Gortex](https://github.com/zzet/gortex). `sdlc knowledge bootstrap` installs the release the plugin pins (checksum-verified), wires it into Claude Code for your user (`gortex install`: MCP server, hooks in `consult-unlock` mode, skills) and tracks the project; every stage's first verdict says whether it is ready (`gortex.ready`), so Claude never has to work out which tool to use.
 - Each stage's Workflow agents share one Repomix context pack: the files the stage artifact names, one graph hop out, with secrets kept out. `plan accept` and `test review` build the pack themselves when it is missing or behind and report it; a pack never blocks a stage, except that `test review` refuses a changed file excluded as a secret.
 - Hooks keep it honest. After an edit, Claude is told which module concepts cover the file.
 - The git post-commit hook rebuilds the graph and refreshes the bundle; a Bash hook warns when either falls behind HEAD.
@@ -156,7 +156,8 @@ Runtime tools and skills the plugin installs or drives:
 
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) by Anthropic, the host for the commands, agents and hooks, and the [AI-native SDLC playbook](https://claude.com/blog/the-ai-native-sdlc-playbook) the six stages follow.
 - [tree-sitter](https://tree-sitter.github.io/) and its Rust, Python, JavaScript, TypeScript and Go grammars, which the code graph is parsed with.
-- [Graphify](https://github.com/Graphify-Labs/graphify) by Safi Shamsi and Graphify Labs, whose AST knowledge graph the plugin used up to 0.10; the built-in graph keeps its `graphify-out/graph.json` shape.
+- [Gortex](https://github.com/zzet/gortex) by Andrey Kumanyaev (Apache-2.0), the code-intelligence daemon Claude asks code questions, installed and wired by `sdlc knowledge bootstrap`.
+- [Graphify](https://github.com/Graphify-Labs/graphify) by Safi Shamsi and Graphify Labs, whose AST knowledge graph the plugin used up to 0.10.
 - [Open Knowledge Format](https://github.com/GoogleCloudPlatform/open-knowledge-format) v0.2 by Google Cloud, the bundle layout of `sdlc/knowledge/`; the articles by Udaykiran Estari on combining Graphify and OKF shaped the trust model and freshness checks.
 - [Archify](https://github.com/tt-a1i/archify) by tt-a1i, which renders the stage diagrams, installed through the [skills](https://www.npmjs.com/package/skills) CLI.
 - [GitHub CLI](https://cli.github.com/), used by the deploy and maintain stages.

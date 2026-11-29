@@ -1,7 +1,7 @@
 .claude/settings.local.json
 .claude/worktrees/
 .DS_Store
-graphify-out/
+.sdlc/
 # dogfood output lives on the `dogfood` branch, never on dev/main
 /sdlc/
 /docs/

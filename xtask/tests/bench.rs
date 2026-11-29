@@ -42,6 +42,6 @@ fn graph_build_within_post_commit_budget() {
     let dir = tempfile::tempdir().unwrap();
     let report = bench(&Runner::Bin(root.join("target/release/sdlc")), 5, EVENTS, dir.path()).unwrap();
     assert!(slower(&baseline, &report).is_empty(), "{:?}", slower(&baseline, &report));
-    let graph = std::fs::read_to_string(dir.path().join("fixture/graphify-out/graph.json")).expect("post-commit built the graph: the run measured real work");
+    let graph = std::fs::read_to_string(dir.path().join("fixture/.sdlc/graph.json")).expect("post-commit built the graph: the run measured real work");
     assert!(graph.contains("src_app_core_run"), "the graph names the fixture's code");
 }

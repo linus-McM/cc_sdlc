@@ -13,7 +13,7 @@ protected_paths = []        # globs Claude may never edit, e.g. "src/gen/**"
 test_globs = ["tests/**", "test_*.py", "*_test.py", "*.test.*", "*.spec.*"]
 
 [test]
-builtin_review = ["code-review", "security-review"]   # Claude Code skills `test review` needs a line for under review.md "## Built-in review"; [] turns the gate off
+builtin_review = ["code-review", "security-review", "gortex-pr-review"]   # skills `test review` needs a line for under review.md "## Built-in review" (a gortex-* skill only while [gortex] is on); [] turns the gate off
 
 [deploy]
 command = ""                # release command with {env}, e.g. "./deploy.sh {env}"; the pre-bash hook gates it
@@ -26,7 +26,7 @@ production = "gate"         # asks too, and only once the rollback is configured
 [checkpoint]
 enabled = true              # commit generated artifacts at each stage boundary; SDLC_CHECKPOINT=off also disables
 handover = true             # write sdlc/<slug>/HANDOVER.md at each stage boundary, so a fresh session can pick the feature up
-paths = [".sdlc.toml", ".graphifyignore", ".claude/settings.local.json"]   # committed alongside the SDLC home directory; git-ignored entries are skipped
+paths = [".sdlc.toml", ".claude/settings.local.json"]   # committed alongside the SDLC home directory; git-ignored entries are skipped
 
 [evals]
 threshold = 1.0             # minimum pass rate for `test evals`
@@ -47,7 +47,7 @@ pack_hops = 1               # graph hops from the stage's seed files (callers, c
 pack_base = "main"          # the test pack covers `git diff <pack_base>...HEAD`
 min_community_nodes = 3     # smaller code communities get no Module concept
 god_nodes = 10              # Hub concepts: the N most connected code nodes
-ignore = ["sdlc/*/references/", "sdlc/*/docs/", "sdlc/docs/", "sdlc/knowledge/", "graphify-out/", ".venv/"]   # left out of the code graph
+ignore = ["sdlc/*/references/", "sdlc/*/docs/", "sdlc/docs/", "sdlc/knowledge/", ".sdlc/", ".venv/"]   # left out of the code graph
 [knowledge.pack_stage_tokens]   # a lower budget for a stage whose agents need structure, not bodies; never raises pack_max_tokens, ignored when that is 0
 plan = 20000
 design = 30000
@@ -66,6 +66,14 @@ build = "workflow"
 test = "sequence"
 deploy = "lifecycle"
 maintain = "lifecycle"
+
+[gortex]
+enabled = true              # Gortex code intelligence for Claude: `knowledge bootstrap` installs the binary pinned in the plugin's bin/GORTEX_SHA256SUMS, wires it into Claude Code (`gortex install`) and tracks the project; SDLC_GORTEX=off also disables
+hook_mode = "consult-unlock" # `gortex install --hook-mode` when Claude Code has no Gortex hooks yet (deny, enrich, consult-unlock, nudge); existing hooks are never changed
+track = true                # `gortex track` the project from its primary checkout
+install_dir = "~/.local/bin" # where the downloaded binary goes when no gortex at the pinned version is on PATH
+[gortex.skill_overrides]    # merged into .claude/settings.local.json skillOverrides at session start, never over a value set there
+graphify = "user-invocable-only"   # Claude asks Gortex for code questions; /graphify still runs when typed
 
 [workflows]
 enabled = true              # stage Workflow scripts (sdlc:<name>); SDLC_WORKFLOWS=off also disables

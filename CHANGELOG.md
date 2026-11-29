@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.0
+
+Claude asks [Gortex](https://github.com/zzet/gortex) code questions, and the plugin installs it.
+
+- **Gortex installed and wired.** `sdlc knowledge bootstrap`, which stage commands already run when something is missing, gains three optional steps: `gortex` installs the release pinned in `plugin/bin/GORTEX_SHA256SUMS` (0.64.11) to `~/.local/bin`, only when its SHA-256 matches; `gortex_setup` runs `gortex install` for Claude Code with `--hook-mode consult-unlock --no-claude-md --no-telemetry --start` and leaves Gortex hooks you already have alone; `gortex_track` tracks the project from its primary checkout. A failed step is reported and nothing waits for it. `[gortex]` configures it; `[gortex] enabled = false` or `SDLC_GORTEX=off` turns it off.
+- **One tool per job.** Every stage's first verdict carries `gortex.ready`. Commands, agents and workflows send code questions to Gortex (Grep and Read until it is ready) and never call its turn-ending `explore` localize. The reviewer and verifier agents get `mcp__gortex__*`. Session start sets `skillOverrides` `graphify = "user-invocable-only"` in `.claude/settings.local.json` (never over a value you set), so Claude does not pick the Graphify skill for code questions; `/graphify` still runs when you type it.
+- **Third built-in review.** `[test] builtin_review` defaults to `["code-review", "security-review", "gortex-pr-review"]`; the gortex one counts only while `[gortex]` is on, and `- /gortex-pr-review: skipped, <why>` records a run that could not happen.
+- **The graph moved to `.sdlc/`.** `.sdlc/graph.json` and `.sdlc/packs/` replace `graphify-out/`; the directory ignores itself (`.gitignore` and `.ignore`), so no project `.gitignore` change is needed. The first build removes `graphify-out/graph.json` only when sdlc wrote it (Graphify writes the same stamp, so the old path could not tell them apart) and the old packs; another tool's files there stay.
+- **Graphify settings removed.** `.graphifyignore` is no longer a checkpoint path, `GRAPHIFY_SKIP_HOOK` is gone (`SDLC_SKIP_HOOK=1` remains), and bootstrap now reports a `gortex githook` post-commit block, which would run on every checkpoint commit, instead of Graphify's.
+- **Pin tooling.** `cargo run -p xtask -- gortex-pin <version>` writes `GORTEX_SHA256SUMS` from the release's `checksums.txt` and verifies its cosign signature when `cosign` is available; CI runs `gortex-pin --check` with cosign installed.
+
 ## 1.0.0
 
 The runtime is one Rust binary. Every gate, hook and mechanic that ran as Python under `uv run --no-project` now runs in `bin/sdlc`, with the same commands, the same JSON verdicts and the same artifacts, so an existing project keeps working with no migration step.
