@@ -398,7 +398,12 @@ struct Selection {
 fn select(ctx: &Ctx, feature: &Path, stage: &str, graph: &Value, hops: usize) -> Res<Selection> {
     let known = tracked(ctx);
     let (seed_files, unresolved) = seeds(ctx, feature, stage, Some(&known))?;
-    let selected = expand(graph, &seed_files, hops);
+    let mut selected = expand(graph, &seed_files, hops);
+    for file in crate::gortex::impact_files(ctx, &seed_files) {
+        if !selected.iter().any(|(f, _)| *f == file) {
+            selected.push((file, "gortex".into()));
+        }
+    }
     let names: Vec<String> = selected.iter().map(|(f, _)| f.clone()).collect();
     let (admitted, excluded) = admit(ctx, &names, Some(&known.into_iter().collect()));
     if !admitted.is_empty() {

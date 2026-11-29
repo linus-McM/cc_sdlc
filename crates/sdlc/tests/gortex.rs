@@ -209,3 +209,83 @@ fn skill_override_values_are_checked() {
     assert!(text.contains("on, name-only, user-invocable-only, off"), "{text}");
     assert!(!repo.path(".claude/settings.local.json").exists());
 }
+
+/// A repo whose project Gortex tracks (the fake names it `x`), with the feature's plan accepted and its planned file committed.
+fn tracked_with_plan() -> Repo {
+    let mut repo = Repo::new();
+    repo.gortex();
+    repo.accepted_plan();
+    repo.commit_files("feat", &[("src/feat.py", "def f():\n    return 1\n")]);
+    assert_eq!(repo.run(&["knowledge", "bootstrap"])["ok"], true);
+    repo
+}
+
+#[test]
+fn facts_are_skipped_until_gortex_is_ready() {
+    let repo = Repo::new();
+    assert_eq!(repo.run(&["knowledge", "facts", "build"]), json!({"ok": true, "skipped": "gortex disabled", "stage": "knowledge"}));
+    let mut untracked = Repo::new();
+    let tools = untracked.gortex();
+    tools.install("gortex", FAKE_GORTEX);
+    untracked.toml_config(&[("gortex", &[("track", json!(false))])]);
+    let out = untracked.run(&["knowledge", "facts", "build"]);
+    assert!(out["ok"] == true && out["skipped"].as_str().unwrap().contains("not tracked"), "{out}");
+    assert_eq!(untracked.run(&["knowledge", "facts", "lunch"])["ok"], false);
+}
+
+/// The mechanic asks Gortex a fixed set of questions per stage and writes the answers where the stage's workflow reads
+/// them: impact of each seed file (other repos' files dropped, the prefix stripped), and diff-wide risk at test.
+#[test]
+fn facts_per_stage_are_written_for_the_workflow() {
+    let repo = tracked_with_plan();
+    let sym = |file: &str, name: &str| json!({"file": file, "name": name, "kind": "function", "line": 1, "fan_in": 2, "reach_count": 3, "risk": "LOW", "centrality": 1.0});
+    let impact = json!({"symbols": [sym("x/src/feat.py", "f"), sym("x/src/caller.py", "g"), sym("other/elsewhere.py", "h")]});
+    std::fs::write(repo.ctx.home_dir().join("impact.json"), impact.to_string()).unwrap();
+    let out = repo.run(&["knowledge", "facts", "build"]);
+    assert_eq!((out["ok"].clone(), out["failed"].clone()), (json!(true), json!([])), "{out}");
+    assert!(out["path"].as_str().unwrap().ends_with(".sdlc/facts/feat/build.json"), "{out}");
+    let data = repo.json(".sdlc/facts/feat/build.json");
+    assert_eq!((data["stage"].clone(), data["head"].clone()), (json!("build"), json!(repo.head())));
+    let first = &data["facts"]["impact"][0];
+    assert_eq!((first["file"].clone(), first["dependents"].clone()), (json!("src/feat.py"), json!(["src/caller.py"])), "{data}");
+    assert_eq!(first["top"][0], json!({"name": "f", "kind": "function", "line": 1, "fan_in": 2, "reach_count": 3, "risk": "LOW"}));
+    assert!(
+        repo.gortex_calls().contains(r#"gortex analyze --kind impact --arg target={"file":"x/src/feat.py"} --limit 200 --format json"#),
+        "{}",
+        repo.gortex_calls()
+    );
+    let test = repo.run(&["knowledge", "facts", "test"]);
+    assert_eq!(test["ok"], true, "{test}");
+    let keys: Vec<String> = repo.json(".sdlc/facts/feat/test.json")["facts"].as_object().unwrap().keys().cloned().collect();
+    assert_eq!(keys, ["pr_risk", "contracts", "audit_agent_config"], "in the order they were asked");
+    assert!(repo.gortex_calls().contains("gortex call pr_risk --arg base=main --format json"));
+}
+
+#[test]
+fn a_failing_gortex_call_is_recorded_not_fatal() {
+    let repo = tracked_with_plan();
+    std::fs::write(repo.ctx.home_dir().join("fail-contracts"), "").unwrap();
+    let out = repo.run(&["knowledge", "facts", "test"]);
+    assert_eq!((out["ok"].clone(), out["failed"].clone()), (json!(true), json!(["contracts"])), "{out}");
+    assert!(repo.json(".sdlc/facts/feat/test.json")["facts"]["contracts"]["error"].as_str().unwrap().contains("contracts failed"));
+}
+
+/// Real impact answers run far past the per-fact cap: the summary is built from the whole answer, and a first `hotspots`
+/// call that finds the analysis still running is asked once more after the delay Gortex names.
+#[test]
+fn large_impact_answers_are_summarised_and_pending_analysis_is_retried() {
+    let repo = tracked_with_plan();
+    let filler: Vec<Value> =
+        (0..400).map(|i| json!({"file": "x/src/feat.py", "name": format!("s{i}"), "kind": "function", "line": i, "note": "x".repeat(80)})).collect();
+    let mut symbols = filler;
+    symbols.push(json!({"file": "x/src/far.py", "name": "far"}));
+    std::fs::write(repo.ctx.home_dir().join("impact.json"), json!({"symbols": symbols}).to_string()).unwrap();
+    let out = repo.run(&["knowledge", "facts", "build"]);
+    assert_eq!(out["failed"], json!([]), "{out}");
+    let data = repo.json(".sdlc/facts/feat/build.json");
+    assert_eq!(data["facts"]["impact"][0]["dependents"], json!(["src/far.py"]), "{data}");
+    std::fs::write(repo.ctx.home_dir().join("pending"), "").unwrap();
+    let plan = repo.run(&["knowledge", "facts", "plan"]);
+    assert_eq!(plan["failed"], json!([]), "{plan}");
+    assert_eq!(repo.json(".sdlc/facts/feat/plan.json")["facts"]["hotspots"], json!({"hotspots": [{"name": "hot"}]}));
+}

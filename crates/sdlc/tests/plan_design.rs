@@ -267,6 +267,7 @@ fn every_python_command_is_dispatched() {
         &["knowledge", "check"],
         &["knowledge", "unhook"],
         &["knowledge", "pack", "plan", "--max-tokens", "10"],
+        &["knowledge", "facts", "build", "--slug", "x"],
         &["workflows", "list"],
         &["workflows", "env"],
         &["workflows", "gate", "plan"],

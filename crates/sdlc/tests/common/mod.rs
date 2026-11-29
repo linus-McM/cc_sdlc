@@ -337,7 +337,8 @@ pub fn seed_sources(repo: &Repo) {
 
 /// The fake `gortex`: calls go to $HOME/gortex.log; `version` prints the version in a `gortex.version` file beside it
 /// (else 0.64.11); `install` writes settings.json with one hook in the requested mode; `track` and `repos --json` keep the
-/// tracked paths in $HOME/tracked.
+/// tracked paths in $HOME/tracked; `analyze --kind impact` prints $HOME/impact.json (else no symbols), `analyze` of any other
+/// kind an empty list, and `call <tool>` `{"tool": <tool>}` unless $HOME/fail-<tool> exists.
 pub const FAKE_GORTEX: &str = r#"#!/bin/sh
 echo "gortex $*" >> "$HOME/gortex.log"
 case "$1" in
@@ -352,6 +353,14 @@ case "$1" in
     [ -f "$HOME/tracked" ] && while read -r P; do printf '%s{"name": "x", "path": "%s"}' "$SEP" "$P"; SEP=,; done < "$HOME/tracked"
     echo ']' ;;
   track) echo "$2" >> "$HOME/tracked"; echo "tracked $2" ;;
+  analyze)
+    case "$*" in
+      *"--kind impact"*) cat "$HOME/impact.json" 2>/dev/null || echo '{"symbols": []}' ;;
+      *) if [ -f "$HOME/pending" ]; then rm "$HOME/pending"; echo '{"hotspots": [], "status": "analysis_pending", "retry_after_seconds": 1}'; else echo '{"hotspots": [{"name": "hot"}]}'; fi ;;
+    esac ;;
+  call)
+    [ -f "$HOME/fail-$2" ] && { echo "Error: $2 failed" >&2; exit 1; }
+    printf '{"tool": "%s"}\n' "$2" ;;
   *) echo "fake gortex: $*" >&2; exit 1 ;;
 esac
 "#;
