@@ -83,9 +83,18 @@ fn candidates(ctx: &Ctx, conf: &Value) -> Vec<(PathBuf, String)> {
     found.into_iter().filter_map(|p| version_of(ctx, &p).map(|v| (p, v))).collect()
 }
 
-/// The gortex to run: the first at the pinned version or newer, else the first that runs at all.
+/// The gortex to run: the only one there is, or of several the first at the pinned version or newer, else the first that
+/// runs. Versions are asked for only when there is a choice to make.
 pub fn binary(ctx: &Ctx) -> Option<PathBuf> {
     let conf = conf(ctx).ok()?;
+    let local = install_dir(ctx, &conf).join("gortex");
+    let mut paths: Vec<PathBuf> = project::which(ctx, "gortex").into_iter().collect();
+    if local.is_file() && !paths.contains(&local) {
+        paths.push(local);
+    }
+    if paths.len() < 2 {
+        return paths.pop();
+    }
     let found = candidates(ctx, &conf);
     let want = asset().and_then(|a| pinned(ctx, &a).ok()).map(|(v, _)| v);
     found.iter().find(|(_, v)| want.as_deref().is_none_or(|w| at_least(v, w))).or(found.first()).map(|(p, _)| p.clone())
@@ -259,6 +268,36 @@ pub fn install_track(ctx: &Ctx, _: &Value) -> Step<String> {
     let root = primary_root(ctx).to_string_lossy().into_owned();
     crate::knowledge::ran(ctx, &[&bin.to_string_lossy(), "track", &root], || tracked(ctx, &bin))?;
     Ok(format!("tracked {root}"))
+}
+
+// --- session start: skills that compete with Gortex ---
+
+pub const SKILL_STATES: &[&str] = &["on", "name-only", "user-invocable-only", "off"];
+
+/// Merge `[gortex.skill_overrides]` into the local settings' `skillOverrides`, never over a value the user set; the session
+/// note, or None when nothing was written or Gortex is off.
+pub fn skill_note(ctx: &Ctx) -> Option<String> {
+    let outcome = (|| -> Res<Vec<String>> {
+        if !enabled(ctx)? || !ctx.root.join(project::CONFIG_NAME).exists() {
+            return Ok(vec![]);
+        }
+        let wanted: Vec<(String, Value)> =
+            conf(ctx)?.get("skill_overrides").and_then(Value::as_object).into_iter().flatten().map(|(k, v)| (k.clone(), v.clone())).collect();
+        if let Some((name, state)) = wanted.iter().find(|(_, v)| !v.as_str().is_some_and(|s| SKILL_STATES.contains(&s))) {
+            return project::fail(format!("[gortex.skill_overrides] {name} = {state} is not one of {}", SKILL_STATES.join(", ")));
+        }
+        let (merged, written, _) = crate::workflows::merge_settings(ctx, "skillOverrides", &wanted)?;
+        Ok(written.iter().map(|k| format!("{k}={}", crate::pyjson::str_of(&merged[k]))).collect())
+    })();
+    match outcome {
+        Ok(written) if written.is_empty() => None,
+        Ok(written) => Some(format!(
+            "sdlc gortex: set skillOverrides {} in {} so Claude asks Gortex for code questions (a skill set to user-invocable-only still runs when you type it).",
+            written.join(", "),
+            crate::workflows::SETTINGS
+        )),
+        Err(b) => Some(format!("sdlc gortex: {}.", b.verdict["reason"].as_str().unwrap_or(""))),
+    }
 }
 
 // --- what the stages and `knowledge status` report ---

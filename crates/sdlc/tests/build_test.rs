@@ -425,5 +425,25 @@ fn review_waits_for_the_builtin_review_record() {
 fn builtin_review_default_config() {
     let repo = Repo::new();
     repo.run(&["plan", "new", "Feat"]);
-    assert!(repo.read(".sdlc.toml").contains("[test]\nbuiltin_review = [\"code-review\", \"security-review\"]"), "{}", repo.read(".sdlc.toml"));
+    assert!(
+        repo.read(".sdlc.toml").contains("[test]\nbuiltin_review = [\"code-review\", \"security-review\", \"gortex-pr-review\"]"),
+        "{}",
+        repo.read(".sdlc.toml")
+    );
+}
+
+/// The Gortex review is part of the gate only while Gortex is on; off (here SDLC_GORTEX=off), the two Claude Code reviews suffice.
+#[test]
+fn gortex_review_is_required_only_while_gortex_is_on() {
+    let mut repo = Repo::new();
+    repo.on("SDLC_BUILTIN_REVIEW");
+    repo.accepted_plan();
+    let review = "sdlc/feat/review.md";
+    repo.write(review, &format!("{REVIEW_OK}\n## Built-in review\n- /code-review high: none\n- /security-review: none\n"));
+    assert_eq!(repo.run(&["test", "review"])["ok"], true, "gortex off: not asked for");
+    repo.on("SDLC_GORTEX");
+    let out = repo.run(&["test", "review"]);
+    assert_eq!((out["ok"].clone(), out["missing"].clone()), (json!(false), json!(["/gortex-pr-review"])), "{out}");
+    repo.write(review, &(repo.read(review) + "- /gortex-pr-review: skipped, gortex.ready was false\n"));
+    assert_eq!(repo.run(&["test", "review"])["ok"], true);
 }

@@ -112,12 +112,12 @@ fn git(args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// Hits that are not a call: the old graph directory the graph module retires, the recorded Python baseline, and the code
-/// graph's support for parsing a project's Python sources.
+/// Hits that are not a call: the old graph directory the graph module retires, the recorded Python baseline, the code
+/// graph's support for parsing a project's Python sources, and the skill override that keeps Claude from choosing Graphify.
 fn allowed(line: &str) -> bool {
     let word = regex::Regex::new(r"\b(uv|uvx|python3?|graphify|bandit)\b").unwrap();
     let stripped = line.replace("graphify-out", "").replace("bench-python", "").replace("tree-sitter-python", "");
-    !word.is_match(&stripped) || line.starts_with("crates/sdlc/src/graph.rs:")
+    !word.is_match(&stripped) || line.starts_with("crates/sdlc/src/graph.rs:") || line.contains("\"user-invocable-only\"")
 }
 
 #[test]

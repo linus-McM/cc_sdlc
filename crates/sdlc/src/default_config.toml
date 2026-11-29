@@ -13,7 +13,7 @@ protected_paths = []        # globs Claude may never edit, e.g. "src/gen/**"
 test_globs = ["tests/**", "test_*.py", "*_test.py", "*.test.*", "*.spec.*"]
 
 [test]
-builtin_review = ["code-review", "security-review"]   # Claude Code skills `test review` needs a line for under review.md "## Built-in review"; [] turns the gate off
+builtin_review = ["code-review", "security-review", "gortex-pr-review"]   # skills `test review` needs a line for under review.md "## Built-in review" (a gortex-* skill only while [gortex] is on); [] turns the gate off
 
 [deploy]
 command = ""                # release command with {env}, e.g. "./deploy.sh {env}"; the pre-bash hook gates it
@@ -72,6 +72,8 @@ enabled = true              # Gortex code intelligence for Claude: `knowledge bo
 hook_mode = "consult-unlock" # `gortex install --hook-mode` when Claude Code has no Gortex hooks yet (deny, enrich, consult-unlock, nudge); existing hooks are never changed
 track = true                # `gortex track` the project from its primary checkout
 install_dir = "~/.local/bin" # where the downloaded binary goes when no gortex at the pinned version is on PATH
+[gortex.skill_overrides]    # merged into .claude/settings.local.json skillOverrides at session start, never over a value set there
+graphify = "user-invocable-only"   # Claude asks Gortex for code questions; /graphify still runs when typed
 
 [workflows]
 enabled = true              # stage Workflow scripts (sdlc:<name>); SDLC_WORKFLOWS=off also disables

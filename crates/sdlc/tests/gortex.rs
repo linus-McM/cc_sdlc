@@ -17,7 +17,10 @@ const STEPS: [&str; 3] = ["gortex", "gortex_setup", "gortex_track"];
 fn config_defaults() {
     let repo = Repo::new();
     let conf = sdlc::project::config(&repo.ctx).unwrap()["gortex"].clone();
-    assert_eq!(conf, json!({"enabled": true, "hook_mode": "consult-unlock", "track": true, "install_dir": "~/.local/bin"}));
+    assert_eq!(
+        conf,
+        json!({"enabled": true, "hook_mode": "consult-unlock", "track": true, "install_dir": "~/.local/bin", "skill_overrides": {"graphify": "user-invocable-only"}})
+    );
 }
 
 #[test]
@@ -175,4 +178,34 @@ fn status_notes_committable_project_hooks() {
     repo.write(".gitignore", ".claude/settings.local.json\n");
     let status = repo.run(&["knowledge", "status"]);
     assert!(!status["notes"].to_string().contains("gortex init --no-hooks"), "{status}");
+}
+
+/// Session start keeps a skill that competes with Gortex from being chosen by Claude (`/graphify` still works when typed):
+/// [gortex.skill_overrides] goes into .claude/settings.local.json once, and a value the user set there is kept.
+#[test]
+fn session_start_sets_skill_overrides_once() {
+    let mut repo = Repo::new();
+    repo.gortex();
+    repo.write(".sdlc.toml", "");
+    let out = sdlc::hooks::session_start(&json!({"cwd": repo.root}), &repo.ctx).unwrap().unwrap();
+    let text = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(text.contains("skillOverrides") && text.contains("graphify"), "{text}");
+    assert_eq!(repo.json(".claude/settings.local.json")["skillOverrides"], json!({"graphify": "user-invocable-only"}));
+    let again = sdlc::hooks::session_start(&json!({"cwd": repo.root}), &repo.ctx).unwrap().map(|v| v.to_string()).unwrap_or_default();
+    assert!(!again.contains("skillOverrides"), "{again}");
+    repo.write(".claude/settings.local.json", &json!({"skillOverrides": {"graphify": "on"}, "env": {"X": "1"}}).to_string());
+    sdlc::hooks::session_start(&json!({"cwd": repo.root}), &repo.ctx).unwrap();
+    let data = repo.json(".claude/settings.local.json");
+    assert_eq!((data["skillOverrides"]["graphify"].clone(), data["env"]["X"].clone()), (json!("on"), json!("1")));
+}
+
+#[test]
+fn skill_override_values_are_checked() {
+    let mut repo = Repo::new();
+    repo.gortex();
+    repo.toml_config(&[("gortex.skill_overrides", &[("graphify", json!("loud"))])]);
+    let out = sdlc::hooks::session_start(&json!({"cwd": repo.root}), &repo.ctx).unwrap().unwrap();
+    let text = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(text.contains("on, name-only, user-invocable-only, off"), "{text}");
+    assert!(!repo.path(".claude/settings.local.json").exists());
 }

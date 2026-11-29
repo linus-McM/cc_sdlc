@@ -66,33 +66,44 @@ pub fn env(ctx: &Ctx) -> Res {
     if !bad.is_empty() {
         return fail(format!("[workflows.env] may only set CLAUDE_CODE_WORKFLOW* variables; refused: {}", bad.join(", ")));
     }
-    let path = ctx.root.join(SETTINGS);
-    let data = project::read_json(&path, json!({}))?;
-    let current = match data.as_object().map(|d| d.get("env").cloned().unwrap_or_else(|| json!({}))) {
-        Some(Value::Object(env)) => env,
-        _ => {
-            let names: Vec<&str> = wanted.iter().map(|(k, _)| k.as_str()).collect();
-            return fail_with(
-                format!("{SETTINGS} is not a JSON object with an `env` object; fix it or set {} yourself", names.join(", ")),
-                json!({"path": path}),
-            );
-        }
-    };
-    let mut merged: Map<String, Value> = wanted.iter().map(|(k, v)| (k.clone(), Value::from(v.clone()))).collect();
-    merged.extend(current.clone());
-    let written: Vec<&str> = wanted.iter().filter(|(k, _)| !current.contains_key(k)).map(|(k, _)| k.as_str()).collect();
-    let kept: Vec<&str> = wanted.iter().filter(|(k, v)| current.get(k).is_some_and(|c| crate::pyjson::str_of(c) != *v)).map(|(k, _)| k.as_str()).collect();
-    if !written.is_empty() {
-        let mut out = data.as_object().cloned().unwrap_or_default();
-        out.insert("env".into(), Value::Object(merged.clone()));
-        project::write_json(&path, &Value::Object(out))?;
-    }
+    let as_values: Vec<(String, Value)> = wanted.iter().map(|(k, v)| (k.clone(), Value::from(v.clone()))).collect();
+    let (merged, written, kept) = merge_settings(ctx, "env", &as_values)?;
     export(ctx, &wanted.iter().map(|(k, _)| (k.clone(), crate::pyjson::str_of(&merged[k]))).collect::<Vec<_>>())?;
     let mut result = verdict(json!({"ok": true, "settings": SETTINGS, "written": written, "kept": kept}));
     if !written.is_empty() {
         result.insert("next".into(), "restart Claude Code so the new env reaches the Workflow tool".into());
     }
     Ok(result)
+}
+
+/// A settings merge: the merged object, the keys written and the keys the user set to something else.
+pub type Merged = (Map<String, Value>, Vec<String>, Vec<String>);
+
+/// Add `wanted` under `key` of the local settings where the user has no value; the file is written only when a key is added.
+pub fn merge_settings(ctx: &Ctx, key: &str, wanted: &[(String, Value)]) -> Res<Merged> {
+    let path = ctx.root.join(SETTINGS);
+    let data = project::read_json(&path, json!({}))?;
+    let current = match data.as_object().map(|d| d.get(key).cloned().unwrap_or_else(|| json!({}))) {
+        Some(Value::Object(found)) => found,
+        _ => {
+            let names: Vec<&str> = wanted.iter().map(|(k, _)| k.as_str()).collect();
+            return fail_with(
+                format!("{SETTINGS} is not a JSON object with an `{key}` object; fix it or set {} yourself", names.join(", ")),
+                json!({"path": path}),
+            );
+        }
+    };
+    let mut merged: Map<String, Value> = wanted.iter().cloned().collect();
+    merged.extend(current.clone());
+    let written: Vec<String> = wanted.iter().filter(|(k, _)| !current.contains_key(k)).map(|(k, _)| k.clone()).collect();
+    let text = |v: &Value| crate::pyjson::str_of(v);
+    let kept: Vec<String> = wanted.iter().filter(|(k, v)| current.get(k).is_some_and(|c| text(c) != text(v))).map(|(k, _)| k.clone()).collect();
+    if !written.is_empty() {
+        let mut out = data.as_object().cloned().unwrap_or_default();
+        out.insert(key.into(), Value::Object(merged.clone()));
+        project::write_json(&path, &Value::Object(out))?;
+    }
+    Ok((merged, written, kept))
 }
 
 /// Append `export K=V` lines to the SessionStart env file, once each, so this session's Bash sees them.

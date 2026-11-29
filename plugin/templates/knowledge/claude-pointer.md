@@ -1,3 +1,3 @@
 <!-- sdlc-knowledge-start -->
-Knowledge base: read `{bundle}/index.md` first; for call-graph questions read `graphify-out/graph.json` (nodes are definitions with their file and community; `calls` and `imports` links are parsed from the code).
+Knowledge base: read `{bundle}/index.md` first. Code questions (definitions, callers, blast radius): use the Gortex MCP tools (`search`, `read`, `relations`, `analyze`), else Grep and Read.
 <!-- sdlc-knowledge-end -->
