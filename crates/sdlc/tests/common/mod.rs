@@ -344,8 +344,8 @@ impl Repo {
 
     /// The fixture code graph (19 nodes, 5 communities) stamped at HEAD, as the old Graphify fake wrote it.
     pub fn place_graph(&self) {
-        let fixture = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/graphify-graph.json")).unwrap();
-        self.write("graphify-out/graph.json", &fixture.replace("__COMMIT__", &self.git(&["rev-parse", "HEAD"])));
+        let fixture = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/node-link-graph.json")).unwrap();
+        self.write(".sdlc/graph.json", &fixture.replace("__COMMIT__", &self.git(&["rev-parse", "HEAD"])));
     }
 
     pub fn commit_all(&self, message: &str) {

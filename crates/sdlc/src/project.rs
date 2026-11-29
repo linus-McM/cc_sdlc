@@ -475,6 +475,18 @@ fn msg(e: &serde_json::Error) -> String {
 }
 
 /// Written to a sibling temp file, then renamed into place: a reader never sees half a file.
+/// `dir`, created with a `*` .gitignore (git) and .ignore (Gortex, ripgrep) on first use, so nothing in it is committed,
+/// indexed or searched.
+pub fn private_dir(dir: &Path) -> Res<()> {
+    for name in [".gitignore", ".ignore"] {
+        let path = dir.join(name);
+        if !path.exists() {
+            write_text(&path, "*\n")?;
+        }
+    }
+    Ok(())
+}
+
 pub fn write_json(path: &Path, data: &Value) -> Res<()> {
     write_whole(path, &(pyjson::dumps_pretty(data) + "\n"))
 }

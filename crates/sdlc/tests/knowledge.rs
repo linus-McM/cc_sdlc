@@ -50,7 +50,7 @@ fn refreshed() -> (Repo, common::FakeTools) {
 }
 
 const STEP_NAMES: [&str; 6] = ["archify", "hooks", "graph", "repomix", "bundle", "claude_md"];
-const GRAPHIFY_BLOCK: &str = "#!/bin/sh\n# graphify-hook-start\necho graphify\n# graphify-hook-end\n";
+const GORTEX_BLOCK: &str = "#!/bin/sh\n# gortex-managed:post-commit:begin\ngortex wiki .\n# gortex-managed:post-commit:end\n";
 const LEGACY_BLOCK: &str = "# sdlc-knowledge-start\n# Regenerates the OKF bundle after Graphify's rebuild. Installed by: sdlc knowledge bootstrap\n[ \"${GRAPHIFY_SKIP_HOOK:-0}\" = \"1\" ] && exit 0\ncommand -v uv >/dev/null 2>&1 || exit 0\n(\n  uv run --no-project \"/old/plugin/0.10.2/scripts/sdlc.py\" knowledge refresh\n) >>\"$HOME/.cache/sdlc-knowledge.log\" 2>&1 &\n# sdlc-knowledge-end\n";
 
 #[test]
@@ -61,7 +61,7 @@ fn defaults_and_disabled_verdicts() {
         conf,
         json!({"enabled": true, "auto_install": false, "bundle": "sdlc/knowledge", "claude_md_pointer": true, "clean_every": 5, "max_behind": 1, "stale_after_days": 14,
                "pack_max_tokens": 60000, "pack_hops": 1, "pack_base": "main", "min_community_nodes": 3, "god_nodes": 10,
-               "ignore": ["sdlc/*/references/", "sdlc/*/docs/", "sdlc/docs/", "sdlc/knowledge/", "graphify-out/", ".venv/"], "pack_stage_tokens": {"plan": 20000, "design": 30000}})
+               "ignore": ["sdlc/*/references/", "sdlc/*/docs/", "sdlc/docs/", "sdlc/knowledge/", ".sdlc/", ".venv/"], "pack_stage_tokens": {"plan": 20000, "design": 30000}})
     );
     for action in ["bootstrap", "status", "refresh", "check", "unhook"] {
         assert_eq!(repo.run(&["knowledge", action]), json!({"ok": true, "skipped": "knowledge disabled", "stage": "knowledge"}));
@@ -115,7 +115,7 @@ fn bootstrap_installs_in_order_and_reports_steps() {
             .collect();
     assert_eq!(states(&out), want);
     assert_eq!(step(&out, "archify")["detail"], "docs disabled");
-    assert!(repo.path("graphify-out/graph.json").exists() && !repo.path(".graphifyignore").exists());
+    assert!(repo.path(".sdlc/graph.json").exists() && !repo.path("graphify-out").exists());
     assert!(repo.path("sdlc/knowledge/index.md").exists() && repo.path("sdlc/knowledge/log.md").exists());
     let claude_md = repo.read("CLAUDE.md");
     assert_eq!(claude_md.matches("<!-- sdlc-knowledge-start -->").count(), 1);
@@ -154,12 +154,12 @@ fn hook_block_idempotent_and_removable() {
     let mut repo = Repo::new();
     repo.knowledge();
     let hook = repo.path(".git/hooks/post-commit");
-    repo.write(".git/hooks/post-commit", GRAPHIFY_BLOCK);
+    repo.write(".git/hooks/post-commit", GORTEX_BLOCK);
     assert_eq!(k::install_hook(&repo.ctx).unwrap()["ok"], true);
     assert_eq!(k::install_hook(&repo.ctx).unwrap()["ok"], true);
     let text = repo.read(".git/hooks/post-commit");
     assert_eq!((text.matches("# sdlc-knowledge-start").count(), text.matches("# sdlc-knowledge-end").count()), (1, 1));
-    assert!(text.find("# graphify-hook-end").unwrap() < text.find("# sdlc-knowledge-start").unwrap());
+    assert!(text.find("# gortex-managed:post-commit:end").unwrap() < text.find("# sdlc-knowledge-start").unwrap());
     let ours = text.split("# sdlc-knowledge-start").nth(1).unwrap();
     let plugin = common::plugin_dir();
     assert!(ours.contains(&format!("\"{}/bin/sdlc\" hook post-commit", plugin.display())), "{ours}");
@@ -168,7 +168,7 @@ fn hook_block_idempotent_and_removable() {
     use std::os::unix::fs::PermissionsExt;
     assert!(std::fs::metadata(&hook).unwrap().permissions().mode() & 0o111 != 0);
     assert_eq!(repo.run(&["knowledge", "unhook"])["removed"], true);
-    assert_eq!(repo.read(".git/hooks/post-commit"), GRAPHIFY_BLOCK);
+    assert_eq!(repo.read(".git/hooks/post-commit"), GORTEX_BLOCK);
     std::fs::remove_file(&hook).unwrap();
     k::install_hook(&repo.ctx).unwrap();
     assert!(repo.read(".git/hooks/post-commit").starts_with("#!/bin/sh\n"));
@@ -190,25 +190,25 @@ fn rewrites_legacy_post_commit_block() {
 fn unhook_removes_legacy_and_new_block() {
     let mut repo = Repo::new();
     repo.knowledge();
-    repo.write(".git/hooks/post-commit", &format!("{GRAPHIFY_BLOCK}{LEGACY_BLOCK}"));
+    repo.write(".git/hooks/post-commit", &format!("{GORTEX_BLOCK}{LEGACY_BLOCK}"));
     let out = repo.run(&["knowledge", "unhook"]);
     assert_eq!(out["removed"], true);
-    assert_eq!(repo.read(".git/hooks/post-commit"), GRAPHIFY_BLOCK);
+    assert_eq!(repo.read(".git/hooks/post-commit"), GORTEX_BLOCK);
     k::install_hook(&repo.ctx).unwrap();
     assert_eq!(repo.run(&["knowledge", "unhook"])["removed"], true);
-    assert_eq!(repo.read(".git/hooks/post-commit"), GRAPHIFY_BLOCK);
+    assert_eq!(repo.read(".git/hooks/post-commit"), GORTEX_BLOCK);
     assert_eq!(repo.run(&["knowledge", "unhook"])["removed"], false);
 }
 
 #[test]
-fn graphify_block_reported_inert() {
+fn gortex_githook_block_reported() {
     let mut repo = Repo::new();
     repo.knowledge();
-    repo.write(".git/hooks/post-commit", GRAPHIFY_BLOCK);
+    repo.write(".git/hooks/post-commit", GORTEX_BLOCK);
     let out = repo.run(&["knowledge", "bootstrap"]);
-    assert!(step(&out, "hooks")["detail"].as_str().unwrap().contains("`graphify hook uninstall`"), "{out}");
-    let quiet = Repo::new();
-    let _ = quiet;
+    assert!(step(&out, "hooks")["detail"].as_str().unwrap().contains("`gortex githook uninstall post-commit`"), "{out}");
+    let again = repo.run(&["knowledge", "bootstrap"]);
+    assert!(step(&again, "hooks")["detail"].as_str().unwrap().contains("`gortex githook uninstall post-commit`"), "{again}");
 }
 
 #[test]
@@ -519,7 +519,7 @@ fn status_reports_behind_and_clean_cadence() {
     );
     let out = repo.run(&["knowledge", "refresh"]);
     assert_eq!(out["rebuild"], "clean");
-    assert_eq!(sdlc::graph::built_at(&repo.read("graphify-out/graph.json")), Some(repo.head()), "the refresh rebuilt the graph at HEAD");
+    assert_eq!(sdlc::graph::built_at(&repo.read(".sdlc/graph.json")), Some(repo.head()), "the refresh rebuilt the graph at HEAD");
     let state = repo.json("sdlc/knowledge/.state.json");
     assert_eq!((state["updates"].clone(), state["commit"].clone()), (json!(1), json!(repo.head())));
     let out = repo.run(&["knowledge", "status"]);
@@ -713,13 +713,13 @@ fn feature_concept_lists_documents() {
 #[test]
 fn refresh_accepts_a_node_whose_source_location_is_null() {
     let (repo, _) = refreshed();
-    let mut graph = repo.json("graphify-out/graph.json");
+    let mut graph = repo.json(".sdlc/graph.json");
     for n in graph["nodes"].as_array_mut().unwrap() {
         if n["id"] == "src_app_core_stop" {
             n["source_location"] = Value::Null;
         }
     }
-    repo.write("graphify-out/graph.json", &graph.to_string());
+    repo.write(".sdlc/graph.json", &graph.to_string());
     assert_eq!(repo.run(&["knowledge", "refresh"])["ok"], true);
     let page = repo.read("sdlc/knowledge/modules/core-py.md");
     assert!(page.contains("stop() (src/app/core.py)") && !page.contains("None"));
@@ -782,7 +782,7 @@ fn post_commit_rules_run_in_binary() {
     let code = repo.head();
     k::post_commit(&repo.ctx).unwrap();
     assert!(repo.git(&["log", "-1", "--format=%s"]).starts_with("knowledge: refresh — sdlc/knowledge"));
-    assert_eq!(sdlc::graph::built_at(&repo.read("graphify-out/graph.json")), Some(code.clone()));
+    assert_eq!(sdlc::graph::built_at(&repo.read(".sdlc/graph.json")), Some(code.clone()));
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(text.contains("[sdlc knowledge]") && text.contains("refresh after"), "{text}");
     assert!(!k::superseded(&repo.ctx, &code), "the commit that ran is the pending one");

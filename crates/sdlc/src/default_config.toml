@@ -26,7 +26,7 @@ production = "gate"         # asks too, and only once the rollback is configured
 [checkpoint]
 enabled = true              # commit generated artifacts at each stage boundary; SDLC_CHECKPOINT=off also disables
 handover = true             # write sdlc/<slug>/HANDOVER.md at each stage boundary, so a fresh session can pick the feature up
-paths = [".sdlc.toml", ".graphifyignore", ".claude/settings.local.json"]   # committed alongside the SDLC home directory; git-ignored entries are skipped
+paths = [".sdlc.toml", ".claude/settings.local.json"]   # committed alongside the SDLC home directory; git-ignored entries are skipped
 
 [evals]
 threshold = 1.0             # minimum pass rate for `test evals`
@@ -47,7 +47,7 @@ pack_hops = 1               # graph hops from the stage's seed files (callers, c
 pack_base = "main"          # the test pack covers `git diff <pack_base>...HEAD`
 min_community_nodes = 3     # smaller code communities get no Module concept
 god_nodes = 10              # Hub concepts: the N most connected code nodes
-ignore = ["sdlc/*/references/", "sdlc/*/docs/", "sdlc/docs/", "sdlc/knowledge/", "graphify-out/", ".venv/"]   # left out of the code graph
+ignore = ["sdlc/*/references/", "sdlc/*/docs/", "sdlc/docs/", "sdlc/knowledge/", ".sdlc/", ".venv/"]   # left out of the code graph
 [knowledge.pack_stage_tokens]   # a lower budget for a stage whose agents need structure, not bodies; never raises pack_max_tokens, ignored when that is 0
 plan = 20000
 design = 30000
