@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.2.0
+
+- **Gortex facts for every stage.** `sdlc knowledge facts <stage>` asks Gortex a fixed set of questions about the stage's files and writes the answers to `.sdlc/facts/<slug>/<stage>.json`; each command runs it before its workflow step and passes the file as `facts`, and every workflow reads it as data before the code:
+  - plan: impact of each seed file, and hotspots;
+  - design: impact of each seed file, and contract mismatches;
+  - build: impact of each planned file;
+  - test: risk of the branch diff, contract mismatches, and stale names in agent config;
+  - deploy: risk of the diff, and suggested reviewers;
+  - maintain: hotspots.
+
+  Failed calls are recorded, never fatal; it is skipped until Gortex is ready.
+- **Packs add Gortex's impact closure.** The files that depend on a pack's seeds per Gortex join the graph hop, tagged `gortex`. On this repo the union found 88% of the files that reference a seed, against 71% for the graph alone (`reports/gortex-integration.md`).
+- **Real-install check in CI.** `cargo run -p xtask -- gortex-smoke` installs Gortex into a throwaway HOME the way a first stage command does; CI runs it on Linux x86_64, Linux arm64 and macOS.
+- **CI on Node 24.** `actions/checkout@v7`, `cache@v6`, `setup-node@v7`, `upload-artifact@v7`, `download-artifact@v8` and `sigstore/cosign-installer@v4`.
+
 ## 1.1.0
 
 Claude asks [Gortex](https://github.com/zzet/gortex) code questions, and the plugin installs it.

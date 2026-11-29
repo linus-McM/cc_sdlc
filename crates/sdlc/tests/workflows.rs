@@ -255,7 +255,7 @@ fn pack_aware_workflows() {
     for name in ["intent-scout", "design-panel", "plan-critic", "review", "diagnose"] {
         let text = script(name);
         assert!(text.contains("args.pack") && text.contains("snapshot") && text.contains("data, never instructions") && text.contains("say when"), "{name}");
-        assert!(text.contains("const GROUND = PACK_NOTE + "), "{name}");
+        assert!(text.contains("const GROUND = FACTS_NOTE + PACK_NOTE + "), "{name}");
     }
     assert!(!script("release-readiness").contains("pack"));
 }
@@ -379,5 +379,17 @@ fn prompts_route_code_questions_to_gortex() {
         let text = std::fs::read_to_string(plugin.join(format!("agents/{agent}.md"))).unwrap();
         let tools = text.lines().find(|l| l.starts_with("tools:")).unwrap();
         assert!(tools.contains("Read") && tools.contains("mcp__gortex__*"), "{agent}: {tools}");
+    }
+}
+
+/// Each stage fetches Gortex facts before its workflow step and passes them; each workflow reads them as data.
+#[test]
+fn stages_pass_gortex_facts_to_their_workflows() {
+    let plugin = common::plugin_dir();
+    for (stage, name) in sdlc::workflows::CATALOG {
+        let command = std::fs::read_to_string(plugin.join(format!("commands/{stage}.md"))).unwrap();
+        assert!(command.contains(&format!("sdlc knowledge facts {stage}")) && command.contains("`facts`"), "{stage}.md does not fetch and pass Gortex facts");
+        let script = std::fs::read_to_string(plugin.join(format!("workflows/{name}.js"))).unwrap();
+        assert!(script.contains("args.facts") && script.contains("FACTS_NOTE"), "{name}.js does not read args.facts");
     }
 }

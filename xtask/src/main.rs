@@ -1,4 +1,4 @@
-//! `cargo run -p xtask -- <task>`: gen-launcher, bump, gortex-pin, parity, bench-hooks.
+//! `cargo run -p xtask -- <task>`: gen-launcher, bump, gortex-pin, gortex-smoke, parity, bench-hooks.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -74,12 +74,13 @@ fn main() -> ExitCode {
             true
         }),
         Some("gortex-pin") => xtask::gortex_pin::main(&repo_root(), &args[1..]),
+        Some("gortex-smoke") => xtask::gortex_smoke::main(&repo_root(), &args[1..]),
         Some("bump") => {
             let (code, out) = xtask::bump::main(&args[1..]);
             print!("{out}");
             Ok(code == 0)
         }
-        _ => Err("usage: xtask <gen-launcher | bump [--part P] [--labels L] [--base V | --base-ref REF] | gortex-pin [VERSION] [--check] | parity --left BIN --right BIN | bench-hooks [--runs N] [--bin PATH] [--baseline FILE] [--out FILE]>".into()),
+        _ => Err("usage: xtask <gen-launcher | bump [--part P] [--labels L] [--base V | --base-ref REF] | gortex-pin [VERSION] [--check] | gortex-smoke [--bin PATH] | parity --left BIN --right BIN | bench-hooks [--runs N] [--bin PATH] [--baseline FILE] [--out FILE]>".into()),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
