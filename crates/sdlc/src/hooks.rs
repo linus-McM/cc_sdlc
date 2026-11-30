@@ -17,7 +17,8 @@ pub const EVENTS: &[&str] = &["pre-edit", "pre-bash", "post-edit", "post-bash", 
 const ADVISORY: &str = "the hook only asks; `deploy.check` is the gate, so run `sdlc deploy check <env>` first";
 static HEREDOC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<<-?\s*(?:'(\w+)'|"(\w+)"|(\w+))"#).expect("valid"));
 static UNSAFE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^A-Za-z0-9_-]").expect("valid"));
-/// `>`, `>>`, `2>`, `&>`, `>|`: the operator, with the target either attached (captured) or in the next token.
+/// `>`, `>>`, `2>`, `&>`, `>|`: the operator, with the target either attached (captured) or in the next token; an operator
+/// attached to a preceding word is split off first (`detach_redirects`).
 static REDIRECT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:\d+|&)?>[>|]?(.*)$").expect("valid"));
 static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*=").expect("valid"));
 const APPROVAL: &str =
@@ -140,11 +141,6 @@ fn guard(ctx: &Ctx, conf: &Value, rel: &str) -> Option<String> {
     None
 }
 
-/// Every `Status:` value in a document, in order.
-fn statuses(text: &str) -> Vec<String> {
-    project::regex(r"\bStatus:\s*([A-Za-z-]+)").captures_iter(text).map(|c| c[1].to_lowercase()).collect()
-}
-
 /// `text` with one Edit (`old_string` -> `new_string`, all occurrences with `replace_all`) applied.
 fn apply_edit(text: &str, edit: &Value) -> String {
     let (old, new) = (project::s(edit, &["old_string"]), project::s(edit, &["new_string"]));
@@ -154,7 +150,8 @@ fn apply_edit(text: &str, edit: &Value) -> String {
     if edit.get("replace_all") == Some(&Value::Bool(true)) { text.replace(old, new) } else { text.replacen(old, new, 1) }
 }
 
-/// Why an edit of intent.md, spec.md or plan.md is refused: it adds or changes a `Status:` line, which only `accept` sets.
+/// Why an edit of intent.md, spec.md or plan.md is refused: it adds or changes the metadata `Status:` (the first one, as
+/// `artifacts::status` reads it), which only `accept` sets; `Status:` in the body is prose.
 /// A new artifact may be written at its template's status.
 fn status_change(ctx: &Ctx, payload: &Value, rel: &str) -> Option<String> {
     let (_, name) = feature_file(ctx, rel)?;
@@ -163,8 +160,8 @@ fn status_change(ctx: &Ctx, payload: &Value, rel: &str) -> Option<String> {
     }
     let current = std::fs::read_to_string(ctx.root.join(rel)).ok();
     let before = match &current {
-        Some(text) => statuses(text),
-        None => statuses(&std::fs::read_to_string(ctx.templates().join(&name)).unwrap_or_default()),
+        Some(text) => a::status(text),
+        None => a::status(&std::fs::read_to_string(ctx.templates().join(&name)).unwrap_or_default()),
     };
     let input = payload.get("tool_input")?;
     let after = if let Some(content) = input.get("content").and_then(Value::as_str) {
@@ -176,12 +173,12 @@ fn status_change(ctx: &Ctx, payload: &Value, rel: &str) -> Option<String> {
     } else {
         return None;
     };
-    let after = statuses(&after);
+    let after = a::status(&after);
     (after != before).then(|| {
         format!(
             "{rel}: the `Status:` line is set only by `sdlc <stage> accept` ({} -> {}); edit the body and leave the Status as it is",
-            before.join(", "),
-            if after.is_empty() { "none".to_owned() } else { after.join(", ") }
+            before.as_deref().unwrap_or("none"),
+            after.as_deref().unwrap_or("none")
         )
     })
 }
@@ -241,11 +238,41 @@ pub fn release_hit(cmd: &str, template: &str, gated: &[String]) -> Option<String
     Some(format!("{program} ... {env}"))
 }
 
+/// `line` with a space before every unquoted redirection operator attached to a word (`x>f` -> `x >f`), so the
+/// operator starts its own token; an fd number or `&` that opens the word stays with the operator (`2>f`, `&>f`).
+fn detach_redirects(line: &str) -> String {
+    let (mut out, mut quote, mut escaped, mut word_start) = (String::with_capacity(line.len()), None::<char>, false, 0);
+    for c in line.chars() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' && quote != Some('\'') {
+            escaped = true;
+        } else if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+        } else if c == '\'' || c == '"' {
+            quote = Some(c);
+        } else if c.is_whitespace() {
+            word_start = out.len() + c.len_utf8();
+        } else if c == '>' {
+            let word = &out[word_start..];
+            if !word.is_empty() && !word.ends_with('>') && !word.chars().all(|w| w.is_ascii_digit() || w == '&') {
+                out.push(' ');
+                word_start = out.len();
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Simple commands of every command line: tokens split at `;`, `&&`, `||`, `|` and `&` (heredoc bodies dropped).
 fn segments(cmd: &str) -> Vec<Vec<String>> {
     let mut out: Vec<Vec<String>> = vec![];
     for line in command_lines(cmd) {
         out.push(vec![]);
+        let line = detach_redirects(&line);
         let toks = shlex::split(&line).unwrap_or_else(|| line.split_whitespace().map(str::to_owned).collect());
         for tok in toks {
             let (body, ends) = match tok.strip_suffix(';') {
@@ -307,6 +334,23 @@ fn positional<'a>(args: &'a [String], valued: &[&str]) -> Vec<&'a str> {
     out
 }
 
+/// The `-t DIR`, `-tDIR`, `--target-directory DIR` or `--target-directory=DIR` of `cp`/`mv` (before any `--`).
+fn target_directory(args: &[String]) -> Option<&str> {
+    let mut it = args.iter().take_while(|a| *a != "--");
+    while let Some(a) = it.next() {
+        if a == "-t" || a == "--target-directory" {
+            return it.next().map(String::as_str);
+        }
+        if let Some(dir) = a.strip_prefix("--target-directory=") {
+            return Some(dir);
+        }
+        if let Some(dir) = a.strip_prefix("-t").filter(|d| !d.is_empty() && !a.starts_with("--")) {
+            return Some(dir);
+        }
+    }
+    None
+}
+
 /// The files one simple command writes, best effort: `sed -i`, `tee`, the `cp`/`mv` destination, `rm`,
 /// `git checkout -- <paths>` and `git restore <paths>`. Reads are never targets.
 fn command_targets(argv: &[String], root: &Path) -> Vec<String> {
@@ -324,6 +368,9 @@ fn command_targets(argv: &[String], root: &Path) -> Vec<String> {
         "tee" | "rm" | "unlink" | "truncate" => positional(args, &["-s", "--size"]).into_iter().map(str::to_owned).collect(),
         "cp" | "mv" => {
             let mut files = positional(args, &["-t", "--target-directory", "-S", "--suffix"]);
+            if let Some(dir) = target_directory(args) {
+                return files.iter().map(|f| format!("{}/{}", dir.trim_end_matches('/'), basename(f))).collect();
+            }
             let Some(dest) = files.pop() else { return vec![] };
             let into_dir = !files.is_empty() && (files.len() > 1 || dest.ends_with('/') || root.join(dest).is_dir());
             if into_dir { files.iter().map(|f| format!("{}/{}", dest.trim_end_matches('/'), basename(f))).collect() } else { vec![dest.to_owned()] }

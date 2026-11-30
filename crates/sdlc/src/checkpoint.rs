@@ -25,7 +25,8 @@ pub fn pending(ctx: &Ctx) -> Res<Vec<String>> {
 }
 
 /// Files committed between `since` and HEAD that are code: everything outside the SDLC home, the SDLC-owned files
-/// (`.sdlc.toml`, CLAUDE.md, REVIEW.md) and `[checkpoint] paths` (what checkpoint commits write). Err names why the range cannot be read (an unknown or missing commit).
+/// (`.sdlc.toml`, CLAUDE.md, REVIEW.md), `[checkpoint] paths` (what checkpoint commits write), and the generated
+/// `[knowledge] bundle` and `[maintain] metrics` (what the post-commit refresh commits). Err names why the range cannot be read (an unknown or missing commit).
 pub fn code_since(ctx: &Ctx, since: &str) -> Res<Vec<String>> {
     if since.is_empty() {
         return crate::project::fail("no commit recorded");
@@ -35,9 +36,16 @@ pub fn code_since(ctx: &Ctx, since: &str) -> Res<Vec<String>> {
         let short: String = since.chars().take(12).collect();
         return crate::project::fail(format!("commit {short} is not in this repository (a rebase?)"));
     }
+    let conf = project::config(ctx)?;
     let mut exempt: Vec<String> = project::home_rel(ctx).into_iter().collect();
     exempt.extend(crate::build::SDLC_OWNED.iter().map(|p| (*p).to_owned()));
-    exempt.extend(project::strings(project::get(&project::config(ctx)?, &["checkpoint", "paths"])));
+    exempt.extend(project::strings(project::get(&conf, &["checkpoint", "paths"])));
+    for generated in [&["knowledge", "bundle"][..], &["maintain", "metrics"]] {
+        let path = project::s(&conf, generated).trim_start_matches("./").trim_end_matches('/');
+        if !path.is_empty() {
+            exempt.push(path.to_owned());
+        }
+    }
     Ok(diff.stdout.lines().filter(|f| !f.is_empty() && !exempt.iter().any(|p| *f == p || f.starts_with(&format!("{p}/")))).map(str::to_owned).collect())
 }
 

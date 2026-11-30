@@ -111,11 +111,16 @@ fn approved(feature: &Path) -> Res<Option<Value>> {
     Ok(project::truthy(Some(&data)).then_some(data))
 }
 
-/// Why the approved artifacts cannot be trusted: never approved (no pinned hashes), or one changed since `build accept`.
+/// Why the approved artifacts cannot be trusted: never approved, approved before hashes were pinned (sdlc 1.2 and
+/// earlier), or one changed since `build accept`.
 pub fn tampered(feature: &Path) -> Res<Vec<String>> {
-    let pinned = approved(feature)?.and_then(|a| a.get("hashes").and_then(Value::as_object).cloned());
-    let Some(pinned) = pinned else {
+    let Some(approval) = approved(feature)? else {
         return Ok(vec!["plan.md was never approved: run `sdlc build accept` (the user's one approval)".to_owned()]);
+    };
+    let Some(pinned) = approval.get("hashes").and_then(Value::as_object) else {
+        return Ok(vec![
+            "the approval predates hash pinning (approved.json has no hashes): run `sdlc build accept` again to re-approve intent.md, spec.md and plan.md (the user's one approval)".to_owned(),
+        ]);
     };
     let now = hashes(feature)?;
     Ok(PINNED

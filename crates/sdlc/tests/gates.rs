@@ -81,6 +81,20 @@ fn status_is_set_only_by_accept() {
 }
 
 #[test]
+fn status_words_in_the_body_are_not_the_status_line() {
+    let repo = Repo::new();
+    repo.accepted_spec();
+    let out = pre_edit(&repo, edit(&repo, "sdlc/feat/intent.md", "## Problem\n", "## Problem\n\nThe order Status: shipped badge shows.\n"));
+    assert!(out.is_none(), "{}", reason(&out));
+    let spec = repo.read("sdlc/feat/spec.md").replace("## Design\n", "## Design\n\nOrder Status: shipped is shown.\n");
+    assert!(pre_edit(&repo, write(&repo, "sdlc/feat/spec.md", &spec)).is_none());
+    let fresh = "# Intent: O\nAuthor: t. Status: draft.\n\n## Problem\n\nOrder Status: shipped.\n";
+    assert!(pre_edit(&repo, write(&repo, "sdlc/other/intent.md", fresh)).is_none());
+    // The metadata Status still may not move.
+    assert_eq!(decision(&pre_edit(&repo, write(&repo, "sdlc/feat/spec.md", &spec.replace("Status: accepted", "Status: draft")))), "deny");
+}
+
+#[test]
 fn build_accept_pins_artifact_hashes() {
     let repo = Repo::new();
     repo.accepted_plan();
@@ -105,6 +119,22 @@ fn an_approved_artifact_changed_after_approval_is_refused() {
     }
     assert_eq!(repo.run(&["build", "accept"])["ok"], true, "re-accepting refreshes the hashes");
     assert_eq!(repo.run(&["test", "run"])["ok"], true);
+}
+
+#[test]
+fn an_approval_from_before_hash_pinning_asks_for_a_re_accept() {
+    let repo = Repo::new();
+    repo.accepted_plan();
+    let mut approved = repo.json("sdlc/feat/approved.json");
+    approved.as_object_mut().unwrap().remove("hashes");
+    repo.write("sdlc/feat/approved.json", &approved.to_string());
+    repo.cycle("1");
+    repo.build_out();
+    let out = repo.run(&["test", "run"]);
+    assert_eq!(out["ok"], false);
+    assert!(reason_of(&out).contains("predates"), "{out}");
+    assert!(!reason_of(&out).contains("never approved"), "{out}");
+    assert!(reason_of(&out).contains("sdlc build accept"), "{out}");
 }
 
 #[test]
@@ -204,6 +234,13 @@ fn bash_writes_to_guarded_files_are_denied() {
         "echo '{\"passed\": true}' > sdlc/feat/test-report.json",
         "echo x >> sdlc/feat/tdd.jsonl",
         "printf x >sdlc/feat/approved.json",
+        "echo x>sdlc/feat/approved.json",
+        "echo x>>sdlc/feat/test-report.json",
+        "echo x 2>sdlc/feat/deploy.json",
+        "echo 'a b'>sdlc/feat/deploy.json",
+        "cp -t sdlc/feat /tmp/approved.json",
+        "mv --target-directory=sdlc/feat /tmp/deploy.json",
+        "cp -tsdlc/feat /tmp/test-report.json",
         "sed -i '' 's/a/b/' sdlc/feat/deploy.json",
         "sed -i.bak -e 's/a/b/' src/gen/x.rs",
         "cat x | tee -a sdlc/feat/approved.json",
@@ -221,6 +258,9 @@ fn bash_writes_to_guarded_files_are_denied() {
         "grep passed sdlc/feat/test-report.json",
         "cp sdlc/feat/approved.json /tmp/x.json",
         "echo x > /dev/null 2>&1",
+        "echo x>/dev/null 2>&1",
+        "echo 'a>sdlc/feat/approved.json'",
+        "cp -t /tmp sdlc/feat/approved.json",
         "ls 2>&1 | tee out.log",
         "sed 's/a/b/' sdlc/feat/deploy.json",
         "git commit -m \"rm sdlc/feat/.fix-lock\"",
@@ -373,6 +413,19 @@ fn deploy_check_refuses_after_code_moves_past_the_report() {
 }
 
 #[test]
+fn knowledge_bundle_and_metrics_commits_are_not_code() {
+    let repo = Repo::new();
+    repo.accepted_plan();
+    repo.tested();
+    repo.write("sdlc/feat/review.md", REVIEW_OK);
+    assert_eq!(repo.run(&["test", "review"])["ok"], true);
+    repo.toml_config(&[("knowledge", &[("bundle", json!("kb"))]), ("maintain", &[("metrics", json!("ops/metrics.json"))])]);
+    repo.commit_files("knowledge refresh", &[("kb/concepts/feat.md", "k\n"), ("ops/metrics.json", "{}\n")]);
+    let out = repo.run(&["deploy", "check", "dev"]);
+    assert_eq!(out["ok"], true, "{out}");
+}
+
+#[test]
 fn a_report_without_head_is_not_ready() {
     let repo = Repo::new();
     repo.accepted_plan();
@@ -398,6 +451,33 @@ fn the_active_feature_is_recorded_and_used_by_the_hooks() {
     assert_eq!(decision(&pre_edit(&repo, write(&repo, "tests/test_feat.py", "x"))), "deny");
     // Without a record, any feature's lock counts.
     std::fs::remove_file(repo.path(".git/sdlc/active")).unwrap();
+    assert_eq!(decision(&pre_edit(&repo, write(&repo, "tests/test_feat.py", "x"))), "deny");
+}
+
+#[test]
+fn the_plan_note_follows_the_active_feature() {
+    let repo = Repo::new();
+    repo.accepted_plan();
+    repo.run(&["plan", "new", "Other"]);
+    std::fs::write(repo.path(".git/sdlc/active"), "feat\n").unwrap();
+    let edit = json!({"tool_name": "Edit", "tool_input": {"file_path": repo.path("rogue.py")}});
+    let out = hooks::post_edit(&edit, &repo.ctx).unwrap().expect("a plan note from the active feature");
+    assert!(out["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("feat/plan.md"), "{out}");
+    let planned = json!({"tool_name": "Edit", "tool_input": {"file_path": repo.path("src/feat.py")}});
+    assert!(hooks::post_edit(&planned, &repo.ctx).unwrap().is_none());
+}
+
+#[test]
+fn read_only_commands_do_not_move_the_active_feature() {
+    let repo = Repo::new();
+    repo.accepted_plan();
+    repo.run(&["build", "fix", "on"]);
+    repo.run(&["plan", "new", "Other"]);
+    std::fs::write(repo.path(".git/sdlc/active"), "feat\n").unwrap();
+    assert_eq!(repo.run(&["status"])["ok"], true);
+    assert_eq!(repo.run(&["status", "--slug", "other"])["ok"], true);
+    repo.run(&["plan", "check", "--slug", "other"]);
+    assert_eq!(std::fs::read_to_string(repo.path(".git/sdlc/active")).unwrap().trim(), "feat");
     assert_eq!(decision(&pre_edit(&repo, write(&repo, "tests/test_feat.py", "x"))), "deny");
 }
 
