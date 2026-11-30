@@ -137,8 +137,7 @@ fn boundary_refresh_rides_the_checkpoint_commit() {
 #[test]
 fn review_and_record_refresh_into_their_checkpoint_commit() {
     let repo = committed();
-    repo.fill("sdlc/feat/plan.md", &[("Proof", "done")]);
-    repo.write("sdlc/feat/test-report.json", "{\"ok\": true, \"passed\": [\"test\"]}");
+    repo.tested();
     repo.write("sdlc/feat/review.md", common::REVIEW_OK);
     for (n, argv) in [["test", "review", ""], ["deploy", "record", "dev"]].iter().enumerate() {
         let lessons = repo.read("sdlc/lessons.md");

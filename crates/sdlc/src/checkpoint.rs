@@ -36,7 +36,7 @@ pub fn changed_under(ctx: &Ctx, paths: &[String]) -> Res<Vec<String>> {
 
 /// Files committed between `since` and HEAD that are code: everything outside the SDLC home, the SDLC-owned files
 /// (`.sdlc.toml`, CLAUDE.md, REVIEW.md), `[checkpoint] paths` (what checkpoint commits write), and the generated
-/// `[knowledge] bundle` and `[maintain] metrics` (what the post-commit refresh commits). Err names why the range cannot be read (an unknown or missing commit).
+/// `[knowledge] bundle` and `[maintain] metrics` (what boundary refreshes commit). Err names why the range cannot be read (an unknown or missing commit).
 pub fn code_since(ctx: &Ctx, since: &str) -> Res<Vec<String>> {
     if since.is_empty() {
         return crate::project::fail("no commit recorded");
