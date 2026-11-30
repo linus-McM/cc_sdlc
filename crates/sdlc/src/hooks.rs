@@ -578,7 +578,8 @@ pub fn session_start(payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
     if crate::gortex::enabled(ctx).unwrap_or(false) {
         fields.insert("gortex_wired".into(), crate::gortex::wired(ctx).into());
     }
-    project::start_session(ctx, payload.get("session_id").and_then(Value::as_str), fields);
+    let text = |key: &str| payload.get(key).and_then(Value::as_str);
+    project::start_session(ctx, text("session_id"), text("source"), fields);
     let notes: Vec<String> =
         [config_note(ctx), workflow_note(ctx), crate::gortex::skill_note(ctx), knowledge::session_note(ctx)?].into_iter().flatten().collect();
     Ok((!notes.is_empty()).then(|| context(&notes.join(" "), "SessionStart")))
@@ -586,7 +587,8 @@ pub fn session_start(payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
 
 /// The `.sdlc.toml` keys sdlc does not know or no longer reads, once per session.
 fn config_note(ctx: &Ctx) -> Option<String> {
-    let warnings = project::config_warnings(ctx);
+    let keys: Vec<String> = project::config_warnings(ctx).into_iter().map(|w| format!("config: {w}")).collect();
+    let warnings: Vec<String> = project::say_once(ctx, &keys).into_iter().map(|k| k.strip_prefix("config: ").unwrap_or(&k).to_owned()).collect();
     (!warnings.is_empty()).then(|| format!("sdlc config: {}.", warnings.join("; ")))
 }
 

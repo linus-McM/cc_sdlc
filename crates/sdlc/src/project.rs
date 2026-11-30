@@ -190,7 +190,8 @@ pub fn config(ctx: &Ctx) -> Res<Value> {
 
 /// Tables whose keys are the user's own: any key is valid there.
 const OPEN_TABLES: &[&str] = &["deploy.environments", "workflows.env", "gortex.skill_overrides", "knowledge.pack_stage_tokens"];
-/// Keys an older version read, with when they went and what replaces them.
+/// Keys an older version read, with when they went and what replaces them. `artifact_skew_seconds` is the one
+/// Graphify-era key a release shipped; the rest of that era changed values, not keys.
 const REMOVED_KEYS: &[(&str, &str, &str)] = &[
     ("workflows.min_risk", "0.11.0", "[workflows.run] switches each stage's workflow on"),
     ("knowledge.artifact_skew_seconds", "1.0.0", "sdlc builds its own graph"),
@@ -222,6 +223,10 @@ fn unknown_keys(user: &Value, known: &Value, prefix: &str, out: &mut Vec<String>
             None => {
                 let what = if value.is_object() { "table" } else { "key" };
                 out.push(format!("{name} is not a known {CONFIG_NAME} {what}; check the spelling (sdlc ignores it)"));
+            }
+            Some(sub) if sub.is_object() != value.is_object() => {
+                let (is, wants) = if value.is_object() { ("table", "value") } else { ("value", "table") };
+                out.push(format!("{name} is a {is}; {CONFIG_NAME} expects a {wants} there (sdlc ignores it)"));
             }
             Some(sub) if sub.is_object() && !OPEN_TABLES.contains(&path.as_str()) => unknown_keys(value, sub, &path, out),
             Some(_) => {}
@@ -487,9 +492,18 @@ fn spawn(mut cmd: Command, name: &str, opts: Opts) -> Output {
     let err = pipe(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
     let deadline = opts.timeout.map(|t| Instant::now() + t);
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if deadline.is_some_and(|d| Instant::now() >= d) => {
+        // In a group the child is left unreaped until its group is killed: its pid, and so the group id, cannot be
+        // reused by another process before the kill.
+        let done = if opts.group { exited(child.id()) } else { child.try_wait().map(|s| s.is_some()) };
+        match done {
+            Ok(true) => {
+                if opts.group {
+                    // Whatever the command left running (a dev server, a watcher) goes with it, and lets go of the pipes.
+                    kill_group(child.id());
+                }
+                break child.wait().ok();
+            }
+            Ok(false) if deadline.is_some_and(|d| Instant::now() >= d) => {
                 if opts.group {
                     kill_group(child.id());
                 }
@@ -497,14 +511,10 @@ fn spawn(mut cmd: Command, name: &str, opts: Opts) -> Output {
                 let _ = child.wait();
                 break None;
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Ok(false) => std::thread::sleep(Duration::from_millis(5)),
             Err(_) => break None,
         }
     };
-    if opts.group {
-        // Whatever the command left running (a dev server, a watcher) goes with it, and lets go of the pipes.
-        kill_group(child.id());
-    }
     // A process the child started can hold the pipes open after the child exits; the deadline bounds the reads too.
     let drain = |rx: std::sync::mpsc::Receiver<String>| match deadline {
         Some(d) => rx.recv_timeout(d.saturating_duration_since(Instant::now())).ok(),
@@ -516,6 +526,20 @@ fn spawn(mut cmd: Command, name: &str, opts: Opts) -> Output {
         (Some(status), Some(stdout), Some(stderr)) => Output { code: status.code().unwrap_or(-1), stdout, stderr },
         (_, stdout, _) => Output { code: 124, stdout: stdout.unwrap_or_default(), stderr: timed_out() },
     }
+}
+
+/// Whether the child `pid` has exited, without reaping it (`waitid` with `WNOWAIT`).
+fn exited(pid: u32) -> std::io::Result<bool> {
+    let id = libc::id_t::from(pid);
+    // SAFETY: an all-zero siginfo_t is a valid value for waitid(2) to fill in.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: waitid(2) writes only into `info`, which lives for the call.
+    let r = unsafe { libc::waitid(libc::P_PID, id, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+    if r != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: waitid(2) filled `info` (or left it zeroed when the child has not exited).
+    Ok(unsafe { info.si_pid() } != 0)
 }
 
 /// SIGKILL to every process in the group `pgid` leads: a child spawned with `process_group(0)` and what it started.
@@ -700,12 +724,17 @@ pub fn session_path(ctx: &Ctx) -> PathBuf {
     ctx.root.join(".sdlc").join("session.json")
 }
 
-/// Start a session record: `fields` (e.g. whether Gortex was wired) plus the id; the said notes start empty. Best effort.
-pub fn start_session(ctx: &Ctx, id: Option<&str>, fields: Map<String, Value>) {
+/// Start a session record: `fields` (e.g. whether Gortex was wired) plus the id. The said notes start empty, except on a
+/// compaction or resume (`source`) of the same session, which keeps them. Best effort.
+pub fn start_session(ctx: &Ctx, id: Option<&str>, source: Option<&str>, fields: Map<String, Value>) {
+    // A compaction or resume keeps the conversation: what was said in it stays said. A startup or /clear starts afresh.
+    let same = id.is_some() && matches!(source, Some("compact" | "resume"));
+    let said =
+        session(ctx).filter(|r| same && r.get("session_id").and_then(Value::as_str) == id).and_then(|mut r| r.remove("said")).unwrap_or_else(|| json!([]));
     let mut record = Map::new();
     record.insert("session_id".into(), id.map_or(Value::Null, Value::from));
     record.extend(fields);
-    record.insert("said".into(), json!([]));
+    record.insert("said".into(), said);
     let dir = ctx.root.join(".sdlc");
     let _ = private_dir(&dir).and_then(|()| write_json(&session_path(ctx), &Value::Object(record)));
 }

@@ -34,13 +34,24 @@ static SOME_FAILING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?im)(?:^|\
 const WRONG_EXITS: &[(i64, &str)] = &[(124, "timed out"), (126, "not executable"), (127, "command not found")];
 
 /// Seconds a `[commands]` line may run unless `[commands] timeout` says otherwise.
-pub const COMMAND_TIMEOUT: u64 = 1800;
+pub const COMMAND_TIMEOUT: u64 = 300;
 
-/// A configured shell command's outcome: the command, its exit and the last 20 lines of its output.
+/// A configured shell command's outcome: the command, its exit and the last 20 lines of its output. Whatever it starts
+/// in the background (a server a deploy or rollback brings up) keeps running.
 pub fn run_cmd(ctx: &Ctx, cmd: &str) -> Verdict {
+    run_configured(ctx, cmd, false)
+}
+
+/// `run_cmd` for a test command: it runs in its own process group, killed when it exits or times out, so a dev server
+/// or watcher the tests started never outlives them.
+pub fn run_test(ctx: &Ctx, cmd: &str) -> Verdict {
+    run_configured(ctx, cmd, true)
+}
+
+fn run_configured(ctx: &Ctx, cmd: &str, group: bool) -> Verdict {
     let limit = project::config(ctx).ok().and_then(|c| project::get(&c, &["commands", "timeout"]).cloned());
     let timeout = project::timeout_of(limit.as_ref(), COMMAND_TIMEOUT);
-    let out = project::run_shell(ctx, cmd, Opts { timeout, group: true, ..Opts::default() });
+    let out = project::run_shell(ctx, cmd, Opts { timeout, group, ..Opts::default() });
     let both = format!("{}{}", out.stdout, out.stderr);
     let lines: Vec<&str> = both.trim().lines().collect();
     let tail = lines[lines.len().saturating_sub(20)..].join("\n");
@@ -218,7 +229,7 @@ pub fn run_checks(ctx: &Ctx, conf: &Value, names: &[&str]) -> Vec<Value> {
         let cmd = project::s(conf, &["commands", name]);
         if !cmd.is_empty() {
             let mut row = verdict(json!({"name": name}));
-            row.extend(run_cmd(ctx, cmd));
+            row.extend(if *name == "test" { run_test(ctx, cmd) } else { run_cmd(ctx, cmd) });
             rows.push(Value::Object(row));
         }
     }
@@ -236,7 +247,7 @@ pub fn tdd(ctx: &Ctx, feature: &Path, phase: &str, step: &str, selector: Option<
         return fail(format!("no red run recorded for step '{step}'; run `build red {step}` first"));
     }
     let cmd = one.clone().unwrap_or_else(|| full.clone());
-    let mut result = run_cmd(ctx, &cmd);
+    let mut result = run_test(ctx, &cmd);
     let exit = |r: &Verdict| r["exit"].as_i64().unwrap_or(-1);
     if phase == "red" && exit(&result) == 0 {
         return Err(project::blocked(format!("tests passed; a red step must fail first ({cmd})"), Value::Object(result)));
@@ -254,7 +265,7 @@ pub fn tdd(ctx: &Ctx, feature: &Path, phase: &str, step: &str, selector: Option<
             return Err(project::blocked("tests still failing; fix the code, not the tests", Value::Object(result)));
         }
         if one.is_some() {
-            result = run_cmd(ctx, &full);
+            result = run_test(ctx, &full);
             if exit(&result) != 0 {
                 return Err(project::blocked("the step's test passes but the full suite fails; fix the code, not the tests", Value::Object(result)));
             }

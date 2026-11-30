@@ -27,7 +27,7 @@ Claude Code plugin under `plugin/` (the installable package); the repo root hold
 
 * TDD: every mechanic gets a failing test before code. Tests drive the CLI in-process through `Repo::run` (`cli::main`); no subprocess of the binary in tests except the launcher and version tests.
 
-* External calls go through `project::run_cmd`, whose `Opts::default()` times out after 30 s (`Opts::long()` 300 s); `[commands]` lines run in their own process group (`Opts.group`), killed when they end. A new `.sdlc.toml` gets `[commands]` from `project::detect_commands`.
+* External calls go through `project::run_cmd`, whose `Opts::default()` times out after 30 s (`Opts::long()` 300 s); the test command runs in its own process group (`build::run_test`, `Opts.group`), killed when it ends; other `[commands]` lines (`build::run_cmd`) do not. A new `.sdlc.toml` gets `[commands]` from `project::detect_commands`.
 
 * Config comes from `project::config(ctx)` (defaults deep-merged with `.sdlc.toml`, cached per file version); never read the file elsewhere. Env comes from `ctx.env`, never `std::env`, so tests stay parallel.
 

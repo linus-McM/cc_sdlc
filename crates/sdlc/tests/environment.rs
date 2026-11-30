@@ -22,7 +22,7 @@ fn alive(pid: &str) -> bool {
 #[test]
 fn test_commands_leave_no_processes_behind() {
     let repo = Repo::new();
-    let out = sdlc::build::run_cmd(&repo.ctx, "sleep 30 >/dev/null 2>&1 & echo $! > server.pid; echo started");
+    let out = sdlc::build::run_test(&repo.ctx, "sleep 30 >/dev/null 2>&1 & echo $! > server.pid; echo started");
     assert_eq!(out["exit"], 0, "{out:?}");
     let pid = repo.read("server.pid").trim().to_owned();
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -38,7 +38,7 @@ fn configured_commands_time_out() {
     let repo = Repo::new();
     repo.toml_config(&[("commands", &[("timeout", json!(1))])]);
     let start = Instant::now();
-    let out = sdlc::build::run_cmd(&repo.ctx, "sleep 20 & echo $! > server.pid; sleep 20");
+    let out = sdlc::build::run_test(&repo.ctx, "sleep 20 & echo $! > server.pid; sleep 20");
     assert!(start.elapsed() < Duration::from_secs(5), "took {:?}", start.elapsed());
     assert_eq!(out["exit"], 124, "{out:?}");
     let pid = repo.read("server.pid").trim().to_owned();
@@ -177,6 +177,40 @@ fn session_start_names_config_warnings() {
     assert!(text.contains("sdlc config: ") && text.contains("[workflows.min_risk] was removed") && text.contains("[nope]"), "{text}");
 }
 
+/// Config warnings are said once a session: a compaction or resume of the same session does not repeat them, a new
+/// session (or a cleared one) hears them again, and a key added since is named on its own.
+#[test]
+fn session_start_says_config_warnings_once() {
+    let repo = Repo::new();
+    repo.write(".sdlc.toml", "top = 1\n");
+    let start = |id: &str, source: &str| {
+        let out = sdlc::hooks::session_start(&json!({"cwd": repo.root, "session_id": id, "source": source}), &repo.ctx).unwrap();
+        out.and_then(|o| o["hookSpecificOutput"]["additionalContext"].as_str().map(str::to_owned)).unwrap_or_default()
+    };
+    assert!(start("s1", "startup").contains("top is not"));
+    assert!(!start("s1", "compact").contains("sdlc config"), "compaction is the same session");
+    assert!(!start("s1", "resume").contains("sdlc config"), "a resume is the same session");
+    repo.write(".sdlc.toml", "top = 1\nother = 2\n");
+    let text = start("s1", "compact");
+    assert!(text.contains("other is not") && !text.contains("top is not"), "{text}");
+    assert!(start("s1", "clear").contains("top is not"), "a cleared context hears it again");
+    assert!(start("s2", "startup").contains("top is not"), "a new session hears it again");
+}
+
+/// A table where sdlc expects a value, or a value where it expects a table, is named rather than silently ignored.
+#[test]
+fn a_table_in_place_of_a_value_is_warned_about() {
+    let repo = Repo::new();
+    repo.write(".sdlc.toml", "deploy = 1\n[commands.test]\nrun = \"x\"\n");
+    assert_eq!(
+        project::config_warnings(&repo.ctx),
+        vec![
+            "deploy is a value; .sdlc.toml expects a table there (sdlc ignores it)",
+            "[commands.test] is a table; .sdlc.toml expects a value there (sdlc ignores it)",
+        ]
+    );
+}
+
 /// A missing optional tool is named on the first stage entry of a session, not on every one; a new session names it again.
 /// A missing required step (the graph, the bundle) is named every time.
 #[test]
@@ -227,4 +261,70 @@ fn hooks_find_the_root_from_a_subdirectory_cwd() {
     let payload = json!({"tool_name": "Edit", "cwd": sub, "tool_input": {"file_path": repo.path("frozen/a.py")}}).to_string();
     let out = sdlc::hooks::entry_for("pre-edit", &payload, &repo.ctx).expect("the hook runs from a subdirectory");
     assert!(out.contains("\"deny\""), "{out}");
+}
+
+/// The spec's bound for builds: `[commands]` lines get 300 s unless `[commands] timeout` says otherwise.
+#[test]
+fn commands_default_to_the_build_timeout() {
+    assert_eq!(sdlc::build::COMMAND_TIMEOUT, 300);
+    assert_eq!(project::get(&project::defaults(), &["commands", "timeout"]), Some(&json!(300)));
+}
+
+/// Only the test command runs in its own process group: a lint, build, eval check or rollback that starts a server
+/// in the background leaves it running.
+#[test]
+fn only_test_commands_kill_their_process_group() {
+    let repo = Repo::new();
+    let bg = |file: &str| format!("sleep 30 >/dev/null 2>&1 & echo $! > {file}");
+    repo.commands(&[("test", &bg("test.pid")), ("lint", &bg("lint.pid"))]);
+    let conf = project::config(&repo.ctx).unwrap();
+    let rows = sdlc::build::run_checks(&repo.ctx, &conf, &["test", "lint"]);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let out = sdlc::build::run_cmd(&repo.ctx, &bg("other.pid"));
+    assert_eq!(out["exit"], 0, "{out:?}");
+    let (test, lint, other) = (repo.read("test.pid").trim().to_owned(), repo.read("lint.pid").trim().to_owned(), repo.read("other.pid").trim().to_owned());
+    std::thread::sleep(Duration::from_millis(200));
+    let (lint_alive, other_alive) = (alive(&lint), alive(&other));
+    for pid in [&lint, &other] {
+        let _ = std::process::Command::new("kill").arg(pid).status();
+    }
+    assert!(!alive(&test), "the test command's server {test} outlived it");
+    assert!(lint_alive && other_alive, "a non-test command's background process was killed");
+}
+
+/// The binary finds the project root when started in a subdirectory.
+#[test]
+fn cli_finds_the_root_from_a_subdirectory() {
+    let repo = Repo::new();
+    repo.write(".sdlc.toml", "[commands]\ntest = \"true\"\n");
+    let sub = repo.path("src/app");
+    std::fs::create_dir_all(&sub).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_sdlc"))
+        .args(["plan", "new", "Feat"])
+        .current_dir(&sub)
+        .env_clear()
+        .envs(repo.ctx.env.vars())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(repo.path("sdlc/feat/intent.md").exists(), "the feature lands at the root");
+    assert!(!sub.join("sdlc").exists() && !sub.join(".sdlc.toml").exists());
+}
+
+/// Compaction runs SessionStart again in the same session: a missing optional tool already named stays said; a fresh
+/// session names it again.
+#[test]
+fn compaction_keeps_what_was_said() {
+    let mut repo = Repo::new();
+    repo.accepted_intent();
+    repo.knowledge();
+    repo.on("SDLC_PACKS");
+    repo.run(&["knowledge", "bootstrap"]);
+    let start = |id: &str, source: &str| sdlc::hooks::session_start(&json!({"cwd": repo.root, "session_id": id, "source": source}), &repo.ctx).unwrap();
+    start("s1", "startup");
+    assert!(repo.run(&["design", "new"])["knowledge"]["reason"].as_str().unwrap().contains("repomix"));
+    start("s1", "compact");
+    assert!(repo.run(&["design", "new"]).get("knowledge").is_none(), "compaction is the same session");
+    start("s2", "startup");
+    assert!(repo.run(&["design", "new"])["knowledge"]["reason"].as_str().unwrap().contains("repomix"), "a new session hears it again");
 }
