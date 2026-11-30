@@ -245,6 +245,7 @@ fn every_python_command_is_dispatched() {
         &["build", "accept"],
         &["build", "red", "1"],
         &["build", "green", "1"],
+        &["build", "resume"],
         &["build", "sync"],
         &["build", "simplify"],
         &["build", "fix", "on"],
