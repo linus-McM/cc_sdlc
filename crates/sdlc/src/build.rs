@@ -351,17 +351,48 @@ pub fn tdd(ctx: &Ctx, feature: &Path, phase: &str, step: &str, selector: Option<
     out.insert("next".into(), position(ctx, feature, &log)?["next"].clone());
     if phase == "red" {
         out.insert("tail".into(), result["tail"].clone());
+        handover(ctx, feature, &format!("red {key}"), &mut out);
         return Ok(out);
     }
     let synced = project::attempt(|| sync(ctx, feature));
     let ok = synced["ok"] == true;
     out.insert("sync".into(), Value::Object(synced));
-    if ok {
-        out.insert("commit".into(), Value::Object(project::attempt(|| commit_step(ctx, feature, step))));
-    } else {
+    if !ok {
         out.insert("next".into(), "list the unplanned files in plan.md 'Files that change' or revert them, then `build sync` and commit the step".into());
     }
+    handover(ctx, feature, &format!("green {key}"), &mut out);
+    if ok {
+        out.insert("commit".into(), Value::Object(project::attempt(|| commit_step(ctx, feature, step))));
+    }
     Ok(out)
+}
+
+/// Rewrite HANDOVER.md after a red or green, before the step commit takes it along; the verdict reports it as `handover`.
+fn handover(ctx: &Ctx, feature: &Path, action: &str, out: &mut Verdict) {
+    if !crate::handover::enabled(ctx).unwrap_or(false) {
+        return;
+    }
+    let next = out.get("next").and_then(Value::as_str).unwrap_or("sdlc build resume").to_owned();
+    let written = crate::handover::write_for(ctx, feature, "build", action, &feature.join("plan.md"), &next);
+    out.insert("handover".into(), written.map_or_else(|b| Value::Object(b.verdict), Value::String));
+}
+
+/// HANDOVER.md's `## Progress` block from plan.md and tdd.jsonl; None before plan.md has numbered steps.
+pub fn progress(feature: &Path) -> Res<Option<String>> {
+    let steps = plan_steps(feature)?;
+    if steps.is_empty() {
+        return Ok(None);
+    }
+    let log = project::read_jsonl(&feature.join("tdd.jsonl"))?;
+    let missing = missing_steps(feature, &log)?;
+    let remaining = if missing.is_empty() { "none".to_owned() } else { missing.join(", ") };
+    let mut lines = vec![format!("Steps green: {} of {}; remaining: {remaining}", steps.len() - missing.len(), steps.len())];
+    for (phase, label) in [("red", "Last red"), ("green", "Last green")] {
+        if let Some(e) = log.iter().rev().find(|e| field(e, "phase") == phase) {
+            lines.push(format!("{label}: {} ({})", field(e, "step"), field(e, "ts")));
+        }
+    }
+    Ok(Some(format!("## Progress\n{}\n", lines.join("\n"))))
 }
 
 /// Why a failing run is not a real red: a shell exit that never ran the tests, or output that says none ran.

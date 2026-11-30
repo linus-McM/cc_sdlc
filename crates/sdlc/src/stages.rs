@@ -192,16 +192,22 @@ pub fn accept(stage: &str, ctx: &Ctx, slug: Option<&str>) -> Res {
     if let Some(approved) = approved {
         out.insert("approved".into(), Value::Object(approved));
     }
-    out.insert("next".into(), next_command(stage).into());
+    // After the approval the build itself is next: `build resume` names the step to start with.
+    out.insert("next".into(), if stage == APPROVAL { "sdlc build resume" } else { next_command(stage) }.into());
     Ok(out)
 }
 
-/// The one /sdlc command to run next, or COMPLETE once the test stage is done (`deploy::loop_complete`).
+/// The one /sdlc command to run next: the build while a plan step lacks its green (under `[build] require_tdd`), or COMPLETE once the test stage is done (`deploy::loop_complete`).
 pub fn next_for(ctx: &Ctx, feature: &Path, state: &Verdict) -> Res<String> {
     for (stage, artifact) in ARTIFACTS {
         if state[*artifact] != "accepted" {
             return Ok(format!("/sdlc:{stage}"));
         }
+    }
+    let log = project::read_jsonl(&feature.join("tdd.jsonl"))?;
+    let tdd = project::truthy(project::get(&project::config(ctx)?, &["build", "require_tdd"]));
+    if tdd && !build::missing_steps(feature, &log)?.is_empty() {
+        return Ok("/sdlc:build".to_owned());
     }
     Ok(if deploy::loop_complete(ctx, feature)? { COMPLETE.to_owned() } else { "/sdlc:test".to_owned() })
 }
