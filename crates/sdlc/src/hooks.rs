@@ -158,10 +158,12 @@ fn status_change(ctx: &Ctx, payload: &Value, rel: &str) -> Option<String> {
     if !build::PINNED.contains(&name.as_str()) {
         return None;
     }
+    // The stages read a missing Status as draft, so adding or dropping a draft Status is no change.
+    let status = |text: &str| a::status(text).unwrap_or_else(|| "draft".into());
     let current = std::fs::read_to_string(ctx.root.join(rel)).ok();
     let before = match &current {
-        Some(text) => a::status(text),
-        None => a::status(&std::fs::read_to_string(ctx.templates().join(&name)).unwrap_or_default()),
+        Some(text) => status(text),
+        None => status(&std::fs::read_to_string(ctx.templates().join(&name)).unwrap_or_default()),
     };
     let input = payload.get("tool_input")?;
     let after = if let Some(content) = input.get("content").and_then(Value::as_str) {
@@ -173,14 +175,9 @@ fn status_change(ctx: &Ctx, payload: &Value, rel: &str) -> Option<String> {
     } else {
         return None;
     };
-    let after = a::status(&after);
-    (after != before).then(|| {
-        format!(
-            "{rel}: the `Status:` line is set only by `sdlc <stage> accept` ({} -> {}); edit the body and leave the Status as it is",
-            before.as_deref().unwrap_or("none"),
-            after.as_deref().unwrap_or("none")
-        )
-    })
+    let after = status(&after);
+    (after != before)
+        .then(|| format!("{rel}: the `Status:` line is set only by `sdlc <stage> accept` ({before} -> {after}); edit the body and leave the Status as it is"))
 }
 
 pub fn pre_edit(payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
@@ -238,11 +235,16 @@ pub fn release_hit(cmd: &str, template: &str, gated: &[String]) -> Option<String
     Some(format!("{program} ... {env}"))
 }
 
-/// `line` with a space before every unquoted redirection operator attached to a word (`x>f` -> `x >f`), so the
-/// operator starts its own token; an fd number or `&` that opens the word stays with the operator (`2>f`, `&>f`).
-fn detach_redirects(line: &str) -> String {
-    let (mut out, mut quote, mut escaped, mut word_start) = (String::with_capacity(line.len()), None::<char>, false, 0);
-    for c in line.chars() {
+/// `line` with every unquoted control operator (`;`, `&&`, `||`, `|`, `|&`, `&`, `(`, `)`) set apart by spaces and a space
+/// before every unquoted redirection operator attached to a word (`x>f` -> `x >f`), so each starts its own token; an fd
+/// number or `&` that opens the word stays with the redirection (`2>f`, `&>f`), as does the `&` of `>&2` and the `|` of `>|`.
+fn detach_operators(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let (mut out, mut quote, mut escaped, mut word_start) = (String::with_capacity(line.len() + 8), None::<char>, false, 0);
+    let mut i = 0;
+    while i < chars.len() {
+        let (c, next) = (chars[i], chars.get(i + 1).copied());
+        i += 1;
         if escaped {
             escaped = false;
         } else if c == '\\' && quote != Some('\'') {
@@ -255,39 +257,44 @@ fn detach_redirects(line: &str) -> String {
             quote = Some(c);
         } else if c.is_whitespace() {
             word_start = out.len() + c.len_utf8();
-        } else if c == '>' {
+        } else if c == '>' || (c == '&' && next == Some('>')) {
             let word = &out[word_start..];
-            if !word.is_empty() && !word.ends_with('>') && !word.chars().all(|w| w.is_ascii_digit() || w == '&') {
+            if !word.is_empty() && !word.ends_with(['>', '<']) && !word.chars().all(|w| w.is_ascii_digit() || w == '&') {
                 out.push(' ');
                 word_start = out.len();
             }
+        } else if (c == '&' || c == '|') && out.ends_with(['>', '<']) {
+            // `>&2`, `<&3`, `>|f`: part of the redirection.
+        } else if matches!(c, ';' | '(' | ')' | '&' | '|') {
+            let op = match (c, next) {
+                ('&', Some('&')) | ('|', Some('|' | '&')) => {
+                    i += 1;
+                    format!(" {c}{} ", next.unwrap_or_default())
+                }
+                _ => format!(" {c} "),
+            };
+            out.push_str(&op);
+            word_start = out.len();
+            continue;
         }
         out.push(c);
     }
     out
 }
 
-/// Simple commands of every command line: tokens split at `;`, `&&`, `||`, `|` and `&` (heredoc bodies dropped).
+/// Simple commands of every command line: tokens split at `;`, `&&`, `||`, `|`, `|&`, `&`, `(` and `)`, attached to a
+/// word or not (heredoc bodies dropped).
 fn segments(cmd: &str) -> Vec<Vec<String>> {
     let mut out: Vec<Vec<String>> = vec![];
     for line in command_lines(cmd) {
         out.push(vec![]);
-        let line = detach_redirects(&line);
+        let line = detach_operators(&line);
         let toks = shlex::split(&line).unwrap_or_else(|| line.split_whitespace().map(str::to_owned).collect());
         for tok in toks {
-            let (body, ends) = match tok.strip_suffix(';') {
-                Some(b) if !b.is_empty() => (b.to_owned(), true),
-                _ => (tok, false),
-            };
-            if matches!(body.as_str(), ";" | "&&" | "||" | "|" | "&" | "|&") {
+            if matches!(tok.as_str(), ";" | "&&" | "||" | "|" | "&" | "|&" | "(" | ")") {
                 out.push(vec![]);
-                continue;
-            }
-            if let Some(last) = out.last_mut() {
-                last.push(body);
-            }
-            if ends {
-                out.push(vec![]);
+            } else if let Some(last) = out.last_mut() {
+                last.push(tok);
             }
         }
     }
@@ -380,12 +387,22 @@ fn command_targets(argv: &[String], root: &Path) -> Vec<String> {
             let at = args.iter().position(|a| Some(&a.as_str()) == sub.first());
             match (sub.first().copied(), at) {
                 (Some("checkout"), Some(i)) => args[i + 1..].iter().skip_while(|a| *a != "--").skip(1).cloned().collect(),
-                (Some("restore"), Some(i)) => positional(&args[i + 1..], &["-s", "--source"]).into_iter().map(str::to_owned).collect(),
+                (Some("restore"), Some(i)) if restores_worktree(&args[i + 1..]) => {
+                    positional(&args[i + 1..], &["-s", "--source"]).into_iter().map(str::to_owned).collect()
+                }
                 _ => vec![],
             }
         }
         _ => vec![],
     }
+}
+
+/// Whether `git restore <args>` writes the working tree: by default, or with `--worktree`/`-W`; `--staged`/`-S` alone
+/// changes only the index.
+fn restores_worktree(args: &[String]) -> bool {
+    let short = |flag: char| args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a != "-s" && a[1..].contains(flag));
+    let staged = args.iter().any(|a| a == "--staged") || short('S');
+    !staged || args.iter().any(|a| a == "--worktree") || short('W')
 }
 
 /// Every file `cmd` would write, through redirection or a writing command.

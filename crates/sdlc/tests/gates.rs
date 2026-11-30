@@ -74,6 +74,7 @@ fn status_is_set_only_by_accept() {
     assert!(pre_edit(&repo, edit(&repo, "sdlc/feat/plan.md", "## Risks", "## Risks\n\nnone")).is_none());
     assert!(pre_edit(&repo, write(&repo, "sdlc/feat/plan.md", &plan)).is_none(), "a Write that keeps the Status is fine");
     assert!(pre_edit(&repo, write(&repo, "sdlc/other/intent.md", "# Intent: O\nAuthor: t. Status: draft.\n")).is_none(), "new artifact at its template status");
+    assert!(pre_edit(&repo, write(&repo, "sdlc/other/intent.md", "# Intent: O\nAuthor: t.\n")).is_none(), "no Status line reads as draft");
     assert_eq!(decision(&pre_edit(&repo, write(&repo, "sdlc/other/intent.md", "# Intent: O\nAuthor: t. Status: accepted.\n"))), "deny");
     // An accepted artifact can be edited as long as its Status stays.
     assert!(pre_edit(&repo, edit(&repo, "sdlc/feat/spec.md", "## Design", "## Design\n")).is_none());
@@ -249,7 +250,17 @@ fn bash_writes_to_guarded_files_are_denied() {
         "rm -f sdlc/feat/.fix-lock",
         "cd . && echo x > src/gen/a.rs",
         "git checkout -- src/gen/a.rs",
-        "git restore --staged src/gen/a.rs",
+        "git restore --staged --worktree src/gen/a.rs",
+        "git restore -SW src/gen/a.rs",
+        "git restore src/gen/a.rs",
+        "echo x|tee sdlc/feat/tdd.jsonl",
+        "true;rm sdlc/feat/approved.json",
+        "true&&rm sdlc/feat/approved.json",
+        "false||rm sdlc/feat/approved.json",
+        "sleep 1&rm sdlc/feat/approved.json",
+        "(rm sdlc/feat/approved.json)",
+        "echo x|&tee sdlc/feat/tdd.jsonl",
+        "echo x&>sdlc/feat/deploy.json",
     ] {
         assert_eq!(decision(&pre_bash(&repo, cmd)), "deny", "{cmd}");
     }
@@ -265,6 +276,12 @@ fn bash_writes_to_guarded_files_are_denied() {
         "sed 's/a/b/' sdlc/feat/deploy.json",
         "git commit -m \"rm sdlc/feat/.fix-lock\"",
         "cat > notes.md <<'EOF'\necho x > sdlc/feat/approved.json\nEOF",
+        "git restore --staged src/gen/a.rs",
+        "git restore -S sdlc/feat/test-report.json",
+        "echo 'a;rm sdlc/feat/approved.json'",
+        "echo \"a&&rm sdlc/feat/approved.json\"",
+        "echo x 2>&1|grep sdlc/feat/approved.json",
+        "echo x>&2;cat sdlc/feat/approved.json",
     ] {
         assert!(pre_bash(&repo, cmd).is_none(), "{cmd}");
     }
@@ -276,9 +293,10 @@ fn bash_writes_to_tests_are_denied_only_while_the_fix_lock_is_on() {
     repo.accepted_plan();
     assert!(pre_bash(&repo, "echo x > tests/test_feat.py").is_none());
     repo.run(&["build", "fix", "on"]);
-    for cmd in ["echo x > tests/test_feat.py", "git checkout -- tests/test_feat.py", "sed -i 's/a/b/' tests/test_feat.py"] {
+    for cmd in ["echo x > tests/test_feat.py", "git checkout -- tests/test_feat.py", "sed -i 's/a/b/' tests/test_feat.py", "true;rm tests/test_feat.py"] {
         assert_eq!(decision(&pre_bash(&repo, cmd)), "deny", "{cmd}");
     }
+    assert!(pre_bash(&repo, "git restore --staged tests/test_feat.py").is_none(), "unstaging leaves the file as it is");
     assert!(pre_bash(&repo, "cat tests/test_feat.py").is_none());
 }
 
@@ -321,6 +339,9 @@ fn build_accept_from_bash_asks_the_user() {
         "sdlc build accept --slug feat",
         "cd /x && /opt/plugin/bin/sdlc build accept",
         "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; [ -x \"$D/sdlc\" ] || exit 1; \"$D/sdlc\" build accept",
+        "true;sdlc build accept",
+        "true&&sdlc build accept",
+        "cd x||sdlc build accept",
     ] {
         let out = pre_bash(&repo, cmd);
         assert_eq!(decision(&out), "ask", "{cmd}");
