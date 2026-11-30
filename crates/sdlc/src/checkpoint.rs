@@ -24,6 +24,23 @@ pub fn pending(ctx: &Ctx) -> Res<Vec<String>> {
     Ok(project::changed_files(ctx, &refs))
 }
 
+/// Files committed between `since` and HEAD that are code: everything outside the SDLC home, the SDLC-owned files
+/// (`.sdlc.toml`, CLAUDE.md, REVIEW.md) and `[checkpoint] paths` (what checkpoint commits write). Err names why the range cannot be read (an unknown or missing commit).
+pub fn code_since(ctx: &Ctx, since: &str) -> Res<Vec<String>> {
+    if since.is_empty() {
+        return crate::project::fail("no commit recorded");
+    }
+    let diff = project::run_git(ctx, &["diff", "--name-only", "--relative", since, "HEAD", "--"]);
+    if diff.code != 0 {
+        let short: String = since.chars().take(12).collect();
+        return crate::project::fail(format!("commit {short} is not in this repository (a rebase?)"));
+    }
+    let mut exempt: Vec<String> = project::home_rel(ctx).into_iter().collect();
+    exempt.extend(crate::build::SDLC_OWNED.iter().map(|p| (*p).to_owned()));
+    exempt.extend(project::strings(project::get(&project::config(ctx)?, &["checkpoint", "paths"])));
+    Ok(diff.stdout.lines().filter(|f| !f.is_empty() && !exempt.iter().any(|p| *f == p || f.starts_with(&format!("{p}/")))).map(str::to_owned).collect())
+}
+
 /// A merge, rebase, cherry-pick or revert is in progress (per worktree, so a linked worktree's rebase is seen).
 pub fn busy(ctx: &Ctx) -> bool {
     let git_dir = ctx.root.join(project::git(ctx, &["rev-parse", "--git-dir"]));

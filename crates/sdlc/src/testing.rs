@@ -2,7 +2,7 @@
 
 use crate::artifacts as a;
 use crate::project::{self, Ctx, Res, Verdict, fail, fail_with, verdict};
-use crate::{build, knowledge, packs};
+use crate::{build, checkpoint, knowledge, packs};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -19,8 +19,42 @@ pub fn report(feature: &Path) -> Res<Option<Value>> {
     Ok((!rep.is_null()).then_some(rep))
 }
 
+/// Why a recorded `head` no longer stands for the code: missing, or code committed since (SDLC-only commits do not count).
+fn moved(ctx: &Ctx, head: Option<&str>, what: &str, rerun: &str) -> Res<Option<String>> {
+    let Some(head) = head.filter(|h| !h.is_empty()) else {
+        return Ok(Some(format!("{what} records no head; rerun {rerun}")));
+    };
+    Ok(match checkpoint::code_since(ctx, head) {
+        Ok(files) if files.is_empty() => None,
+        Ok(files) => Some(format!("code changed since {what} ({}); rerun {rerun}", files.join(", "))),
+        Err(b) => Some(format!("{what}: {b}; rerun {rerun}")),
+    })
+}
+
+/// Why test-report.json does not show a passing run of the current code; empty when it does.
+pub fn report_problems(ctx: &Ctx, feature: &Path) -> Res<Vec<String>> {
+    Ok(match report(feature)? {
+        None => vec!["test-report.json missing; run `test run`".to_owned()],
+        Some(rep) if !project::truthy(rep.get("passed")) => vec!["test-report.json shows failures".to_owned()],
+        Some(rep) => moved(ctx, rep.get("head").and_then(Value::as_str), "`test run`", "`test run` and `test review`")?.into_iter().collect(),
+    })
+}
+
+/// Why the recorded review does not cover the current code; empty when `test review` passed at a commit the code has not left.
+pub fn review_problems(ctx: &Ctx, feature: &Path) -> Res<Vec<String>> {
+    let rep = report(feature)?.unwrap_or_default();
+    match rep.get("review") {
+        None => Ok(vec!["the review was never recorded; run `test review`".to_owned()]),
+        Some(review) => Ok(moved(ctx, review.get("head").and_then(Value::as_str), "`test review`", "`test review`")?.into_iter().collect()),
+    }
+}
+
 pub fn run(ctx: &Ctx, feature: &Path) -> Res {
     let cfg = project::config(ctx)?;
+    if project::s(&cfg, &["commands", "test"]).trim().is_empty() {
+        return fail("[commands] test is empty, so nothing would be tested; set [commands] test in .sdlc.toml");
+    }
+    build::require_untampered(feature)?;
     let log = project::read_jsonl(&feature.join("tdd.jsonl"))?;
     let n_cycles = build::cycles(&log);
     let require_tdd = project::truthy(project::get(&cfg, &["build", "require_tdd"]));
@@ -57,7 +91,7 @@ pub fn run(ctx: &Ctx, feature: &Path) -> Res {
     let failed: Vec<Value> = results.iter().filter(|r| r["exit"] != 0).map(|r| r["name"].clone()).collect();
     project::write_json(
         &feature.join("test-report.json"),
-        &json!({"passed": failed.is_empty(), "results": results, "cycles": n_cycles, "deviations": deviations, "ts": project::today()}),
+        &json!({"passed": failed.is_empty(), "results": results, "cycles": n_cycles, "deviations": deviations, "head": project::head_commit(ctx), "ts": project::today()}),
     )?;
     if !failed.is_empty() {
         return fail_with("checks failed: fix the code, not the tests", json!({"failed": failed, "results": results}));
@@ -183,12 +217,20 @@ pub fn review(ctx: &Ctx, feature: &Path) -> Res {
             json!({"open": still}),
         );
     }
+    build::require_untampered(feature)?;
+    let problems = report_problems(ctx, feature)?;
+    if !problems.is_empty() {
+        return fail_with(format!("{}; the review covers a passing `test run` of this code", problems.join("; ")), json!({"problems": problems}));
+    }
     let pack = project::attempt(|| packs::require(ctx, feature, "test"));
     if let Some(secrets) = pack.get("secrets") {
         if project::truthy(Some(secrets)) {
             return fail_with(pack["reason"].as_str().unwrap_or("").to_owned(), json!({"secrets": secrets}));
         }
     }
+    let mut rep = report(feature)?.unwrap_or_default();
+    rep["review"] = json!({"head": project::head_commit(ctx), "ts": project::today()});
+    project::write_json(&feature.join("test-report.json"), &rep)?;
     let mut out = verdict(json!({"ok": true}));
     out.extend(counts);
     out.insert("path".into(), json!(feature.join("review.md")));

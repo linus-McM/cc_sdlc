@@ -188,6 +188,11 @@ pub fn config(ctx: &Ctx) -> Res<Value> {
     Ok(merged)
 }
 
+/// DEFAULT_CONFIG alone: what a hook falls back to when .sdlc.toml does not parse, so the built-in guards still apply.
+pub fn defaults() -> Value {
+    DEFAULTS.clone()
+}
+
 pub fn ensure_config(ctx: &Ctx) -> Res<()> {
     let path = ctx.root.join(CONFIG_NAME);
     if !path.exists() {
@@ -198,6 +203,35 @@ pub fn ensure_config(ctx: &Ctx) -> Res<()> {
 
 pub fn home(ctx: &Ctx) -> PathBuf {
     ctx.root.join(ctx.env.get("SDLC_HOME").unwrap_or("sdlc"))
+}
+
+/// The SDLC home relative to the root (`sdlc` unless SDLC_HOME says otherwise); None when it lies outside the project.
+pub fn home_rel(ctx: &Ctx) -> Option<String> {
+    let home = home(ctx);
+    let rel = home.strip_prefix(&ctx.root).ok()?.to_string_lossy().trim_end_matches('/').to_owned();
+    (!rel.is_empty()).then_some(rel)
+}
+
+/// Where the active feature's slug is recorded: per worktree, in the git dir, so no checkpoint ever commits it.
+fn active_file(ctx: &Ctx) -> Option<PathBuf> {
+    git_dir(&ctx.root).map(|d| d.join("sdlc").join("active"))
+}
+
+/// Record `slug` as the feature the last stage action ran for; best effort (no git dir, no record).
+pub fn record_active(ctx: &Ctx, slug: &str) {
+    if let Some(path) = active_file(ctx) {
+        if !fs::read_to_string(&path).is_ok_and(|t| t.trim() == slug) {
+            let _ = write_whole(&path, &format!("{slug}\n"));
+        }
+    }
+}
+
+/// The feature the last stage action ran for, when one was recorded and still exists.
+pub fn active(ctx: &Ctx) -> Option<PathBuf> {
+    let text = fs::read_to_string(active_file(ctx)?).ok()?;
+    let slug = text.trim();
+    let dir = home(ctx).join(slug);
+    (!slug.is_empty() && !slug.contains('/') && dir.join("intent.md").exists()).then_some(dir)
 }
 
 /// Every feature directory (one holding an intent.md), sorted by name.

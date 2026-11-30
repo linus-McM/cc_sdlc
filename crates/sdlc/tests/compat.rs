@@ -59,7 +59,12 @@ fn python_verdict(argv: &str) -> Value {
 #[test]
 fn legacy_tree_reads_without_migration() {
     let repo = legacy_repo();
-    assert_eq!(repo.run(&["status"]), python_verdict("status"), "status over Python-era intent, spec, plan, test-report and review");
+    // The artifacts read the same; only `next` differs: a Python-era approved.json pins no artifact hashes and its
+    // test-report.json records no head, so the gates (G1, G14) send the feature back to /sdlc:test instead of `complete`.
+    let mut python = python_verdict("status");
+    python["next"] = "/sdlc:test".into();
+    python.as_object_mut().unwrap().remove("optional");
+    assert_eq!(repo.run(&["status"]), python, "status over Python-era intent, spec, plan, test-report and review");
     let watch = repo.run(&["maintain", "watch", "latency"]);
     let python = python_verdict("maintain watch latency");
     for key in ["ok", "metric", "tier", "n", "mean", "sigma", "latest"] {

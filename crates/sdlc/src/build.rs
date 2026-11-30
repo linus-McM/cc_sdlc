@@ -10,12 +10,23 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
-/// REVIEW.md: `test run` copies the template in.
-pub const SDLC_OWNED: &[&str] = &["sdlc/", ".sdlc.toml", "CLAUDE.md", "REVIEW.md"];
+/// REVIEW.md: `test run` copies the template in. The SDLC home (`sdlc/` unless SDLC_HOME moves it) is owned too.
+pub const SDLC_OWNED: &[&str] = &[".sdlc.toml", "CLAUDE.md", "REVIEW.md"];
+/// Files in a feature directory that only the binary writes: the hooks deny Claude's edits to them.
+pub const BINARY_OWNED: &[&str] = &[APPROVED, "tdd.jsonl", "test-report.json", "deploy.json", ".fix-lock", "pr-body.md"];
+/// The artifacts `build accept` pins by hash; their `Status:` line is the binary's to change.
+pub const PINNED: &[&str] = &["intent.md", "spec.md", "plan.md"];
 /// What the user approved at `build accept`: the plan's files and steps, and the commit the build starts from.
 pub const APPROVED: &str = "approved.json";
 /// `2`, `2: parse`, `step 2`: the plan step a TDD log entry belongs to.
 static STEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:step[\s-]*)?(\d+)\b").expect("valid"));
+/// Output that says no test ran, or the runner itself is broken: a red for the wrong reason.
+static WRONG_RED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?im)no test files found|no tests ran|no tests found|collected 0 items|(?:^|\s)0 passing\b|timed out waiting .*webserver|executable doesn't exist|command not found")
+        .expect("valid")
+});
+/// Exit codes of a shell that never ran the tests: timeout, not executable, not found.
+const WRONG_EXITS: &[(i64, &str)] = &[(124, "timed out"), (126, "not executable"), (127, "command not found")];
 
 /// A configured shell command's outcome: the command, its exit and the last 20 lines of its output.
 pub fn run_cmd(ctx: &Ctx, cmd: &str) -> Verdict {
@@ -59,13 +70,35 @@ pub fn plan_state(feature: &Path) -> Res<Value> {
     Ok(json!({"files": files, "steps": steps}))
 }
 
-/// Record the plan as approved. A later approval keeps the first one's base commit: the build is measured from where it started.
+/// sha256 of an artifact with its `Status:` value masked: the binary's status changes never count as an edit.
+pub fn artifact_hash(text: &str) -> String {
+    crate::docs::sha256(a::set_meta(text, "Status", "-").as_bytes())
+}
+
+fn hashes(feature: &Path) -> Res<Map<String, Value>> {
+    let mut out = Map::new();
+    for name in PINNED {
+        let path = feature.join(name);
+        if path.exists() {
+            out.insert((*name).into(), artifact_hash(&project::read_text(&path)?).into());
+        }
+    }
+    Ok(out)
+}
+
+fn is_commit(ctx: &Ctx, sha: &str) -> bool {
+    project::run_git(ctx, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).code == 0
+}
+
+/// Record the plan as approved, with the hash of each approved artifact. A later approval keeps the first one's base
+/// commit while it still exists: the build is measured from where it started.
 pub fn approve(ctx: &Ctx, feature: &Path) -> Res<Verdict> {
     let path = feature.join(APPROVED);
     let earlier = project::read_json(&path, json!({}))?;
-    let base = earlier.get("base").and_then(Value::as_str).filter(|b| !b.is_empty()).map_or_else(|| project::head_commit(ctx), str::to_owned);
+    let base =
+        earlier.get("base").and_then(Value::as_str).filter(|b| !b.is_empty() && is_commit(ctx, b)).map_or_else(|| project::head_commit(ctx), str::to_owned);
     let state = plan_state(feature)?;
-    let data = json!({"base": base, "ts": project::today(), "files": state["files"], "steps": state["steps"]});
+    let data = json!({"base": base, "ts": project::today(), "files": state["files"], "steps": state["steps"], "hashes": hashes(feature)?});
     project::write_json(&path, &data)?;
     let short: String = base.chars().take(12).collect();
     Ok(verdict(
@@ -76,6 +109,29 @@ pub fn approve(ctx: &Ctx, feature: &Path) -> Res<Verdict> {
 fn approved(feature: &Path) -> Res<Option<Value>> {
     let data = project::read_json(&feature.join(APPROVED), Value::Null)?;
     Ok(project::truthy(Some(&data)).then_some(data))
+}
+
+/// Why the approved artifacts cannot be trusted: never approved (no pinned hashes), or one changed since `build accept`.
+pub fn tampered(feature: &Path) -> Res<Vec<String>> {
+    let pinned = approved(feature)?.and_then(|a| a.get("hashes").and_then(Value::as_object).cloned());
+    let Some(pinned) = pinned else {
+        return Ok(vec!["plan.md was never approved: run `sdlc build accept` (the user's one approval)".to_owned()]);
+    };
+    let now = hashes(feature)?;
+    Ok(PINNED
+        .iter()
+        .filter(|name| pinned.get(**name) != now.get(**name))
+        .map(|name| format!("{name} changed after `build accept`; run `sdlc build check`, then `sdlc build accept` again (the user approves the change)"))
+        .collect())
+}
+
+/// `tampered` as a refusal.
+pub fn require_untampered(feature: &Path) -> Res<()> {
+    let reasons = tampered(feature)?;
+    if reasons.is_empty() {
+        return Ok(());
+    }
+    fail_with(reasons.join("; "), json!({"changed": reasons}))
 }
 
 fn strings(v: &Value) -> BTreeSet<String> {
@@ -110,12 +166,18 @@ pub fn missing_steps(feature: &Path, log: &[Value]) -> Res<Vec<String>> {
     Ok(state["steps"].as_object().into_iter().flatten().map(|(n, _)| n.clone()).filter(|n| !done.contains(n)).collect())
 }
 
-/// Planned files the build never changed since the approval's base commit; empty when there is no approval or the base is gone (a rebase).
+/// Planned files the build never changed since the approval's base commit; empty when there is no approval. A base git
+/// cannot diff against (a rebase dropped it) is a refusal: re-accepting pins HEAD as the new base.
 pub fn untouched(ctx: &Ctx, feature: &Path) -> Res<Vec<String>> {
     let Some(approved) = approved(feature)? else { return Ok(vec![]) };
-    let diff = project::run_git(ctx, &["diff", "--name-only", "--relative", approved["base"].as_str().unwrap_or(""), "--"]);
+    let base = approved["base"].as_str().unwrap_or("");
+    let diff = project::run_git(ctx, &["diff", "--name-only", "--relative", base, "--"]);
     if diff.code != 0 {
-        return Ok(vec![]);
+        let short: String = base.chars().take(12).collect();
+        return fail_with(
+            format!("cannot diff against the approved base {short} (gone after a rebase?); run `sdlc build accept` again to pin HEAD as the base"),
+            json!({"base": base, "git": diff.stderr.trim()}),
+        );
     }
     let mut touched: BTreeSet<String> = diff.stdout.lines().map(str::to_owned).collect();
     touched.extend(project::changed_files(ctx, &[]));
@@ -159,6 +221,14 @@ pub fn tdd(ctx: &Ctx, feature: &Path, phase: &str, step: &str, selector: Option<
     if phase == "red" && exit(&result) == 0 {
         return Err(project::blocked(format!("tests passed; a red step must fail first ({cmd})"), Value::Object(result)));
     }
+    if phase == "red" {
+        if let Some(why) = wrong_red(exit(&result), result["tail"].as_str().unwrap_or("")) {
+            return Err(project::blocked(
+                format!("wrong-reason red: {why}; a red must fail on the step's new assertion, not because no test ran or the runner is broken ({cmd})"),
+                Value::Object(result),
+            ));
+        }
+    }
     if phase == "green" {
         if exit(&result) != 0 {
             return Err(project::blocked("tests still failing; fix the code, not the tests", Value::Object(result)));
@@ -190,6 +260,14 @@ pub fn tdd(ctx: &Ctx, feature: &Path, phase: &str, step: &str, selector: Option<
         out.insert("next".into(), "list the unplanned files in plan.md 'Files that change' or revert them, then `build sync` and commit the step".into());
     }
     Ok(out)
+}
+
+/// Why a failing run is not a real red: a shell exit that never ran the tests, or output that says none ran.
+pub fn wrong_red(exit: i64, tail: &str) -> Option<String> {
+    if let Some((code, what)) = WRONG_EXITS.iter().find(|(c, _)| *c == exit) {
+        return Some(format!("exit {code} ({what})"));
+    }
+    WRONG_RED.find(tail).map(|m| format!("the output says `{}`", m.as_str().trim()))
 }
 
 /// Commit everything the step changed as `build(<slug>): <step>`; plan sync has passed, so every changed file is planned or SDLC-owned.
@@ -242,13 +320,14 @@ pub fn planned_files(feature: &Path) -> Res<Vec<String>> {
     Ok(a::list_items(&a::section(&project::read_text(&plan)?, "Files that change").unwrap_or_default()))
 }
 
-pub fn is_sdlc_owned(rel: &str) -> bool {
-    SDLC_OWNED.iter().any(|p| rel.starts_with(p))
+/// Files the plan never lists: the SDLC home (wherever SDLC_HOME puts it) and the fixed SDLC_OWNED names.
+pub fn is_sdlc_owned(ctx: &Ctx, rel: &str) -> bool {
+    project::home_rel(ctx).is_some_and(|home| rel.starts_with(&format!("{home}/"))) || SDLC_OWNED.iter().any(|p| rel.starts_with(p))
 }
 
 pub fn sync(ctx: &Ctx, feature: &Path) -> Res {
     let planned = planned_files(feature)?;
-    let unplanned: Vec<String> = project::changed_files(ctx, &[]).into_iter().filter(|f| !planned.contains(f) && !is_sdlc_owned(f)).collect();
+    let unplanned: Vec<String> = project::changed_files(ctx, &[]).into_iter().filter(|f| !planned.contains(f) && !is_sdlc_owned(ctx, f)).collect();
     if !unplanned.is_empty() {
         return fail_with("changed files not listed in plan.md; add them in the same commit", json!({"unplanned": unplanned, "planned": planned}));
     }
@@ -257,6 +336,9 @@ pub fn sync(ctx: &Ctx, feature: &Path) -> Res {
 
 pub fn fix(feature: &Path, state: &str) -> Res {
     let lock = feature.join(".fix-lock");
+    if !matches!(state, "on" | "off") {
+        return fail(format!("build fix takes on or off, not {}; the lock is unchanged", crate::pyjson::repr(state)));
+    }
     let on = state == "on";
     if on {
         project::write_text(&lock, "")?;

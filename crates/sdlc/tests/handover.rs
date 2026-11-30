@@ -40,6 +40,7 @@ fn open_items_come_from_spec_concerns() {
 fn review_overwrites_with_findings() {
     let repo = Repo::new();
     repo.accepted_plan();
+    repo.tested();
     repo.write("sdlc/feat/review.md", "# Review\n\n## Bugs\n- none\n\n## Security\n- none\n\n## Compliance\n- R1: met, tests/test_feat.py\n- Nit: name\n");
     assert_eq!(repo.run(&["test", "review"])["handover"], HANDOVER);
     let text = repo.read(HANDOVER);

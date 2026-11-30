@@ -289,9 +289,11 @@ fn status_next_ends_at_the_test_stage() {
     let repo = Repo::new();
     repo.accepted_plan();
     assert_eq!(repo.run(&["status"])["next"], "/sdlc:test");
-    repo.write("sdlc/feat/test-report.json", "{\"passed\": true}");
+    repo.tested();
     assert_eq!(repo.run(&["status"])["next"], "/sdlc:test");
     repo.write("sdlc/feat/review.md", REVIEW_OK);
+    assert_eq!(repo.run(&["status"])["next"], "/sdlc:test", "complete only once `test review` records the review");
+    assert_eq!(repo.run(&["test", "review"])["ok"], true);
     let out = repo.run(&["status"]);
     assert_eq!(out["next"], "complete");
     assert_eq!(out["optional"], "/sdlc:deploy");

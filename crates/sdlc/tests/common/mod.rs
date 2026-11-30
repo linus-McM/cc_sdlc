@@ -176,6 +176,15 @@ impl Repo {
         self.toml_config(&[("commands", &values)]);
     }
 
+    /// The build done and committed, then a passing `test run`: what `test review` and the deploy gates need.
+    pub fn tested(&self) {
+        self.cycle("1");
+        self.build_out();
+        self.commit_all("build");
+        let out = self.run(&["test", "run"]);
+        assert_eq!(out["ok"], true, "{out}");
+    }
+
     pub fn json(&self, rel: &str) -> Value {
         serde_json::from_str(&self.read(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
     }

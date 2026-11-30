@@ -184,9 +184,11 @@ fn post_edit_warns_when_file_not_in_plan() {
 fn post_edit_drops_the_plan_note_once_the_feature_is_ready_to_deploy() {
     let repo = Repo::new();
     repo.accepted_plan();
-    repo.write("sdlc/feat/test-report.json", "{\"passed\": true}");
+    repo.tested();
     assert!(context(&post_edit(&repo, &edit(&repo.path("rogue.py")))).contains("plan.md"));
     repo.write("sdlc/feat/review.md", REVIEW_OK);
+    assert!(context(&post_edit(&repo, &edit(&repo.path("rogue.py")))).contains("plan.md"), "not ready until `test review` records it");
+    assert_eq!(repo.run(&["test", "review"])["ok"], true);
     assert!(post_edit(&repo, &edit(&repo.path("rogue.py"))).is_none());
 }
 
@@ -291,7 +293,10 @@ fn a_config_problem_is_context_never_a_denial() {
     repo.on("SDLC_KNOWLEDGE");
     repo.write("sdlc/feat/intent.md", "# Intent: F\n");
     repo.write(".sdlc.toml", "[build\n");
-    assert!(hooks::run("pre-edit", &edit(&repo.path("a.py")).to_string(), &repo.ctx).is_none());
+    // Since G13 the pre-edit hook says so (the built-in guards still apply), but an ordinary file is never denied.
+    let pre: Value = serde_json::from_str(&hooks::run("pre-edit", &edit(&repo.path("a.py")).to_string(), &repo.ctx).unwrap()).unwrap();
+    assert!(pre["hookSpecificOutput"].get("permissionDecision").is_none(), "{pre}");
+    assert!(pre["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains(".sdlc.toml is not valid TOML"), "{pre}");
     let out: Value = serde_json::from_str(&hooks::run("post-edit", &edit(&repo.path("a.py")).to_string(), &repo.ctx).unwrap()).unwrap();
     assert!(out["hookSpecificOutput"]["additionalContext"].as_str().unwrap().starts_with("sdlc hook post-edit: .sdlc.toml is not valid TOML"));
 }
