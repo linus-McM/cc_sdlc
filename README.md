@@ -122,7 +122,7 @@ Run this stage when you want a PR or a release; the loop is already complete wit
 
 Readings land in `sdlc/metrics.jsonl`; bands in `sdlc/bands.toml`. Detection is Western Electric rules on a rolling baseline, deterministic code: 1σ logs, 2σ triggers a read-only diagnosis and a three-line SITREP, 3σ writes an intent with the evidence and returns you to `/sdlc:plan`. Claude never acts beyond a PR or the rehearsed rollback; you decide whether to fix now, schedule or dismiss.
 
-**Readings and bands.** `sdlc/metrics.jsonl` holds one `{"metric","value","ts"}` object per line, fed by `sdlc maintain ingest` from CI or a webhook. In `sdlc/bands.toml` set `bad = "high"` or `"low"` per metric so an improvement never counts as a breach. `sdlc knowledge refresh` appends `knowledge_nodes`, `knowledge_communities`, `knowledge_stale`, `knowledge_unverified` and `knowledge_behind` readings, so the `knowledge_stale` and `knowledge_behind` bands in the template watch index freshness like any production signal.
+**Readings and bands.** `sdlc/metrics.jsonl` holds one `{"metric","value","ts"}` object per line, fed by `sdlc maintain ingest` from CI or a webhook. In `sdlc/bands.toml` set `bad = "high"` or `"low"` per metric so an improvement never counts as a breach. Knowledge readings (`knowledge_nodes`, `knowledge_stale`, `knowledge_behind`, ...) go to `.sdlc/knowledge-metrics.jsonl`, never to this file, so no band watches them; `sdlc knowledge status` reports index freshness.
 
 ## Guardrails
 

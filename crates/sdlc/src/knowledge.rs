@@ -579,7 +579,7 @@ fn conf_i64(conf: &Value, key: &str) -> i64 {
 }
 
 /// Paths whose commits never make the graph or the bundle stale, because sdlc writes them itself: the bundle, `.sdlc/`,
-/// the `[maintain] metrics` file, the SDLC home and `[checkpoint] paths`. Shared by `status`, the packs and the hooks.
+/// the `[maintain] metrics` file, the SDLC home and `[checkpoint] paths`. Shared by `status` and the packs.
 pub fn exempt_paths(ctx: &Ctx) -> Res<Vec<String>> {
     let conf = project::config(ctx)?;
     let mut out = vec![format!("{}/", bundle_name(&cfg(ctx)?)), format!("{}/", graph::OUT_DIR)];

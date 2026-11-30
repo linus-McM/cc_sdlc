@@ -66,6 +66,9 @@ pub fn commit(ctx: &Ctx, stage: &str, action: &str, produced: &Path, only: Optio
         return Ok(skip);
     }
     let files = match only {
+        Some(paths) if paths.is_empty() || paths.iter().any(|p| p.trim_matches(['/', '.']).is_empty()) => {
+            return fail_with("a scoped checkpoint names no paths; refusing to commit the whole working tree", json!({"committed": false}));
+        }
         Some(paths) => changed_under(ctx, paths)?,
         None => pending(ctx)?,
     };

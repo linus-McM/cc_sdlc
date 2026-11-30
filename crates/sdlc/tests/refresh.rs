@@ -135,6 +135,24 @@ fn boundary_refresh_rides_the_checkpoint_commit() {
 }
 
 #[test]
+fn review_and_record_refresh_into_their_checkpoint_commit() {
+    let repo = committed();
+    repo.fill("sdlc/feat/plan.md", &[("Proof", "done")]);
+    repo.write("sdlc/feat/test-report.json", "{\"ok\": true, \"passed\": [\"test\"]}");
+    repo.write("sdlc/feat/review.md", common::REVIEW_OK);
+    for (n, argv) in [["test", "review", ""], ["deploy", "record", "dev"]].iter().enumerate() {
+        let lessons = repo.read("sdlc/lessons.md");
+        repo.write("sdlc/lessons.md", &format!("{lessons}- 2026-09-0{n}: lesson before {}\n", argv[0]));
+        let argv: Vec<&str> = argv.iter().copied().filter(|a| !a.is_empty()).collect();
+        let out = repo.run(&argv);
+        assert_eq!((out["ok"].clone(), out["refresh"]["ok"].clone()), (json!(true), json!(true)), "{argv:?}: {out}");
+        assert_eq!(out["checkpoint"]["committed"], true, "{argv:?}: {out}");
+        let files = files_in(&repo, "HEAD");
+        assert!(files.iter().any(|f| f.starts_with("sdlc/knowledge/lessons/")), "{argv:?}: {files:?}");
+    }
+}
+
+#[test]
 fn accept_refreshes_once() {
     let mut repo = Repo::new();
     repo.knowledge();

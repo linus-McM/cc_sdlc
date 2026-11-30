@@ -153,6 +153,21 @@ fn scoped_commit_leaves_other_pending_files() {
     assert_eq!(files_in(&repo), vec!["sdlc/lessons.md"]);
 }
 
+/// A scope with no paths, or with an empty path, is a refusal: a pathspec-less `git status` would commit the whole tree.
+#[test]
+fn empty_scope_commits_nothing() {
+    let repo = on();
+    repo.write("src/app.py", "x = 1\n");
+    repo.write("sdlc/knowledge/index.md", "x\n");
+    let before = subjects(&repo);
+    for only in [vec![], vec![String::new()]] {
+        let out = checkpoint::commit(&repo.ctx, "knowledge", "refresh", &repo.path("sdlc/knowledge"), Some(&only));
+        let reason = out.map(|v| serde_json::Value::Object(v).to_string()).unwrap_or_else(|b| b.verdict["reason"].to_string());
+        assert!(reason.contains("no paths"), "{only:?}: {reason}");
+        assert_eq!(subjects(&repo), before, "{only:?}");
+    }
+}
+
 #[test]
 fn green_commits_the_step_once_sync_passes() {
     let repo = on();

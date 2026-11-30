@@ -214,9 +214,13 @@ pub fn boundary(stage: &str, action: Option<&str>) -> Option<&'static str> {
 /// here: `stages::accept` already refreshes once, through `knowledge::publish`.
 pub const REFRESH: &[(&str, &str)] = &[("test", "review"), ("deploy", "record"), ("maintain", "lesson")];
 
-/// The paths a boundary's commit is limited to: a knowledge refresh commits its bundle and nothing else.
-fn commit_scope(ctx: &Ctx, stage: &str, action: Option<&str>) -> Option<Vec<String>> {
-    ((stage, action) == ("knowledge", Some("refresh"))).then(|| knowledge::bundle_dir(ctx).map(|d| vec![project::rel(ctx, &d)]).unwrap_or_default())
+/// The paths a boundary's commit is limited to: a knowledge refresh commits its bundle and nothing else. An unreadable
+/// bundle setting is an error, never an empty scope (which `checkpoint::commit` refuses anyway).
+fn commit_scope(ctx: &Ctx, stage: &str, action: Option<&str>) -> Res<Option<Vec<String>>> {
+    if (stage, action) != ("knowledge", Some("refresh")) {
+        return Ok(None);
+    }
+    Ok(Some(vec![project::rel(ctx, &knowledge::bundle_dir(ctx)?)]))
 }
 
 fn is(table: &[(&str, &str)], stage: &str, action: Option<&str>) -> bool {
@@ -265,8 +269,7 @@ pub fn main(argv: &[&str], ctx: &Ctx) -> Result<Verdict, clap::Error> {
         if is(REFRESH, &ns.stage, action) && knowledge::enabled(ctx).unwrap_or(false) {
             result.insert("refresh".into(), Value::Object(knowledge::brief_refresh(project::attempt(|| knowledge::refresh(ctx)))));
         }
-        let scope = commit_scope(ctx, &ns.stage, action);
-        let commit = project::attempt(|| checkpoint::commit(ctx, &ns.stage, &label, &path, scope.as_deref()));
+        let commit = project::attempt(|| checkpoint::commit(ctx, &ns.stage, &label, &path, commit_scope(ctx, &ns.stage, action)?.as_deref()));
         result.insert("checkpoint".into(), Value::Object(commit));
     }
     result.insert("stage".into(), ns.stage.clone().into());

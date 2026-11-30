@@ -43,19 +43,34 @@ fn graph_build_within_post_commit_budget() {
     let report = bench(&Runner::Bin(root.join("target/release/sdlc")), 5, EVENTS, dir.path()).unwrap();
     assert!(slower(&baseline, &report).is_empty(), "{:?}", slower(&baseline, &report));
     // Since 1.3 the post-commit hook refreshes nothing (the bundle refreshes at stage boundaries), so the graph build is
-    // timed through the command that now runs it.
+    // timed through the command that now runs it: a median of 5 cold refreshes (graph and bundle removed before each),
+    // with the same environment the hook bench gives each event.
     let fixture = dir.path().join("fixture");
-    let start = std::time::Instant::now();
-    let out = std::process::Command::new(root.join("target/release/sdlc"))
-        .args(["knowledge", "refresh"])
-        .current_dir(&fixture)
-        .env("CLAUDE_PLUGIN_ROOT", root.join("plugin"))
-        .env("SDLC_CHECKPOINT", "off")
-        .output()
-        .unwrap();
-    let ms = start.elapsed().as_secs_f64() * 1000.0;
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-    assert!(ms < baseline.medians["post-commit"], "refresh took {ms:.1} ms, more than the Python post-commit's {:.1} ms", baseline.medians["post-commit"]);
+    let bundle = fixture.join("sdlc/knowledge");
+    let mut samples = vec![];
+    for _ in 0..5 {
+        for out in [fixture.join(".sdlc"), bundle.clone()] {
+            if out.exists() {
+                std::fs::remove_dir_all(&out).unwrap();
+            }
+        }
+        let start = std::time::Instant::now();
+        let out = std::process::Command::new(root.join("target/release/sdlc"))
+            .args(["knowledge", "refresh"])
+            .current_dir(&fixture)
+            .env("CLAUDE_PLUGIN_ROOT", root.join("plugin"))
+            .env("CLAUDE_PROJECT_DIR", &fixture)
+            .env("SDLC_CHECKPOINT", "off")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_INDEX_FILE")
+            .output()
+            .unwrap();
+        samples.push(start.elapsed().as_secs_f64() * 1000.0);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    }
+    let ms = median(&mut samples);
+    let budget = baseline.medians["post-commit"];
+    assert!(ms < budget, "refresh median {ms:.1} ms over {samples:?}, more than the Python post-commit's {budget:.1} ms");
     let graph = std::fs::read_to_string(fixture.join(".sdlc/graph.json")).expect("the refresh built the graph");
     assert!(graph.contains("src_app_core_run"), "the graph names the fixture's code");
 }
