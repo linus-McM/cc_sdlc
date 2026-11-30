@@ -62,6 +62,12 @@ fn bootstrap_installs_wires_and_tracks() {
         assert_eq!(step(&again, name)["state"], "present", "{again}");
     }
     assert_eq!(repo.gortex_calls().matches("curl ").count(), 1);
+    assert!(repo.gortex_calls().contains("curl -fsSL --retry 2 --max-time "), "{}", repo.gortex_calls());
+    let timeout = |name: &str| std::fs::read_to_string(repo.ctx.home_dir().join(format!("{name}.timeout"))).unwrap().trim().to_owned();
+    assert_eq!(timeout("curl"), "300", "the download is a long call");
+    assert_eq!(timeout("gortex-install"), "300", "wiring is a long call");
+    assert_eq!(timeout("gortex-track"), "300", "tracking is a long call");
+    assert_eq!(timeout("gortex-version"), "10", "a probe");
 }
 
 #[test]
@@ -361,4 +367,56 @@ fn large_impact_answers_are_summarised_and_pending_analysis_is_retried() {
     let plan = repo.run(&["knowledge", "facts", "plan"]);
     assert_eq!(plan["failed"], json!([]), "{plan}");
     assert_eq!(repo.json(".sdlc/facts/feat/plan.json")["facts"]["hotspots"], json!({"hotspots": [{"name": "hot"}]}));
+}
+
+/// A Gortex that hangs on every call (version, repos, daemon status) costs a stage entry one probe, not one per question:
+/// after the first time-out the process treats that binary as hung, asks it nothing more and does not reinstall it.
+fn fully_hung_entry(probe_secs: Option<&str>) -> (std::time::Duration, String) {
+    let mut repo = Repo::new();
+    repo.gortex();
+    assert_eq!(repo.run(&["knowledge", "bootstrap", "--install"])["ok"], true);
+    sdlc::hooks::session_start(&json!({"cwd": repo.root, "session_id": "s1"}), &repo.ctx).unwrap();
+    std::fs::write(repo.ctx.home_dir().join("gortex-hang"), "").unwrap();
+    std::fs::write(repo.ctx.home_dir().join("gortex.log"), "").unwrap();
+    if let Some(secs) = probe_secs {
+        repo.ctx.env.set("SDLC_PROBE_TIMEOUT", secs);
+    }
+    let start = std::time::Instant::now();
+    let out = repo.run(&["plan", "new", "Feat"]);
+    let took = start.elapsed();
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(out["gortex"]["ready"], false, "{out}");
+    (took, repo.gortex_calls())
+}
+
+#[test]
+fn a_fully_hung_gortex_costs_one_probe() {
+    let (took, calls) = fully_hung_entry(Some("2"));
+    assert!(took < std::time::Duration::from_secs(4), "more than one probe timed out: {took:?}\n{calls}");
+    assert_eq!(calls.lines().count(), 1, "one call, then nothing more: {calls}");
+    assert!(!calls.contains("curl") && !calls.contains("track"), "a hung binary is not reinstalled or tracked: {calls}");
+}
+
+/// At the real probe bound (10 s) a fully hung Gortex holds a stage entry for one probe only.
+#[test]
+fn a_fully_hung_gortex_at_the_default_bound_costs_one_probe() {
+    let (took, calls) = fully_hung_entry(None);
+    assert!(took < std::time::Duration::from_secs(15), "more than one probe timed out: {took:?}\n{calls}");
+}
+
+/// A compaction or /clear runs SessionStart again in the same Claude Code process, which loaded its hooks and MCP servers
+/// at start. Wiring done since stays "after this session started" until a real new session (startup or resume).
+#[test]
+fn compaction_and_clear_keep_what_the_process_started_with() {
+    let mut repo = Repo::new();
+    repo.gortex();
+    let start = |id: &str, source: &str| sdlc::hooks::session_start(&json!({"cwd": repo.root, "session_id": id, "source": source}), &repo.ctx).unwrap();
+    start("s1", "startup");
+    assert_eq!(repo.run(&["knowledge", "bootstrap", "--install"])["ok"], true);
+    start("s1", "compact");
+    assert_eq!(sdlc::gortex::readiness(&repo.ctx).unwrap()["ready"], false, "a compaction loads no tools");
+    start("s1b", "clear");
+    assert_eq!(sdlc::gortex::readiness(&repo.ctx).unwrap()["ready"], false, "a /clear loads no tools");
+    start("s2", "startup");
+    assert_eq!(sdlc::gortex::readiness(&repo.ctx).unwrap(), json!({"ready": true}));
 }

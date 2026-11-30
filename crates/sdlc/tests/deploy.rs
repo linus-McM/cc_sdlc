@@ -224,3 +224,13 @@ fn templates_and_config_carry_evals_and_no_knowledge_bands() {
         json!({"source": "git-subdir", "url": "https://github.com/linus-McM/cc_sdlc.git", "path": "plugin", "ref": "main"})
     );
 }
+
+/// The rehearsal's `git worktree add` is a full checkout that runs the project's checkout hooks: a long call (300 s).
+#[test]
+fn deploy_rehearse_checkout_gets_the_long_timeout() {
+    let repo = tested();
+    repo.write(".git/hooks/post-checkout", "#!/bin/sh\necho \"${SDLC_CALL_TIMEOUT:-none}\" > \"$(git rev-parse --git-common-dir)/hook.timeout\"\n");
+    std::process::Command::new("chmod").args(["755", repo.path(".git/hooks/post-checkout").to_str().unwrap()]).status().unwrap();
+    assert_eq!(repo.run(&["deploy", "rehearse"])["ok"], true);
+    assert_eq!(repo.read(".git/hook.timeout").trim(), "300");
+}

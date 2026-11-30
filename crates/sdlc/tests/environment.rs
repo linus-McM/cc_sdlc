@@ -234,7 +234,7 @@ fn missing_optional_tools_are_reported_once_per_session() {
     assert!(out["knowledge"]["reason"].as_str().unwrap().contains("repomix"), "a new session hears it again: {out}");
 }
 
-/// The project root is the nearest directory holding `.sdlc.toml`, else the git top level, else where the call started.
+/// The project root is the nearest directory holding `.sdlc.toml` or `.git`, else where the call started.
 #[test]
 fn root_is_discovered_from_a_subdirectory() {
     let repo = Repo::new();
@@ -327,4 +327,57 @@ fn compaction_keeps_what_was_said() {
     assert!(repo.run(&["design", "new"]).get("knowledge").is_none(), "compaction is the same session");
     start("s2", "startup");
     assert!(repo.run(&["design", "new"])["knowledge"]["reason"].as_str().unwrap().contains("repomix"), "a new session hears it again");
+}
+
+/// A child sees the bound it runs under in SDLC_CALL_TIMEOUT (seconds), so a test can tell which bound a call site chose.
+#[test]
+fn a_child_sees_its_timeout() {
+    let repo = Repo::new();
+    let seen = |opts: project::Opts| project::run_cmd(&repo.ctx, &["sh", "-c", "echo ${SDLC_CALL_TIMEOUT:-none}"], opts).stdout.trim().to_owned();
+    assert_eq!(seen(project::Opts::default()), "30");
+    assert_eq!(seen(project::Opts::long()), "300");
+    assert_eq!(seen(project::Opts { timeout: None, ..project::Opts::default() }), "none");
+}
+
+/// A Claude Code linked worktree lives inside the main checkout (`.claude/worktrees/<name>`). Without its own
+/// `.sdlc.toml` its root is its own top level, never the parent checkout that holds one.
+#[test]
+fn root_discovery_stops_at_the_checkout_boundary() {
+    let repo = Repo::new();
+    repo.write(".sdlc.toml", "[commands]\ntest = \"true\"\n");
+    let wt = repo.path(".claude/worktrees/w");
+    std::fs::create_dir_all(wt.join("src/app")).unwrap();
+    std::fs::write(wt.join(".git"), "gitdir: /elsewhere\n").unwrap();
+    assert_eq!(project::discover_root(&wt.join("src/app")), wt, "the worktree's own top level");
+    assert_eq!(project::discover_root(&wt), wt);
+    std::fs::write(wt.join(".sdlc.toml"), "").unwrap();
+    assert_eq!(project::discover_root(&wt.join("src/app")), wt);
+    assert_eq!(project::discover_root(&repo.path("src")), repo.root, "the main checkout still finds its own");
+}
+
+/// A missing Archify (stage documents on, Node present, no Archify skill) or a missing Gortex never blocks a stage: the stage goes on, the tool is named
+/// on the first entry of a session only, and a new session names it again.
+#[test]
+fn missing_archify_and_gortex_never_block_a_stage() {
+    let mut repo = Repo::new();
+    repo.accepted_intent();
+    let tools = repo.knowledge();
+    tools.install("node", common::FAKE_NODE);
+    repo.on("SDLC_DOCS");
+    repo.on("SDLC_GORTEX");
+    repo.ctx.env.remove("CI");
+    assert_eq!(repo.run(&["knowledge", "bootstrap"])["ok"], false, "archify and gortex are missing");
+    let start = |id: &str| sdlc::hooks::session_start(&json!({"cwd": repo.root, "session_id": id}), &repo.ctx).unwrap();
+    start("s1");
+    let out = repo.run(&["design", "new"]);
+    assert_eq!(out["ok"], true, "{out}");
+    let reason = out["knowledge"]["reason"].as_str().unwrap();
+    assert!(reason.starts_with("optional tools missing: ") && reason.contains("archify") && reason.contains("gortex"), "{out}");
+    assert_eq!(out["gortex"]["ready"], false, "{out}");
+    let out = repo.run(&["design", "new"]);
+    assert_eq!(out["ok"], true, "{out}");
+    assert!(out.get("knowledge").is_none(), "said once this session: {out}");
+    start("s2");
+    let out = repo.run(&["design", "new"]);
+    assert!(out["ok"] == true && out["knowledge"]["reason"].as_str().unwrap().contains("archify"), "a new session hears it again: {out}");
 }

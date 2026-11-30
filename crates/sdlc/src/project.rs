@@ -239,11 +239,11 @@ pub fn defaults() -> Value {
     DEFAULTS.clone()
 }
 
-/// The project root for a call that started in `start`: the nearest directory up from it holding `.sdlc.toml`, else the
-/// nearest holding `.git` (the git top level, found without spawning git), else `start`.
+/// The project root for a call that started in `start`: the nearest directory up from it holding `.sdlc.toml` or `.git`
+/// (the git top level, found without spawning git), else `start`. The search stops at the checkout's top level, so a
+/// linked worktree inside another checkout (`.claude/worktrees/<name>`) never resolves to that checkout.
 pub fn discover_root(start: &Path) -> PathBuf {
-    let nearest = |name: &str| start.ancestors().find(|d| d.join(name).exists()).map(Path::to_path_buf);
-    nearest(CONFIG_NAME).or_else(|| nearest(".git")).unwrap_or_else(|| start.to_path_buf())
+    start.ancestors().find(|d| d.join(CONFIG_NAME).exists() || d.join(".git").exists()).map_or_else(|| start.to_path_buf(), Path::to_path_buf)
 }
 
 /// A marker file, the toolchain it names and that toolchain's `[commands]`.
@@ -446,10 +446,17 @@ pub fn timeout_of(value: Option<&Value>, default: u64) -> Option<Duration> {
     (secs > 0.0).then(|| Duration::from_secs_f64(secs))
 }
 
+/// The env var a child reads its bound from: whole seconds, absent when it may run for ever.
+pub const CALL_TIMEOUT_VAR: &str = "SDLC_CALL_TIMEOUT";
+
 /// Run an external tool without a shell; never fails on a non-zero exit. A timeout is exit 124 with the reason in stderr.
+/// The child sees its bound in CALL_TIMEOUT_VAR (and the hooks it runs, e.g. git's, see it too).
 pub fn run_cmd(ctx: &Ctx, argv: &[&str], opts: Opts) -> Output {
     let mut cmd = Command::new(argv[0]);
-    cmd.args(&argv[1..]).current_dir(&ctx.root).env_clear().envs(ctx.env.vars()).envs(opts.env.iter().copied());
+    cmd.args(&argv[1..]).current_dir(&ctx.root).env_clear().envs(ctx.env.vars()).env_remove(CALL_TIMEOUT_VAR).envs(opts.env.iter().copied());
+    if let Some(t) = opts.timeout {
+        cmd.env(CALL_TIMEOUT_VAR, t.as_secs_f64().ceil().to_string());
+    }
     spawn(cmd, argv[0], opts)
 }
 
@@ -565,9 +572,14 @@ pub fn which(ctx: &Ctx, name: &str) -> Option<PathBuf> {
 }
 
 pub fn run_git(ctx: &Ctx, args: &[&str]) -> Output {
+    run_git_with(ctx, args, Opts::default())
+}
+
+/// `git <args>` with `opts`: Opts::long() for a checkout or a commit, which run the project's git hooks.
+pub fn run_git_with(ctx: &Ctx, args: &[&str], opts: Opts) -> Output {
     let mut argv = vec!["git"];
     argv.extend_from_slice(args);
-    run_cmd(ctx, &argv, Opts::default())
+    run_cmd(ctx, &argv, opts)
 }
 
 /// `git <args>` stdout without its trailing newlines.
@@ -725,15 +737,25 @@ pub fn session_path(ctx: &Ctx) -> PathBuf {
 }
 
 /// Start a session record: `fields` (e.g. whether Gortex was wired) plus the id. The said notes start empty, except on a
-/// compaction or resume (`source`) of the same session, which keeps them. Best effort.
+/// compaction or resume (`source`) of the same session, which keeps them. A compaction or /clear runs in the Claude Code
+/// process that already started, which loaded its hooks and MCP servers then: the `fields` recorded at its start stay.
+/// Best effort.
 pub fn start_session(ctx: &Ctx, id: Option<&str>, source: Option<&str>, fields: Map<String, Value>) {
     // A compaction or resume keeps the conversation: what was said in it stays said. A startup or /clear starts afresh.
     let same = id.is_some() && matches!(source, Some("compact" | "resume"));
-    let said =
-        session(ctx).filter(|r| same && r.get("session_id").and_then(Value::as_str) == id).and_then(|mut r| r.remove("said")).unwrap_or_else(|| json!([]));
+    let previous = session(ctx);
+    let said = previous
+        .as_ref()
+        .filter(|r| same && r.get("session_id").and_then(Value::as_str) == id)
+        .and_then(|r| r.get("said").cloned())
+        .unwrap_or_else(|| json!([]));
+    let same_process = matches!(source, Some("compact" | "clear"));
     let mut record = Map::new();
     record.insert("session_id".into(), id.map_or(Value::Null, Value::from));
-    record.extend(fields);
+    for (key, value) in fields {
+        let kept = previous.as_ref().filter(|_| same_process).and_then(|r| r.get(&key).cloned());
+        record.insert(key, kept.unwrap_or(value));
+    }
     record.insert("said".into(), said);
     let dir = ctx.root.join(".sdlc");
     let _ = private_dir(&dir).and_then(|()| write_json(&session_path(ctx), &Value::Object(record)));

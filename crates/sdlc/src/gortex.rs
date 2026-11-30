@@ -7,8 +7,9 @@ use crate::knowledge::{Presence, Step, Stop};
 use crate::project::{self, Ctx, Opts, Res};
 use regex::Regex;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 
 /// The pinned release: `# gortex <version>` then `<sha256>  <asset>` lines, written by `xtask gortex-pin`.
 pub const SUMS: &str = "GORTEX_SHA256SUMS";
@@ -37,6 +38,34 @@ fn probe_for(ctx: &Ctx) -> Opts<'static> {
         Some(secs) => Opts { timeout: Some(std::time::Duration::from_secs_f64(secs)), ..Opts::default() },
         None => probe(),
     }
+}
+
+/// Gortex binaries that timed out in this process: asked nothing more, so a hung Gortex costs a stage entry one probe.
+static HUNG: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+
+/// Whether `bin` timed out earlier in this process.
+pub fn hung(bin: &Path) -> bool {
+    HUNG.lock().is_ok_and(|h| h.contains(bin))
+}
+
+fn hung_reason(bin: &Path) -> String {
+    format!("{} did not answer in time earlier in this run", bin.display())
+}
+
+/// `gortex <args>` bounded by `opts`; a time-out marks the binary hung and a hung binary is not run again.
+fn call(ctx: &Ctx, bin: &Path, args: &[&str], opts: Opts) -> project::Output {
+    if hung(bin) {
+        return project::Output { code: 124, stdout: String::new(), stderr: hung_reason(bin) };
+    }
+    let bin_s = bin.to_string_lossy();
+    let argv: Vec<&str> = [&[bin_s.as_ref()][..], args].concat();
+    let out = project::run_cmd(ctx, &argv, opts);
+    if out.code == 124 && out.stderr.starts_with("timed out after") {
+        if let Ok(mut h) = HUNG.lock() {
+            h.insert(bin.to_path_buf());
+        }
+    }
+    out
 }
 
 pub fn enabled(ctx: &Ctx) -> Res<bool> {
@@ -82,7 +111,7 @@ fn install_dir(ctx: &Ctx, conf: &Value) -> PathBuf {
 
 /// The version a gortex binary reports, e.g. "0.64.11".
 fn version_of(ctx: &Ctx, bin: &Path) -> Option<String> {
-    let out = project::run_cmd(ctx, &[&bin.to_string_lossy(), "version"], probe_for(ctx));
+    let out = call(ctx, bin, &["version"], probe_for(ctx));
     (out.code == 0).then(|| VERSION.captures(&out.stdout).map(|c| c[1].to_owned())).flatten()
 }
 
@@ -90,25 +119,26 @@ fn at_least(have: &str, want: &str) -> bool {
     crate::docs::version_tuple(Some(have)) >= crate::docs::version_tuple(Some(want))
 }
 
-/// Every gortex this project can run, PATH first, then the install dir, with the version each reports.
-fn candidates(ctx: &Ctx, conf: &Value) -> Vec<(PathBuf, String)> {
+/// Every gortex this project can find, PATH first, then the install dir.
+fn paths(ctx: &Ctx, conf: &Value) -> Vec<PathBuf> {
     let local = install_dir(ctx, conf).join("gortex");
     let mut found: Vec<PathBuf> = project::which(ctx, "gortex").into_iter().collect();
     if local.is_file() && !found.contains(&local) {
         found.push(local);
     }
-    found.into_iter().filter_map(|p| version_of(ctx, &p).map(|v| (p, v))).collect()
+    found
+}
+
+/// Every gortex this project can run, PATH first, then the install dir, with the version each reports.
+fn candidates(ctx: &Ctx, conf: &Value) -> Vec<(PathBuf, String)> {
+    paths(ctx, conf).into_iter().filter_map(|p| version_of(ctx, &p).map(|v| (p, v))).collect()
 }
 
 /// The gortex to run: the only one there is, or of several the first at the pinned version or newer, else the first that
 /// runs. Versions are asked for only when there is a choice to make.
 pub fn binary(ctx: &Ctx) -> Option<PathBuf> {
     let conf = conf(ctx).ok()?;
-    let local = install_dir(ctx, &conf).join("gortex");
-    let mut paths: Vec<PathBuf> = project::which(ctx, "gortex").into_iter().collect();
-    if local.is_file() && !paths.contains(&local) {
-        paths.push(local);
-    }
+    let mut paths = paths(ctx, &conf);
     if paths.len() < 2 {
         return paths.pop();
     }
@@ -126,7 +156,11 @@ fn guard(ctx: &Ctx) -> Step<()> {
 
 fn need_binary(ctx: &Ctx) -> Step<PathBuf> {
     guard(ctx)?;
-    binary(ctx).ok_or_else(|| Stop::Skipped(NO_BINARY.into()))
+    let bin = binary(ctx).ok_or_else(|| Stop::Skipped(NO_BINARY.into()))?;
+    if hung(&bin) {
+        return Err(Stop::Failed(hung_reason(&bin)));
+    }
+    Ok(bin)
 }
 
 // --- bootstrap step: the binary ---
@@ -135,7 +169,13 @@ pub fn binary_present(ctx: &Ctx, _: &Value) -> Step<Presence> {
     guard(ctx)?;
     let Some(asset) = asset() else { return Err(Stop::Skipped("Gortex publishes no release for this platform".into())) };
     let (want, _) = pinned(ctx, &asset)?;
-    let found = candidates(ctx, &conf(ctx)?);
+    let conf = conf(ctx)?;
+    let found = candidates(ctx, &conf);
+    if found.is_empty()
+        && let Some(stuck) = paths(ctx, &conf).into_iter().find(|p| hung(p))
+    {
+        return Err(Stop::Failed(format!("{}; not reinstalling it", hung_reason(&stuck))));
+    }
     if let Some((path, v)) = found.iter().find(|(_, v)| at_least(v, &want)) {
         return Ok(Presence::Yes(Some(format!("gortex {v} at {}", path.display()))));
     }
@@ -280,7 +320,7 @@ fn primary_root(ctx: &Ctx) -> PathBuf {
 
 /// The `gortex repos --json` entry for the primary checkout, when Gortex tracks it.
 fn repo_entry(ctx: &Ctx, bin: &Path) -> Option<Value> {
-    let out = project::run_cmd(ctx, &[&bin.to_string_lossy(), "repos", "--json"], probe_for(ctx));
+    let out = call(ctx, bin, &["repos", "--json"], probe_for(ctx));
     let want = primary_root(ctx);
     let repos: Value = serde_json::from_str(&out.stdout).ok()?;
     repos.as_array()?.iter().find(|r| r["path"].as_str().is_some_and(|p| Path::new(p).canonicalize().is_ok_and(|p| p == want))).cloned()
@@ -366,10 +406,9 @@ const PENDING_WAIT_SECS: u64 = 15;
 /// One Gortex call as JSON (`--format json` appended), whole, or `{"error": ...}`; never a failure. An answer saying the
 /// analysis is still running is asked once more after the delay it names (at most PENDING_WAIT_SECS).
 fn ask_raw(ctx: &Ctx, bin: &Path, args: &[&str]) -> Value {
-    let bin = bin.to_string_lossy();
-    let argv: Vec<&str> = [&[bin.as_ref()][..], args, &["--format", "json"]].concat();
+    let argv: Vec<&str> = [args, &["--format", "json"]].concat();
     let once = || {
-        let out = project::run_cmd(ctx, &argv, Opts { timeout: Some(std::time::Duration::from_secs(120)), ..Opts::default() });
+        let out = call(ctx, bin, &argv, Opts { timeout: Some(std::time::Duration::from_secs(120)), ..Opts::default() });
         match serde_json::from_str::<Value>(&out.stdout) {
             Ok(v) if out.code == 0 => v,
             _ => {
@@ -487,7 +526,7 @@ pub fn facts(ctx: &Ctx, slug: Option<&str>, stage: Option<&str>) -> Res {
 
 /// Why the Gortex daemon cannot answer (`gortex daemon status` failed or timed out); None when it answers.
 fn daemon_problem(ctx: &Ctx, bin: &Path) -> Option<String> {
-    let out = project::run_cmd(ctx, &[&bin.to_string_lossy(), "daemon", "status"], probe_for(ctx));
+    let out = call(ctx, bin, &["daemon", "status"], probe_for(ctx));
     (out.code != 0).then(|| {
         let why = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
         format!("`gortex daemon status` failed: {}", project::tail(why, 120))

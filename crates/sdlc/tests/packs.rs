@@ -648,3 +648,16 @@ fn pack_adds_gortex_impact_files() {
     assert_eq!(v["files"]["src/app/core.py"], "callee", "the graph hop is kept: {v}");
     assert!(v["files"].get("other/z.py").is_none() && v["files"].get("z.py").is_none());
 }
+
+/// Repomix runs and installs are long calls: the child sees LONG_TIMEOUT (300 s), not the 30 s default.
+#[test]
+fn repomix_runs_and_installs_get_the_long_timeout() {
+    let (repo, tools) = on();
+    ready(&repo);
+    assert_eq!(pack(&repo, "plan", None)["ok"], true);
+    assert_eq!(std::fs::read_to_string(tools.bin.join("repomix.timeout")).unwrap().trim(), "300");
+    tools.uninstall("repomix");
+    repo.run(&["knowledge", "bootstrap", "--install"]);
+    assert!(tools.calls().contains(&"npm i -g repomix".to_owned()), "{:?}", tools.calls());
+    assert_eq!(std::fs::read_to_string(tools.bin.join("npm.timeout")).unwrap().trim(), "300");
+}

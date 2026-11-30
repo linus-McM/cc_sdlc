@@ -135,7 +135,8 @@ pub fn rehearse(ctx: &Ctx, feature: &Path) -> Res {
     let tmp = scratch_dir();
     project::make_dir(&tmp)?;
     let tmp_s = tmp.to_string_lossy().into_owned();
-    let added = project::run_git(ctx, &["worktree", "add", "--detach", &tmp_s, "HEAD"]);
+    // A full checkout that runs the project's checkout hooks (and LFS smudge): a long call.
+    let added = project::run_git_with(ctx, &["worktree", "add", "--detach", &tmp_s, "HEAD"], project::Opts::long());
     if added.code != 0 {
         let _ = std::fs::remove_dir_all(&tmp);
         return fail(format!("rollback rehearsal could not create a worktree: {}", added.stderr.trim()));
