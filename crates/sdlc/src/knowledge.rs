@@ -301,6 +301,9 @@ pub fn remove_block(ctx: &Ctx) -> Res<bool> {
         return Ok(false);
     }
     let left = BLOCK_RE.replace_all(&text, "\n").into_owned();
+    if left == text {
+        return Ok(false);
+    }
     let mode = std::fs::metadata(&hook).map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions())).ok();
     project::write_whole(&hook, &(left.trim_end_matches('\n').to_owned() + "\n"))?;
     if let Some(mode) = mode {
@@ -367,9 +370,15 @@ fn build_graph(ctx: &Ctx, conf: &Value) -> Step<String> {
     Ok(format!("{GRAPH_JSON} built at {}", out["commit"].as_str().unwrap_or("").chars().take(12).collect::<String>()))
 }
 
+/// Built when the index exists and was made from the current graph or an earlier one in its history: a pack rebuilds the
+/// graph at HEAD on demand, which leaves the bundle behind (refreshed at the next boundary), not missing.
 fn bundle_present(ctx: &Ctx, _: &Value) -> Step<Presence> {
-    let built =
-        bundle_dir(ctx)?.join("index.md").exists() && read_state(ctx)?.get("graph_commit").and_then(Value::as_str).map(str::to_owned) == graph_commit(ctx);
+    let consumed = read_state(ctx)?.get("graph_commit").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_owned);
+    let from_this_graph = match (consumed, graph_commit(ctx)) {
+        (Some(consumed), Some(graph)) => consumed == graph || project::run_git(ctx, &["merge-base", "--is-ancestor", &consumed, &graph]).code == 0,
+        _ => false,
+    };
+    let built = bundle_dir(ctx)?.join("index.md").exists() && from_this_graph;
     Ok(if built { Presence::Yes(None) } else { Presence::No })
 }
 
@@ -587,12 +596,22 @@ pub fn exempt_paths(ctx: &Ctx) -> Res<Vec<String>> {
     if !metrics.is_empty() {
         out.push(metrics.to_owned());
     }
-    let home = project::rel(ctx, &project::home(ctx));
-    if !home.is_empty() {
+    if let Some(home) = in_repo(ctx, &project::home(ctx).to_string_lossy()) {
         out.push(format!("{}/", home.trim_end_matches('/')));
     }
-    out.extend(project::strings(project::get(&conf, &["checkpoint", "paths"])));
+    out.extend(project::strings(project::get(&conf, &["checkpoint", "paths"])).iter().filter_map(|p| in_repo(ctx, p)));
     Ok(out)
+}
+
+/// `path` relative to the repository root, or None when it is empty or lies outside it (git refuses such a pathspec).
+fn in_repo(ctx: &Ctx, path: &str) -> Option<String> {
+    let path = Path::new(path);
+    let rel = if path.is_absolute() { path.strip_prefix(&ctx.root).ok()? } else { path };
+    if rel.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return None;
+    }
+    let rel = rel.to_string_lossy().into_owned();
+    (!rel.is_empty()).then_some(rel)
 }
 
 /// The cheap part of status: how far each index is behind HEAD (commits touching only `exempt_paths` left out), and,

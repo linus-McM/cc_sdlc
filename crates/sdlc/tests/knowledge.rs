@@ -903,3 +903,52 @@ fn post_commit_cleans_up_the_checkout_git_ran_in() {
     assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "code", "no refresh commit");
     assert_eq!(repo.read(".git/hooks/post-commit"), "#!/bin/sh\n");
 }
+
+/// A pack rebuilds `.sdlc/graph.json` at HEAD on demand; the bundle, built from an earlier graph of the same history, is
+/// behind (refreshed at the next boundary), not missing.
+#[test]
+fn bootstrap_check_keeps_a_bundle_behind_a_rebuilt_graph_present() {
+    let (repo, _) = refreshed();
+    repo.write("src/app/util.py", "# changed\n");
+    repo.commit_all("code");
+    repo.place_graph();
+    let out = repo.run(&["knowledge", "bootstrap", "check"]);
+    assert_eq!(states(&out)["bundle"], "present", "{out}");
+    let path = "sdlc/knowledge/.state.json";
+    let mut state = repo.json(path);
+    state["graph_commit"] = json!("0123456789abcdef0123456789abcdef01234567");
+    repo.write(path, &state.to_string());
+    let _ = std::fs::remove_file(repo.path(".sdlc/knowledge-checked.json"));
+    let out = repo.run(&["knowledge", "bootstrap", "check"]);
+    assert_eq!(states(&out)["bundle"], "missing", "a bundle from a graph outside this history is rebuilt: {out}");
+}
+
+/// Exempt paths outside the repository (an absolute SDLC_HOME or `[checkpoint] paths` entry) are dropped, so git can
+/// still count how far behind each index is.
+#[test]
+fn exempt_paths_outside_the_repo_are_dropped() {
+    let (mut repo, _) = refreshed();
+    let outside = repo.tmp.path().join("elsewhere");
+    repo.write(".sdlc.toml", &format!("[checkpoint]\npaths = [\"{}\", \"{}/notes.md\"]\n", outside.display(), repo.root.display()));
+    repo.commit_all("config");
+    let exempt = sdlc::knowledge::exempt_paths(&repo.ctx).unwrap();
+    assert!(exempt.iter().all(|p| !p.starts_with('/')) && exempt.contains(&"notes.md".to_owned()), "{exempt:?}");
+    let out = repo.run(&["knowledge", "status"]);
+    assert!(out["bundle"]["behind"].is_number() && out["graph"]["behind"].is_number(), "{out}");
+    assert!(!out["reasons"].to_string().contains("not in this repository's history"), "{out}");
+    repo.ctx.env.set("SDLC_HOME", outside.to_str().unwrap());
+    let exempt = sdlc::knowledge::exempt_paths(&repo.ctx).unwrap();
+    assert!(exempt.iter().all(|p| !p.starts_with('/') && !p.starts_with("..")), "{exempt:?}");
+}
+
+/// A start marker with no end marker is not a block: nothing is removed, and nothing is reported removed.
+#[test]
+fn remove_block_reports_only_a_real_removal() {
+    let mut repo = Repo::new();
+    repo.knowledge();
+    let broken = format!("{GORTEX_BLOCK}# sdlc-knowledge-start\necho half a block\n");
+    repo.write(".git/hooks/post-commit", &broken);
+    assert!(!sdlc::knowledge::remove_block(&repo.ctx).unwrap());
+    assert_eq!(repo.read(".git/hooks/post-commit"), broken);
+    assert_eq!(repo.run(&["knowledge", "bootstrap"])["removed_post_commit"], false);
+}
