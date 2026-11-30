@@ -21,6 +21,15 @@
 - **Quiet refreshes.** A refresh that changes no concept writes nothing tracked: no `.state.json` timestamp, no log entry, no metrics rows. Knowledge metrics moved from your `[maintain] metrics` file to `.sdlc/knowledge-metrics.jsonl`. A hand-run `sdlc knowledge refresh` commits only the bundle directory, never other pending sdlc files. Refreshes hold `<git dir>/sdlc/refresh.lock` and write files whole.
 - **Graph from HEAD.** `.sdlc/graph.json` is built from HEAD's blobs, so uncommitted edits never leak into a graph stamped with HEAD. Context packs rebuild a missing or stale graph on demand instead of refusing.
 
+### Build loop
+
+- **`sdlc build resume`.** Returns the next unfinished plan step (from plan.md and `tdd.jsonl`), its text, whether its red is already written, and `next`. `build red` and `build green` verdicts carry the same `next` ("step 4: <text> — write its test, then `sdlc build red 4`"); after the last green it points to `/simplify`, then `sdlc build simplify`. `build accept` now answers `next: sdlc build resume`.
+- **Steps keyed by number.** `build red|green <n>` takes a bare number and fills the label from plan.md, and refuses a number plan.md does not list. Red and green match by step number, so `13: x` and `13: x y` are the same step.
+- **Typecheck on green.** New `[commands] typecheck` (default `""`). `build green` runs it and `[commands] lint`, when set, after the tests pass and before the step commit; a failure refuses the green.
+- **`new` never clobbers work.** `plan|design|build new` rewrite only an untouched template; they refuse an artifact you edited and always refuse an accepted one. `plan new` over an untouched intent.md now overwrites it instead of reporting "already exists".
+- **Plan path hygiene.** "Files that change" paths drop backticks, collapse `//` and strip `./`; `build check` refuses absolute paths, `..`, whitespace and backslashes. On macOS, plan files and the `test_globs`/`protected_paths` globs match case-insensitively.
+- **HANDOVER.md tracks the build.** It is rewritten atomically after every `build red` and `build green` too, carries a generated `## Progress` block (steps green, remaining, last red and green), and keeps a `## Notes` section you add verbatim. `status` says `/sdlc:build` while a plan step lacks its green (it said `/sdlc:test`).
+
 ## 1.2.0
 
 - **Gortex facts for every stage.** `sdlc knowledge facts <stage>` asks Gortex a fixed set of questions about the stage's files and writes the answers to `.sdlc/facts/<slug>/<stage>.json`; each command runs it before its workflow step and passes the file as `facts`, and every workflow reads it as data before the code:
