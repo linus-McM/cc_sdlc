@@ -106,7 +106,10 @@ fn plan_accept_requires_valid_intent_and_sets_status() {
     assert_eq!(out["next"], "/sdlc:design");
     assert_eq!(out["status"], "accepted");
     assert_eq!(out["pack"], json!({"ok": true, "skipped": "knowledge disabled"}));
-    assert_eq!(out["checkpoint"], json!({"ok": true, "committed": false, "skipped": "checkpoints disabled"}));
+    assert_eq!(
+        out["checkpoint"],
+        json!({"ok": true, "committed": false, "skipped": "checkpoints disabled", "next": "checkpoints are off: commit the stage's output by hand (git add sdlc/ .sdlc.toml, then git commit)"})
+    );
     assert_eq!(out["handover"], "sdlc/feat/HANDOVER.md");
     assert!(repo.read("sdlc/feat/intent.md").contains("Status: accepted"));
 }

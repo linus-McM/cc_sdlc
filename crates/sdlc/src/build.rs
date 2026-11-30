@@ -424,7 +424,9 @@ pub fn wrong_red(exit: i64, tail: &str) -> Option<String> {
 pub fn commit_step(ctx: &Ctx, feature: &Path, step: &str) -> Res {
     let conf = project::config(ctx)?;
     if !(project::truthy(project::get(&conf, &["build", "commit_steps"])) && checkpoint::enabled(ctx)?) {
-        return Ok(verdict(json!({"ok": true, "committed": false, "skipped": "step commits disabled"})));
+        return Ok(verdict(
+            json!({"ok": true, "committed": false, "skipped": "step commits disabled", "next": "step commits are off: commit the step by hand"}),
+        ));
     }
     if let Some(skip) = checkpoint::deferred(ctx) {
         return Ok(skip);

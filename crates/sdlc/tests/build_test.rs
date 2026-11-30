@@ -342,7 +342,10 @@ fn green_with_checkpoints_off_skips_the_step_commit() {
     repo.run(&["build", "red", "1"]);
     repo.write("src/feat.py", "x\n");
     let out = repo.run(&["build", "green", "1"]);
-    assert_eq!(out["commit"], json!({"ok": true, "committed": false, "skipped": "step commits disabled"}));
+    assert_eq!(
+        out["commit"],
+        json!({"ok": true, "committed": false, "skipped": "step commits disabled", "next": "step commits are off: commit the step by hand"})
+    );
 }
 
 #[test]
