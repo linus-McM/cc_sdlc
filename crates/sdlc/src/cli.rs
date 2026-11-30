@@ -63,9 +63,10 @@ pub struct Args {
     pub value: Option<f64>,
     pub only: Option<String>,
     pub max_tokens: Option<i64>,
+    pub install: bool,
 }
 
-fn common() -> [Arg; 4] {
+fn common() -> [Arg; 5] {
     [
         Arg::new("slug").long("slug").help("feature slug (default: most recent)"),
         Arg::new("value").long("value").allow_negative_numbers(true).value_parser(value_parser!(f64)).help("metric value (maintain ingest)"),
@@ -74,6 +75,10 @@ fn common() -> [Arg; 4] {
             .long("max-tokens")
             .value_parser(value_parser!(i64))
             .help("context-pack token budget (knowledge pack); overrides [knowledge] pack_max_tokens"),
+        Arg::new("install")
+            .long("install")
+            .action(clap::ArgAction::SetTrue)
+            .help("knowledge bootstrap: also wire hooks and MCP servers (Gortex) from inside a Claude Code session"),
     ]
 }
 
@@ -107,6 +112,7 @@ fn args_of(stage: &str, m: &ArgMatches) -> Args {
         value: m.get_one::<f64>("value").copied(),
         only: text("only"),
         max_tokens: m.get_one::<i64>("max-tokens").copied(),
+        install: m.get_flag("install"),
     }
 }
 
@@ -163,7 +169,7 @@ fn route(stage: &str, action: Option<&str>) -> Option<Mechanic> {
         ("docs", "draft" | "render" | "check" | "open") => |c, _, ns| docs::mechanic(c, action_of(ns), arg(ns), ns.slug.as_deref()),
         ("workflows", "list") => |c, _, _| workflows::catalog(c),
         ("workflows", "env") => |c, _, _| workflows::env(c),
-        ("knowledge", "bootstrap") => |c, _, ns| knowledge::bootstrap(c, arg(ns) == Some("check"), true),
+        ("knowledge", "bootstrap") => |c, _, ns| knowledge::bootstrap(c, arg(ns) == Some("check"), true, ns.install || !in_session(c)),
         ("knowledge", "status") => |c, _, _| knowledge::status(c),
         ("knowledge", "refresh") => |c, _, _| knowledge::refresh(c),
         ("knowledge", "check") => |c, _, _| knowledge::check(c),
@@ -172,6 +178,11 @@ fn route(stage: &str, action: Option<&str>) -> Option<Mechanic> {
         ("knowledge", "facts") => |c, _, ns| gortex::facts(c, ns.slug.as_deref(), arg(ns)),
         _ => return None,
     })
+}
+
+/// Whether this call runs inside a Claude Code session (its Bash tool sets CLAUDECODE).
+fn in_session(ctx: &Ctx) -> bool {
+    ctx.env.nonempty("CLAUDECODE").is_some()
 }
 
 /// Whether (stage, action) has a mechanic.
@@ -245,11 +256,29 @@ fn entry_notes(ctx: &Ctx, stage: &str, result: &mut Verdict) {
         result.insert("gortex".into(), ready);
     }
     if !result.contains_key("knowledge") {
-        let boot = project::attempt(|| knowledge::bootstrap(ctx, true, false));
-        if boot["ok"] != true {
-            result.insert("knowledge".into(), json!({"ok": false, "reason": boot["reason"], "next": "sdlc knowledge bootstrap"}));
+        let boot = project::attempt(|| knowledge::bootstrap(ctx, true, false, false));
+        if let Some(reason) = knowledge_note(ctx, &boot) {
+            result.insert("knowledge".into(), json!({"ok": false, "reason": reason, "next": "sdlc knowledge bootstrap"}));
         }
     }
+}
+
+/// What a check-only bootstrap has to say on a stage entry: every time while a required step is missing or broken; an
+/// optional tool (Archify, Repomix, Gortex) that is missing or broken only the first time in a session.
+fn knowledge_note(ctx: &Ctx, boot: &Verdict) -> Option<Value> {
+    if boot["ok"] == true {
+        return None;
+    }
+    let Some(steps) = boot.get("steps").and_then(Value::as_array) else { return Some(boot["reason"].clone()) };
+    let open: Vec<&Value> = steps.iter().filter(|s| s["state"] == "missing" || s["state"] == "failed").collect();
+    let name = |s: &Value| s["name"].as_str().unwrap_or("").to_owned();
+    if open.is_empty() || open.iter().any(|s| !knowledge::OPTIONAL.contains(&name(s).as_str())) {
+        return Some(boot["reason"].clone());
+    }
+    let names: Vec<String> = open.iter().map(|s| name(s)).collect();
+    let fresh = project::say_once(ctx, &names);
+    (!fresh.is_empty())
+        .then(|| format!("optional tools missing: {} (run `sdlc knowledge bootstrap` to install; said once per session)", fresh.join(", ")).into())
 }
 
 /// `record {env}` with the verdict's env.

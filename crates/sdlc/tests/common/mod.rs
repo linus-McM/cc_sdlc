@@ -347,7 +347,8 @@ pub fn seed_sources(repo: &Repo) {
 /// The fake `gortex`: calls go to $HOME/gortex.log; `version` prints the version in a `gortex.version` file beside it
 /// (else 0.64.11); `install` writes settings.json with one hook in the requested mode; `track` and `repos --json` keep the
 /// tracked paths in $HOME/tracked; `analyze --kind impact` prints $HOME/impact.json (else no symbols), `analyze` of any other
-/// kind an empty list, and `call <tool>` `{"tool": <tool>}` unless $HOME/fail-<tool> exists.
+/// kind an empty list, and `call <tool>` `{"tool": <tool>}` unless $HOME/fail-<tool> exists; `daemon status` fails when
+/// $HOME/daemon-down exists and hangs when $HOME/daemon-hang does.
 pub const FAKE_GORTEX: &str = r#"#!/bin/sh
 echo "gortex $*" >> "$HOME/gortex.log"
 case "$1" in
@@ -362,6 +363,10 @@ case "$1" in
     [ -f "$HOME/tracked" ] && while read -r P; do printf '%s{"name": "x", "path": "%s"}' "$SEP" "$P"; SEP=,; done < "$HOME/tracked"
     echo ']' ;;
   track) echo "$2" >> "$HOME/tracked"; echo "tracked $2" ;;
+  daemon)
+    [ -f "$HOME/daemon-hang" ] && sleep 60
+    [ -f "$HOME/daemon-down" ] && { echo "Error: daemon not running" >&2; exit 1; }
+    echo " state     ready" ;;
   analyze)
     case "$*" in
       *"--kind impact"*) cat "$HOME/impact.json" 2>/dev/null || echo '{"symbols": []}' ;;

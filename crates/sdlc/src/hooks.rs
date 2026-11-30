@@ -573,7 +573,12 @@ pub fn post_bash(_payload: &Value, _ctx: &Ctx) -> Res<Option<Value>> {
 
 /// Session report: the workflow env merge, the Gortex skill overrides, then the knowledge bootstrap (check-only unless
 /// [knowledge] auto_install).
-pub fn session_start(_payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
+pub fn session_start(payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
+    let mut fields = Map::new();
+    if crate::gortex::enabled(ctx).unwrap_or(false) {
+        fields.insert("gortex_wired".into(), crate::gortex::wired(ctx).into());
+    }
+    project::start_session(ctx, payload.get("session_id").and_then(Value::as_str), fields);
     let notes: Vec<String> =
         [config_note(ctx), workflow_note(ctx), crate::gortex::skill_note(ctx), knowledge::session_note(ctx)?].into_iter().flatten().collect();
     Ok((!notes.is_empty()).then(|| context(&notes.join(" "), "SessionStart")))

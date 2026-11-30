@@ -94,7 +94,7 @@ pub fn new(stage: &str, ctx: &Ctx, title: Option<&str>, slug: Option<&str>) -> R
         out.insert("config".into(), note);
     }
     if stage == "plan" {
-        out.insert("knowledge".into(), Value::Object(knowledge::brief(project::attempt(|| knowledge::bootstrap(ctx, false, true)))));
+        out.insert("knowledge".into(), Value::Object(knowledge::brief(project::attempt(|| knowledge::bootstrap(ctx, false, true, false)))));
     }
     Ok(out)
 }

@@ -694,6 +694,42 @@ pub fn private_dir(dir: &Path) -> Res<()> {
     Ok(())
 }
 
+/// What session start recorded for the session now running, under `.sdlc/` (never committed): its id, what was true
+/// when it started, and the notes already said in it.
+pub fn session_path(ctx: &Ctx) -> PathBuf {
+    ctx.root.join(".sdlc").join("session.json")
+}
+
+/// Start a session record: `fields` (e.g. whether Gortex was wired) plus the id; the said notes start empty. Best effort.
+pub fn start_session(ctx: &Ctx, id: Option<&str>, fields: Map<String, Value>) {
+    let mut record = Map::new();
+    record.insert("session_id".into(), id.map_or(Value::Null, Value::from));
+    record.extend(fields);
+    record.insert("said".into(), json!([]));
+    let dir = ctx.root.join(".sdlc");
+    let _ = private_dir(&dir).and_then(|()| write_json(&session_path(ctx), &Value::Object(record)));
+}
+
+/// The current session record; None when session start never wrote one here.
+pub fn session(ctx: &Ctx) -> Option<Map<String, Value>> {
+    match read_json(&session_path(ctx), Value::Null) {
+        Ok(Value::Object(m)) => Some(m),
+        _ => None,
+    }
+}
+
+/// The `keys` not yet said in this session, now recorded as said (with no session record, everything, every time).
+pub fn say_once(ctx: &Ctx, keys: &[String]) -> Vec<String> {
+    let Some(mut record) = session(ctx) else { return keys.to_vec() };
+    let said: Vec<String> = strings(record.get("said"));
+    let fresh: Vec<String> = keys.iter().filter(|k| !said.contains(k)).cloned().collect();
+    if !fresh.is_empty() {
+        record.insert("said".into(), json!(said.iter().chain(&fresh).collect::<Vec<_>>()));
+        let _ = write_json(&session_path(ctx), &Value::Object(record));
+    }
+    fresh
+}
+
 pub fn write_json(path: &Path, data: &Value) -> Res<()> {
     write_whole(path, &(pyjson::dumps_pretty(data) + "\n"))
 }

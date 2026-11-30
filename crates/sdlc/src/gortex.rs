@@ -24,6 +24,21 @@ static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"gortex v?(\d+\.\
 static PINNED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^# gortex (\d+\.\d+\.\d+)\s*$").expect("valid"));
 static HOOK_MODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"gortex hook(?: --mode=([a-z-]+))?").expect("valid"));
 
+/// Seconds a Gortex probe (version, repos, daemon status) may take before Gortex counts as not ready.
+const PROBE_SECS: u64 = 10;
+
+/// Options for a probe: PROBE_SECS, or `SDLC_PROBE_TIMEOUT` seconds.
+fn probe() -> Opts<'static> {
+    Opts { timeout: Some(std::time::Duration::from_secs(PROBE_SECS)), ..Opts::default() }
+}
+
+fn probe_for(ctx: &Ctx) -> Opts<'static> {
+    match ctx.env.get("SDLC_PROBE_TIMEOUT").and_then(|s| s.parse::<f64>().ok()).filter(|s| *s > 0.0) {
+        Some(secs) => Opts { timeout: Some(std::time::Duration::from_secs_f64(secs)), ..Opts::default() },
+        None => probe(),
+    }
+}
+
 pub fn enabled(ctx: &Ctx) -> Res<bool> {
     project::layer_on(ctx, "SDLC_GORTEX", &["gortex", "enabled"])
 }
@@ -67,7 +82,7 @@ fn install_dir(ctx: &Ctx, conf: &Value) -> PathBuf {
 
 /// The version a gortex binary reports, e.g. "0.64.11".
 fn version_of(ctx: &Ctx, bin: &Path) -> Option<String> {
-    let out = project::run_cmd(ctx, &[&bin.to_string_lossy(), "version"], Opts::default());
+    let out = project::run_cmd(ctx, &[&bin.to_string_lossy(), "version"], probe_for(ctx));
     (out.code == 0).then(|| VERSION.captures(&out.stdout).map(|c| c[1].to_owned())).flatten()
 }
 
@@ -193,15 +208,35 @@ fn deny_note(mode: &str) -> Option<String> {
     })
 }
 
+/// Project settings files that can register Gortex hooks for this project, relative to the root.
+const PROJECT_SETTINGS: &[&str] = &[".claude/settings.json", ".claude/settings.local.json"];
+
+/// Where Gortex hooks are registered for this project, user-level first, with each one's mode.
+fn hook_sources(ctx: &Ctx) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = hook_mode(ctx).map(|m| (ctx.claude_dir().join("settings.json").display().to_string(), m)).into_iter().collect();
+    for rel in PROJECT_SETTINGS {
+        if let Some(c) = std::fs::read_to_string(ctx.root.join(rel)).ok().as_deref().and_then(|t| HOOK_MODE.captures(t)) {
+            out.push(((*rel).to_owned(), c.get(1).map_or("deny", |m| m.as_str()).to_owned()));
+        }
+    }
+    out
+}
+
+/// Whether Claude Code has Gortex hooks for this project, user-level or in the project's settings.
+pub fn wired(ctx: &Ctx) -> bool {
+    !hook_sources(ctx).is_empty()
+}
+
+/// Present when Gortex hooks are registered anywhere Claude Code reads them for this project, so they are never
+/// registered twice.
 pub fn setup_present(ctx: &Ctx, _: &Value) -> Step<Presence> {
     need_binary(ctx)?;
-    Ok(match hook_mode(ctx) {
-        Some(mode) => Presence::Yes(Some(match deny_note(&mode) {
-            Some(note) => format!("Claude Code wired (hook mode {mode}); {note}"),
-            None => format!("Claude Code wired (hook mode {mode})"),
-        })),
-        None => Presence::No,
-    })
+    let Some((source, mode)) = hook_sources(ctx).into_iter().next() else { return Ok(Presence::No) };
+    let place = if source.starts_with(".claude/") { format!(" in {source}") } else { String::new() };
+    Ok(Presence::Yes(Some(match deny_note(&mode) {
+        Some(note) => format!("Claude Code wired{place} (hook mode {mode}); {note}"),
+        None => format!("Claude Code wired{place} (hook mode {mode})"),
+    })))
 }
 
 /// `gortex install` for Claude Code only, user-level: MCP server, hooks, skills, commands, agents and a started daemon.
@@ -245,7 +280,7 @@ fn primary_root(ctx: &Ctx) -> PathBuf {
 
 /// The `gortex repos --json` entry for the primary checkout, when Gortex tracks it.
 fn repo_entry(ctx: &Ctx, bin: &Path) -> Option<Value> {
-    let out = project::run_cmd(ctx, &[&bin.to_string_lossy(), "repos", "--json"], Opts::default());
+    let out = project::run_cmd(ctx, &[&bin.to_string_lossy(), "repos", "--json"], probe_for(ctx));
     let want = primary_root(ctx);
     let repos: Value = serde_json::from_str(&out.stdout).ok()?;
     repos.as_array()?.iter().find(|r| r["path"].as_str().is_some_and(|p| Path::new(p).canonicalize().is_ok_and(|p| p == want))).cloned()
@@ -320,6 +355,7 @@ fn served(ctx: &Ctx) -> Option<(PathBuf, String)> {
         return None;
     }
     let bin = binary(ctx)?;
+    daemon_problem(ctx, &bin).is_none().then_some(())?;
     let name = repo_entry(ctx, &bin)?["name"].as_str()?.to_owned();
     Some((bin, name))
 }
@@ -449,15 +485,42 @@ pub fn facts(ctx: &Ctx, slug: Option<&str>, stage: Option<&str>) -> Res {
 
 // --- what the stages and `knowledge status` report ---
 
-/// `{"ready": true}` when Claude can ask Gortex about this project, else `{"ready": false, "reason": ...}`; None when off.
+/// Why the Gortex daemon cannot answer (`gortex daemon status` failed or timed out); None when it answers.
+fn daemon_problem(ctx: &Ctx, bin: &Path) -> Option<String> {
+    let out = project::run_cmd(ctx, &[&bin.to_string_lossy(), "daemon", "status"], probe_for(ctx));
+    (out.code != 0).then(|| {
+        let why = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+        format!("`gortex daemon status` failed: {}", project::tail(why, 120))
+    })
+}
+
+/// The command that wires Gortex into Claude Code for this project, for the user to run in a terminal.
+pub fn install_command(ctx: &Ctx) -> String {
+    let bin = ctx.plugin_root().join("bin").join("sdlc");
+    format!("cd {} && {} knowledge bootstrap --install", project::shell_quote(&ctx.root.to_string_lossy()), project::shell_quote(&bin.to_string_lossy()))
+}
+
+/// `{"ready": true}` when this session can ask Gortex about this project: the binary is there, the daemon answers, the
+/// project is tracked and Gortex was wired into Claude Code before this session started (its MCP tools and hooks load
+/// only at session start). Else `{"ready": false, "reason": ...}`; None when off. A probe that hangs counts as not ready.
 pub fn readiness(ctx: &Ctx) -> Option<Value> {
     if !enabled(ctx).unwrap_or(false) {
         return None;
     }
+    const FALLBACK: &str = "until then use Grep and Read";
     let reason = match binary(ctx) {
-        None => "gortex is not installed: run `sdlc knowledge bootstrap`; until then use Grep and Read".to_owned(),
-        Some(bin) if !tracked(ctx, &bin) => "this project is not tracked by Gortex: run `sdlc knowledge bootstrap`; until then use Grep and Read".to_owned(),
-        Some(_) => return Some(json!({"ready": true})),
+        None => format!("gortex is not installed: run `sdlc knowledge bootstrap`; {FALLBACK}"),
+        Some(bin) => match daemon_problem(ctx, &bin) {
+            Some(why) => format!("the Gortex daemon is not answering ({why}): run `gortex daemon start`; {FALLBACK}"),
+            None if !tracked(ctx, &bin) => format!("this project is not tracked by Gortex: run `sdlc knowledge bootstrap`; {FALLBACK}"),
+            None if !wired(ctx) => {
+                format!("Gortex is not wired into Claude Code: run `{}` in a terminal, then restart Claude Code; {FALLBACK}", install_command(ctx))
+            }
+            None if project::session(ctx).is_some_and(|s| s.get("gortex_wired") == Some(&Value::Bool(false))) => {
+                format!("Gortex was wired into Claude Code after this session started, so its tools are not loaded: restart Claude Code; {FALLBACK}")
+            }
+            None => return Some(json!({"ready": true})),
+        },
     };
     Some(json!({"ready": false, "reason": reason}))
 }

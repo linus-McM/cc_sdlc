@@ -177,6 +177,29 @@ fn session_start_names_config_warnings() {
     assert!(text.contains("sdlc config: ") && text.contains("[workflows.min_risk] was removed") && text.contains("[nope]"), "{text}");
 }
 
+/// A missing optional tool is named on the first stage entry of a session, not on every one; a new session names it again.
+/// A missing required step (the graph, the bundle) is named every time.
+#[test]
+fn missing_optional_tools_are_reported_once_per_session() {
+    let mut repo = Repo::new();
+    repo.accepted_intent();
+    repo.knowledge();
+    repo.on("SDLC_PACKS");
+    let start = |id: &str| sdlc::hooks::session_start(&json!({"cwd": repo.root, "session_id": id}), &repo.ctx).unwrap();
+    start("s1");
+    let out = repo.run(&["design", "new"]);
+    assert!(out["knowledge"]["reason"].as_str().unwrap().contains("graph"), "required steps first: {out}");
+    let out = repo.run(&["design", "new"]);
+    assert!(out["knowledge"]["reason"].as_str().unwrap().contains("graph"), "still missing, still said: {out}");
+    repo.run(&["knowledge", "bootstrap"]);
+    let out = repo.run(&["design", "new"]);
+    assert!(out["knowledge"]["reason"].as_str().unwrap().contains("repomix"), "{out}");
+    assert!(repo.run(&["design", "new"]).get("knowledge").is_none(), "said once this session");
+    start("s2");
+    let out = repo.run(&["design", "new"]);
+    assert!(out["knowledge"]["reason"].as_str().unwrap().contains("repomix"), "a new session hears it again: {out}");
+}
+
 /// The project root is the nearest directory holding `.sdlc.toml`, else the git top level, else where the call started.
 #[test]
 fn root_is_discovered_from_a_subdirectory() {
