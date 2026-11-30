@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Gate integrity
+
+- **Binary-owned files are guarded.** The pre-edit hook (now also on `NotebookEdit`) and the pre-bash hook (redirections, `sed -i`, `tee`, `cp`/`mv` destinations, `rm`, `git checkout --`, `git restore`) deny writes to `approved.json`, `tdd.jsonl`, `test-report.json`, `deploy.json`, `.fix-lock` and `pr-body.md` in a feature directory, to `build.protected_paths`, and to test files while the fix lock is on. HANDOVER.md and review.md stay Claude's.
+- **`Status:` is set only by `accept`.** An Edit, MultiEdit or Write that adds or changes a `Status:` line in intent.md, spec.md or plan.md is denied; a new artifact may be written at its template status.
+- **Approved artifacts are pinned.** `build accept` stores the sha256 of intent.md, spec.md and plan.md (Status masked) in `approved.json`; `test run`, `test review` and `deploy check` refuse, naming the file, once one changed. Re-accepting refreshes the hashes. **Behaviour change:** a plan.md edited after approval is no longer reported as `deviations` and accepted; it needs `build accept` again. An approval from an older version has no hashes, so run `build accept` once more.
+- **Rollback rehearsal must pass.** `deploy check` for a gate tier requires a rehearsal with exit 0, run with the configured rollback command (its sha256 is recorded) and no code commit since; commits that touch only `sdlc/` and the checkpoint paths only add a `note`.
+- **Review needs a passing run.** `test review` refuses unless test-report.json passed; test-report.json records `head`, `test review` records `review.head`, and `deploy check` / `status` refuse when code commits moved past either.
+- **Wrong-reason reds are refused.** `build red` refuses exit 124, 126 and 127 and output such as `collected 0 items`, `No test files found`, `0 passing`, `command not found`, `Executable doesn't exist` or a timed-out web server.
+- **The approval asks.** The pre-bash hook asks the user before any `sdlc build accept`.
+- **No silent passes.** `untouched` refuses when the approved base commit is gone (re-accepting pins HEAD); `test run` refuses an empty `[commands] test`; an invalid `.sdlc.toml` makes the hooks warn while the built-in deny list still applies; `build fix` refuses anything but `on` or `off`.
+- **The active feature.** Every stage action records its slug in `<git dir>/sdlc/active`; the fix lock and the plan note follow it instead of the most recently modified feature (with no record, any feature's lock counts). The SDLC-owned paths follow `SDLC_HOME`.
+
 ## 1.2.0
 
 - **Gortex facts for every stage.** `sdlc knowledge facts <stage>` asks Gortex a fixed set of questions about the stage's files and writes the answers to `.sdlc/facts/<slug>/<stage>.json`; each command runs it before its workflow step and passes the file as `facts`, and every workflow reads it as data before the code:
