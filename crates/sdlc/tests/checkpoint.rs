@@ -92,7 +92,7 @@ fn review_is_a_boundary() {
 fn nothing_to_commit_is_not_an_error() {
     let repo = on();
     let before = subjects(&repo);
-    let out = checkpoint::commit(&repo.ctx, "plan", "accept", &repo.path("sdlc/feat/intent.md"), false).unwrap();
+    let out = checkpoint::commit(&repo.ctx, "plan", "accept", &repo.path("sdlc/feat/intent.md"), None).unwrap();
     assert_eq!(serde_json::Value::Object(out), json!({"ok": true, "committed": false, "reason": "nothing to checkpoint"}));
     assert_eq!(subjects(&repo), before);
 }
@@ -134,23 +134,39 @@ fn a_merge_in_progress_defers_the_checkpoint() {
     let repo = on();
     repo.write("sdlc/feat/intent.md", "x\n");
     repo.write(".git/MERGE_HEAD", &(repo.git(&["rev-parse", "HEAD"]) + "\n"));
-    let out = checkpoint::commit(&repo.ctx, "plan", "accept", &repo.path("sdlc/feat/intent.md"), false).unwrap();
+    let out = checkpoint::commit(&repo.ctx, "plan", "accept", &repo.path("sdlc/feat/intent.md"), None).unwrap();
     assert_eq!(out["committed"], false);
     assert!(out["reason"].as_str().unwrap().contains("in progress"));
     assert_eq!(subjects(&repo), vec!["init"]);
 }
 
+/// A scoped commit (the knowledge refresh's) takes only its paths; the next boundary sweeps up the rest.
 #[test]
-fn silent_commit_skips_post_commit_work() {
+fn scoped_commit_leaves_other_pending_files() {
     let repo = on();
-    repo.write(".git/hooks/post-commit", "#!/bin/sh\necho \"skip=${SDLC_SKIP_HOOK:-unset}\" >> \"$(git rev-parse --show-toplevel)/hook.log\"\n");
-    std::process::Command::new("chmod").args(["755", repo.path(".git/hooks/post-commit").to_str().unwrap()]).status().unwrap();
     repo.write("sdlc/knowledge/index.md", "x\n");
-    let out = checkpoint::commit(&repo.ctx, "knowledge", "refresh", &repo.path("sdlc/knowledge"), true).unwrap();
-    assert_eq!(out["message"], "knowledge: refresh — sdlc/knowledge");
     repo.write("sdlc/lessons.md", "x\n");
-    checkpoint::commit(&repo.ctx, "maintain", "lesson", &repo.path("sdlc/lessons.md"), false).unwrap();
-    assert_eq!(repo.read("hook.log"), "skip=1\nskip=unset\n");
+    let only = ["sdlc/knowledge".to_owned()];
+    let out = checkpoint::commit(&repo.ctx, "knowledge", "refresh", &repo.path("sdlc/knowledge"), Some(&only)).unwrap();
+    assert_eq!(out["message"], "knowledge: refresh — sdlc/knowledge");
+    assert_eq!(files_in(&repo), vec!["sdlc/knowledge/index.md"]);
+    checkpoint::commit(&repo.ctx, "maintain", "lesson", &repo.path("sdlc/lessons.md"), None).unwrap();
+    assert_eq!(files_in(&repo), vec!["sdlc/lessons.md"]);
+}
+
+/// A scope with no paths, or with an empty path, is a refusal: a pathspec-less `git status` would commit the whole tree.
+#[test]
+fn empty_scope_commits_nothing() {
+    let repo = on();
+    repo.write("src/app.py", "x = 1\n");
+    repo.write("sdlc/knowledge/index.md", "x\n");
+    let before = subjects(&repo);
+    for only in [vec![], vec![String::new()]] {
+        let out = checkpoint::commit(&repo.ctx, "knowledge", "refresh", &repo.path("sdlc/knowledge"), Some(&only));
+        let reason = out.map(|v| serde_json::Value::Object(v).to_string()).unwrap_or_else(|b| b.verdict["reason"].to_string());
+        assert!(reason.contains("no paths"), "{only:?}: {reason}");
+        assert_eq!(subjects(&repo), before, "{only:?}");
+    }
 }
 
 #[test]

@@ -14,6 +14,13 @@
 - **No silent passes.** `untouched` refuses when the approved base commit is gone (re-accepting pins HEAD); `test run` refuses an empty `[commands] test`; an invalid `.sdlc.toml` makes the hooks warn while the built-in deny list still applies; `build fix` refuses anything but `on` or `off`.
 - **The active feature.** Every stage action records its slug in `<git dir>/sdlc/active`; the fix lock and the plan note follow it instead of the most recently modified feature (with no record, any feature's lock counts). The SDLC-owned paths follow `SDLC_HOME`.
 
+### Knowledge refresh
+
+- **No more post-commit refresh.** The knowledge bundle refreshes at stage boundaries (every accept once, `test review`, `deploy record`, `maintain lesson`), and its files ride that boundary's checkpoint commit: a build no longer gains a `knowledge: refresh` commit after every step commit. `sdlc knowledge bootstrap` no longer installs the git post-commit block; it removes the one an older version installed and reports `removed_post_commit` (session start and `sdlc hook post-commit` remove it too; `unhook` still works). Hooks are found with `git rev-parse --git-path hooks`, so a global `core.hooksPath` is honoured.
+- **No self-staleness.** Commits that touch only the bundle, `.sdlc/`, the `[maintain] metrics` file, the SDLC home or `[checkpoint] paths` no longer count as "behind" for the graph or the bundle, and being behind no longer forces a clean rebuild that rewrites every concept. The Bash hook no longer says "bundle is N commits behind" after commits.
+- **Quiet refreshes.** A refresh that changes no concept writes nothing tracked: no `.state.json` timestamp, no log entry, no metrics rows. Knowledge metrics moved from your `[maintain] metrics` file to `.sdlc/knowledge-metrics.jsonl`. A hand-run `sdlc knowledge refresh` commits only the bundle directory, never other pending sdlc files. Refreshes hold `<git dir>/sdlc/refresh.lock` and write files whole.
+- **Graph from HEAD.** `.sdlc/graph.json` is built from HEAD's blobs, so uncommitted edits never leak into a graph stamped with HEAD. Context packs rebuild a missing or stale graph on demand instead of refusing.
+
 ## 1.2.0
 
 - **Gortex facts for every stage.** `sdlc knowledge facts <stage>` asks Gortex a fixed set of questions about the stage's files and writes the answers to `.sdlc/facts/<slug>/<stage>.json`; each command runs it before its workflow step and passes the file as `facts`, and every workflow reads it as data before the code:

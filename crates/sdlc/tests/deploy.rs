@@ -201,12 +201,12 @@ fn deploy_and_maintain_are_boundaries() {
 }
 
 #[test]
-fn templates_and_config_carry_knowledge_bands_and_evals() {
+fn templates_and_config_carry_evals_and_no_knowledge_bands() {
     let plugin = common::plugin_dir();
     let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap();
     let bands: toml::Table = read(&plugin.join("templates/bands.toml")).parse().unwrap();
-    assert_eq!(bands["metrics"]["knowledge_stale"]["bad"].as_str(), Some("high"));
-    assert_eq!(bands["metrics"]["knowledge_behind"]["bad"].as_str(), Some("high"));
+    let metrics = bands["metrics"].as_table().unwrap();
+    assert!(metrics.keys().all(|k| !k.starts_with("knowledge_")), "knowledge readings live in .sdlc/, which maintain never reads: {metrics:?}");
     let evals: Value = serde_json::from_str(&read(&plugin.join("templates/evals/knowledge-questions.json"))).unwrap();
     assert_eq!(evals["questions"].as_array().unwrap().len(), 5);
     let repo = plugin.parent().unwrap();

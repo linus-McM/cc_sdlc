@@ -22,7 +22,7 @@ See the [six-command workflow diagram](https://linus-mcm.github.io/cc_sdlc/diagr
 - "Where is this defined", "what calls this" and blast-radius questions go to [Gortex](https://github.com/zzet/gortex). `sdlc knowledge bootstrap` installs the release the plugin pins (checksum-verified), wires it into Claude Code for your user (`gortex install`: MCP server, hooks in `consult-unlock` mode, skills) and tracks the project; every stage's first verdict says whether it is ready (`gortex.ready`), so Claude never has to work out which tool to use. Each stage fetches what Gortex knows about its files (impact, risk, contracts) into a facts file its workflow reads, and the context packs add the files Gortex says depend on the seeds.
 - Each stage's Workflow agents share one Repomix context pack: the files the stage artifact names, one graph hop out, with secrets kept out. `plan accept` and `test review` build the pack themselves when it is missing or behind and report it; a pack never blocks a stage, except that `test review` refuses a changed file excluded as a secret.
 - Hooks keep it honest. After an edit, Claude is told which module concepts cover the file.
-- The git post-commit hook rebuilds the graph and refreshes the bundle; a Bash hook warns when either falls behind HEAD.
+- The bundle refreshes at stage boundaries and rides their checkpoint commits; the graph is rebuilt from HEAD on demand. No git hook, no refresh commits between boundaries.
 
 ## Refactor Your Codebase via the Archify Diagrams
 
@@ -122,7 +122,7 @@ Run this stage when you want a PR or a release; the loop is already complete wit
 
 Readings land in `sdlc/metrics.jsonl`; bands in `sdlc/bands.toml`. Detection is Western Electric rules on a rolling baseline, deterministic code: 1σ logs, 2σ triggers a read-only diagnosis and a three-line SITREP, 3σ writes an intent with the evidence and returns you to `/sdlc:plan`. Claude never acts beyond a PR or the rehearsed rollback; you decide whether to fix now, schedule or dismiss.
 
-**Readings and bands.** `sdlc/metrics.jsonl` holds one `{"metric","value","ts"}` object per line, fed by `sdlc maintain ingest` from CI or a webhook. In `sdlc/bands.toml` set `bad = "high"` or `"low"` per metric so an improvement never counts as a breach. `sdlc knowledge refresh` appends `knowledge_nodes`, `knowledge_communities`, `knowledge_stale`, `knowledge_unverified` and `knowledge_behind` readings, so the `knowledge_stale` and `knowledge_behind` bands in the template watch index freshness like any production signal.
+**Readings and bands.** `sdlc/metrics.jsonl` holds one `{"metric","value","ts"}` object per line, fed by `sdlc maintain ingest` from CI or a webhook. In `sdlc/bands.toml` set `bad = "high"` or `"low"` per metric so an improvement never counts as a breach. Knowledge readings (`knowledge_nodes`, `knowledge_stale`, `knowledge_behind`, ...) go to `.sdlc/knowledge-metrics.jsonl`, never to this file, so no band watches them; `sdlc knowledge status` reports index freshness.
 
 ## Guardrails
 

@@ -565,16 +565,10 @@ pub fn is_commit(cmd: &str) -> bool {
     toks.iter().position(|t| t == "git").is_some_and(|i| toks[i + 1..].iter().any(|t| t == "commit"))
 }
 
-/// After a commit: say when an index has fallen further behind than the configured tolerance.
-pub fn post_bash(payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
-    if !is_commit(tool_input(payload, "command")) || !knowledge::enabled(ctx)? {
-        return Ok(None);
-    }
-    let reasons = knowledge::behind_reasons(ctx)?;
-    if reasons.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(context(&format!("knowledge: {} (the post-commit hook may still be running; check `sdlc knowledge status`)", reasons.join("; ")), "PostToolUse")))
+/// After a commit: nothing about the knowledge layer. The bundle refreshes at the next stage boundary and the graph is
+/// rebuilt on demand, so an index behind HEAD between boundaries is expected and never worth a note.
+pub fn post_bash(_payload: &Value, _ctx: &Ctx) -> Res<Option<Value>> {
+    Ok(None)
 }
 
 /// Session report: the workflow env merge, the Gortex skill overrides, then the knowledge bootstrap (check-only unless

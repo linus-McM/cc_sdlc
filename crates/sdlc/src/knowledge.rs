@@ -5,7 +5,7 @@
 
 use crate::artifacts as a;
 use crate::project::{self, Ctx, Opts, Res, Verdict, fail, fail_with, verdict};
-use crate::{build, cli, deploy, docs, gortex, graph, maintain, packs, pyjson, testing};
+use crate::{build, deploy, docs, gortex, graph, maintain, packs, pyjson, testing};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -16,9 +16,8 @@ pub const POINTER_START: &str = "<!-- sdlc-knowledge-start -->";
 pub const POINTER_END: &str = "<!-- sdlc-knowledge-end -->";
 const FENCE: &str = "---";
 pub const GRAPH_JSON: &str = graph::GRAPH_JSON;
+/// The first line of the post-commit block versions before 1.3 installed; `remove_block` takes it out.
 const BLOCK_START: &str = "# sdlc-knowledge-start";
-const BLOCK_END: &str = "# sdlc-knowledge-end";
-const WORKTREE_HOOK: &str = "linked worktree: the shared post-commit hook is owned by the primary checkout; run `sdlc knowledge bootstrap` there";
 /// `gortex githook`'s block: it runs in the foreground on every commit, checkpoints included, and the daemon already keeps
 /// the graph current, so sdlc never installs it and says so when it is there.
 const GORTEX_HOOK_MARKER: &str = "# gortex-managed:post-commit:begin";
@@ -42,7 +41,6 @@ static NUMBERISH: LazyLock<Regex> = LazyLock::new(|| re(r"^[-+]?(\d[\d_]*\.?\d*(
 static INT: LazyLock<Regex> = LazyLock::new(|| re(r"^[-+]?\d+$"));
 static TYPE_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^type:\s*(.+)$"));
 static BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| re(r"(?s)\n?# sdlc-knowledge-start.*?# sdlc-knowledge-end\n"));
-static HOOKS_PATH: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\s*hooksPath\s*=\s*(.+)$"));
 static LESSON_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^- (\d{4}-\d{2}-\d{2}): (.+)$"));
 static SENTENCE: LazyLock<Regex> = LazyLock::new(|| re(r"[;.]\s|\s—\s"));
 static ISO_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"^\d{4}-\d{2}-\d{2}T[\d:]+[+-Z][\d:]*$"));
@@ -243,14 +241,31 @@ fn state_path(ctx: &Ctx) -> Res<PathBuf> {
     Ok(bundle_dir(ctx)?.join(".state.json"))
 }
 
-/// `.state.json`, or `{"_error": reason}` when it exists but cannot be read: never a failure in a hook.
+/// Where a refresh that changed nothing records the commit it checked: untracked (under `.sdlc/`), so it writes nothing
+/// the checkpoint would commit. It applies only while `.state.json` still names the commit it was written against.
+fn checked_path(ctx: &Ctx) -> PathBuf {
+    ctx.root.join(graph::OUT_DIR).join("knowledge-checked.json")
+}
+
+/// `.state.json`, or `{"_error": reason}` when it exists but cannot be read: never a failure in a hook. A later no-op
+/// refresh's `commit` and `graph_commit` (see `checked_path`) override the recorded ones.
 fn read_state(ctx: &Ctx) -> Res<Map<String, Value>> {
     let path = state_path(ctx)?;
-    Ok(match project::read_json(&path, json!({})) {
+    let mut state = match project::read_json(&path, json!({})) {
         Ok(Value::Object(m)) => m,
         Ok(_) => Map::new(),
-        Err(b) => project::verdict(json!({"_error": b.verdict["reason"]})),
-    })
+        Err(b) => return Ok(project::verdict(json!({"_error": b.verdict["reason"]}))),
+    };
+    if let Ok(Value::Object(checked)) = project::read_json(&checked_path(ctx), json!({})) {
+        if state.get("commit").is_some_and(|c| !c.is_null()) && checked.get("state_commit") == state.get("commit") {
+            for key in ["commit", "graph_commit"] {
+                if let Some(v) = checked.get(key) {
+                    state.insert(key.into(), v.clone());
+                }
+            }
+        }
+    }
+    Ok(state)
 }
 
 fn write_state(ctx: &Ctx, fields: Map<String, Value>) -> Res<()> {
@@ -260,59 +275,42 @@ fn write_state(ctx: &Ctx, fields: Map<String, Value>) -> Res<()> {
     project::write_json(&state_path(ctx)?, &Value::Object(state))
 }
 
-/// Git's hooks directory without spawning git: .git or the worktree's common dir, honouring core.hooksPath.
+/// Git's hooks directory as git resolves it (`git rev-parse --git-path hooks`: core.hooksPath from any config level, the
+/// common dir of a linked worktree); the common dir's `hooks` when git cannot say.
 pub fn hooks_dir(ctx: &Ctx) -> PathBuf {
-    let git_dir = project::common_dir(&ctx.root).unwrap_or_else(|| ctx.root.join(".git"));
-    if let Some(m) = std::fs::read_to_string(git_dir.join("config")).ok().and_then(|c| HOOKS_PATH.captures(&c).map(|m| m[1].trim().to_owned())) {
-        let path = m.strip_prefix("~/").map_or_else(|| PathBuf::from(&m), |rest| ctx.home_dir().join(rest));
+    let out = project::run_git(ctx, &["rev-parse", "--git-path", "hooks"]);
+    let path = out.stdout.trim();
+    if out.code == 0 && !path.is_empty() {
         return ctx.root.join(path);
     }
-    git_dir.join("hooks")
+    project::common_dir(&ctx.root).unwrap_or_else(|| ctx.root.join(".git")).join("hooks")
 }
 
 fn post_commit_path(ctx: &Ctx) -> PathBuf {
     hooks_dir(ctx).join("post-commit")
 }
 
-/// A `git worktree` checkout: `.git` is a file pointing at the primary's git dir, whose hooks are shared.
-fn linked_worktree(ctx: &Ctx) -> bool {
-    ctx.root.join(".git").is_file()
-}
+// --- the retired git post-commit block ---
 
-// --- the git post-commit block ---
-
-/// The sdlc block: one line that runs the plugin binary in the background; its rules live in `post_commit`.
-pub fn hook_block(ctx: &Ctx) -> String {
-    let bin = shell_word(&ctx.plugin_root().join("bin").join("sdlc").to_string_lossy());
-    format!(
-        "{BLOCK_START}\n# Rebuilds the code graph and the OKF bundle after each commit. Installed by: sdlc knowledge bootstrap\n{bin} hook post-commit >/dev/null 2>&1 &\n{BLOCK_END}\n"
-    )
-}
-
-/// Idempotent: replaces an existing sdlc block (this version's or an older one), otherwise appends after everything else.
-/// Never from a linked worktree.
-pub fn install_hook(ctx: &Ctx) -> Res {
-    if linked_worktree(ctx) {
-        return fail(WORKTREE_HOOK);
-    }
+/// Remove the sdlc block an older version installed in the post-commit hook, leaving everything else; true when one was
+/// there. Written whole, so a hook script git is running right now keeps reading the old file; a symlinked hook (a
+/// shared hooks repo) is written at its target, so the link stays.
+pub fn remove_block(ctx: &Ctx) -> Res<bool> {
     let hook = post_commit_path(ctx);
-    let text = std::fs::read_to_string(&hook).map_or_else(|_| "#!/bin/sh\n".to_owned(), |t| BLOCK_RE.replace_all(&t, "\n").into_owned());
-    project::write_text(&hook, &(text.trim_end_matches('\n').to_owned() + "\n" + &hook_block(ctx)))?;
-    use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(&hook).map(|m| m.permissions().mode()).unwrap_or(0o644);
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(mode | 0o755)).or_else(|e| fail(format!("cannot chmod {}: {e}", hook.display())))?;
-    Ok(verdict(json!({"ok": true, "path": hook})))
-}
-
-/// Rewrite an sdlc block that names another plugin path (moved, upgraded, or the Python-era block) to this one; no
-/// subprocess, so safe even check-only. Never adds a block the project did not opt into, never touches a linked worktree's shared hook.
-pub fn repoint_hook(ctx: &Ctx) -> Res<bool> {
-    let hook = post_commit_path(ctx);
+    let hook = std::fs::canonicalize(&hook).unwrap_or(hook);
     let Ok(text) = std::fs::read_to_string(&hook) else { return Ok(false) };
-    if linked_worktree(ctx) || !text.contains(BLOCK_START) || text.contains(&hook_block(ctx)) {
+    if !text.contains(BLOCK_START) {
         return Ok(false);
     }
-    install_hook(ctx)?;
+    let left = BLOCK_RE.replace_all(&text, "\n").into_owned();
+    if left == text {
+        return Ok(false);
+    }
+    let mode = std::fs::metadata(&hook).map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions())).ok();
+    project::write_whole(&hook, &(left.trim_end_matches('\n').to_owned() + "\n"))?;
+    if let Some(mode) = mode {
+        let _ = std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(mode));
+    }
     Ok(true)
 }
 
@@ -320,16 +318,8 @@ pub fn unhook(ctx: &Ctx) -> Res {
     if !enabled(ctx)? {
         return Ok(skipped());
     }
-    let hook = post_commit_path(ctx);
-    let mut removed = false;
-    if let Ok(text) = std::fs::read_to_string(&hook) {
-        if text.contains(BLOCK_START) {
-            let left = BLOCK_RE.replace_all(&text, "\n").into_owned();
-            project::write_text(&hook, &(left.trim_end_matches('\n').to_owned() + "\n"))?;
-            removed = true;
-        }
-    }
-    Ok(verdict(json!({"ok": true, "removed": removed, "path": hook, "next": "the sdlc post-commit block is gone"})))
+    let removed = remove_block(ctx)?;
+    Ok(verdict(json!({"ok": true, "removed": removed, "path": post_commit_path(ctx), "next": "the sdlc post-commit block is gone"})))
 }
 
 // --- bootstrap: check and, unless `check`, install what is missing, in a fixed order ---
@@ -369,24 +359,6 @@ pub fn ran(ctx: &Ctx, argv: &[&str], ok: impl Fn() -> bool) -> Step<String> {
     Ok(argv.join(" "))
 }
 
-fn hooks_present(ctx: &Ctx, _: &Value) -> Step<Presence> {
-    let Ok(text) = std::fs::read_to_string(post_commit_path(ctx)) else { return Ok(Presence::No) };
-    let ours = if linked_worktree(ctx) { text.contains(BLOCK_START) } else { text.contains(&hook_block(ctx)) };
-    if !ours {
-        return Ok(Presence::No);
-    }
-    Ok(Presence::Yes(text.contains(GORTEX_HOOK_MARKER).then(|| format!("git post-commit hook; {GORTEX_HOOK_NOTE}"))))
-}
-
-fn install_hooks(ctx: &Ctx, _: &Value) -> Step<String> {
-    if linked_worktree(ctx) {
-        return Err(Stop::Skipped(WORKTREE_HOOK.into()));
-    }
-    install_hook(ctx)?;
-    let gortex = std::fs::read_to_string(post_commit_path(ctx)).is_ok_and(|t| t.contains(GORTEX_HOOK_MARKER));
-    Ok(if gortex { format!("sdlc block appended to post-commit; {GORTEX_HOOK_NOTE}") } else { "sdlc block appended to post-commit".into() })
-}
-
 fn ignore_list(conf: &Value) -> Vec<String> {
     project::strings(conf.get("ignore"))
 }
@@ -400,9 +372,15 @@ fn build_graph(ctx: &Ctx, conf: &Value) -> Step<String> {
     Ok(format!("{GRAPH_JSON} built at {}", out["commit"].as_str().unwrap_or("").chars().take(12).collect::<String>()))
 }
 
+/// Built when the index exists and was made from the current graph or an earlier one in its history: a pack rebuilds the
+/// graph at HEAD on demand, which leaves the bundle behind (refreshed at the next boundary), not missing.
 fn bundle_present(ctx: &Ctx, _: &Value) -> Step<Presence> {
-    let built =
-        bundle_dir(ctx)?.join("index.md").exists() && read_state(ctx)?.get("graph_commit").and_then(Value::as_str).map(str::to_owned) == graph_commit(ctx);
+    let consumed = read_state(ctx)?.get("graph_commit").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_owned);
+    let from_this_graph = match (consumed, graph_commit(ctx)) {
+        (Some(consumed), Some(graph)) => consumed == graph || project::run_git(ctx, &["merge-base", "--is-ancestor", &consumed, &graph]).code == 0,
+        _ => false,
+    };
+    let built = bundle_dir(ctx)?.join("index.md").exists() && from_this_graph;
     Ok(if built { Presence::Yes(None) } else { Presence::No })
 }
 
@@ -470,7 +448,6 @@ const STEPS: &[StepDef] = &[
         detail: "Archify skill; install: npx -y skills add tt-a1i/archify --skill archify --agent claude-code --global --copy --yes",
         update: None,
     },
-    StepDef { name: "hooks", present: hooks_present, install: install_hooks, done: "installed", detail: "git post-commit hook", update: None },
     StepDef { name: "graph", present: graph_present, install: build_graph, done: "built", detail: GRAPH_JSON, update: None },
     StepDef {
         name: "repomix",
@@ -545,6 +522,20 @@ pub fn bootstrap(ctx: &Ctx, check: bool, update: bool) -> Res {
     let names = |state: &str| steps.iter().filter(|s| s["state"] == state).map(|s| s["name"].as_str().unwrap_or("").to_owned()).collect::<Vec<_>>();
     let (missing, broken) = (names("missing"), names("failed"));
     let mut out = verdict(json!({"ok": missing.is_empty() && broken.is_empty(), "mode": if check { "check" } else { "install" }, "steps": steps}));
+    let mut notes = vec![];
+    if !check {
+        let removed = remove_block(ctx).unwrap_or_else(|e| {
+            notes.push(format!("could not remove the old sdlc block from {}: {e}", post_commit_path(ctx).display()));
+            false
+        });
+        out.insert("removed_post_commit".into(), removed.into());
+    }
+    if std::fs::read_to_string(post_commit_path(ctx)).is_ok_and(|t| t.contains(GORTEX_HOOK_MARKER)) {
+        notes.push(GORTEX_HOOK_NOTE.to_owned());
+    }
+    if !notes.is_empty() {
+        out.insert("notes".into(), json!(notes));
+    }
     if !broken.is_empty() {
         let lines: Vec<String> = steps
             .iter()
@@ -606,14 +597,39 @@ fn conf_i64(conf: &Value, key: &str) -> i64 {
     conf.get(key).and_then(Value::as_i64).unwrap_or(0)
 }
 
-/// The cheap part of status: how far each index is behind HEAD and why a clean rebuild would be due.
+/// Paths whose commits never make the graph or the bundle stale, because sdlc writes them itself: the bundle, `.sdlc/`,
+/// the `[maintain] metrics` file, the SDLC home and `[checkpoint] paths`. Shared by `status` and the packs.
+pub fn exempt_paths(ctx: &Ctx) -> Res<Vec<String>> {
+    let conf = project::config(ctx)?;
+    let mut out = vec![format!("{}/", bundle_name(&cfg(ctx)?)), format!("{}/", graph::OUT_DIR)];
+    out.extend(in_repo(ctx, project::s(&conf, &["maintain", "metrics"])));
+    if let Some(home) = in_repo(ctx, &project::home(ctx).to_string_lossy()) {
+        out.push(format!("{}/", home.trim_end_matches('/')));
+    }
+    out.extend(project::strings(project::get(&conf, &["checkpoint", "paths"])).iter().filter_map(|p| in_repo(ctx, p)));
+    Ok(out)
+}
+
+/// `path` relative to the repository root, or None when it is empty or lies outside it (git refuses such a pathspec).
+fn in_repo(ctx: &Ctx, path: &str) -> Option<String> {
+    let path = Path::new(path);
+    let rel = if path.is_absolute() { path.strip_prefix(&ctx.root).ok()? } else { path };
+    if rel.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return None;
+    }
+    let rel = rel.to_string_lossy().into_owned();
+    (!rel.is_empty()).then_some(rel)
+}
+
+/// The cheap part of status: how far each index is behind HEAD (commits touching only `exempt_paths` left out), and,
+/// apart from that, why a clean rebuild is due (`clean`: unknown history, unreadable state, the clean_every cadence).
+/// Being behind is the normal state between stage boundaries, so it never forces a clean rebuild.
 fn staleness(ctx: &Ctx, conf: &Value, state: &Map<String, Value>) -> Res<Map<String, Value>> {
     let gcommit = graph_commit(ctx);
-    let metrics = project::s(&project::config(ctx)?, &["maintain", "metrics"]).to_owned();
-    let outputs = [graph::OUT_DIR.to_owned(), bundle_name(conf), metrics];
+    let exempt = exempt_paths(ctx)?;
     let bundle_commit = state.get("commit").and_then(Value::as_str).map(str::to_owned);
-    let graph_behind = behind(ctx, gcommit.as_deref(), &outputs);
-    let bundle_behind = behind(ctx, bundle_commit.as_deref(), &[]);
+    let graph_behind = behind(ctx, gcommit.as_deref(), &exempt);
+    let bundle_behind = behind(ctx, bundle_commit.as_deref(), &exempt);
     let updates = state.get("updates").and_then(Value::as_i64).unwrap_or(0);
     let (max_behind, clean_every) = (conf_i64(conf, "max_behind"), conf_i64(conf, "clean_every"));
     let bundle = bundle_name(conf);
@@ -623,7 +639,7 @@ fn staleness(ctx: &Ctx, conf: &Value, state: &Map<String, Value>) -> Res<Map<Str
             commit.chars().take(12).collect::<String>()
         )
     };
-    let mut reasons: Vec<String> = vec![];
+    let (mut reasons, mut clean): (Vec<String>, Vec<String>) = (vec![], vec![]);
     match (&gcommit, graph_behind) {
         (None, _) => reasons.push(format!("{GRAPH_JSON} missing or without built_at_commit; run `sdlc knowledge bootstrap`")),
         (Some(c), None) => reasons.push(unknown(c, "graph", "sdlc knowledge refresh")),
@@ -633,11 +649,11 @@ fn staleness(ctx: &Ctx, conf: &Value, state: &Map<String, Value>) -> Res<Map<Str
         _ => {}
     }
     if let Some(err) = state.get("_error") {
-        reasons.push(format!("{bundle}/.state.json unreadable ({}); run `sdlc knowledge refresh` to rewrite it", text_of(err)));
+        clean.push(format!("{bundle}/.state.json unreadable ({}); run `sdlc knowledge refresh` to rewrite it", text_of(err)));
     } else {
         match (&bundle_commit, bundle_behind) {
             (None, _) => reasons.push(format!("{bundle} has no .state.json; run `sdlc knowledge refresh`")),
-            (Some(c), None) => reasons.push(unknown(c, "bundle", "sdlc knowledge refresh")),
+            (Some(c), None) => clean.push(unknown(c, "bundle", "sdlc knowledge refresh")),
             (Some(_), Some(n)) if n > max_behind => {
                 reasons.push(format!("bundle is {n} commits behind HEAD (max_behind {max_behind}); run `sdlc knowledge refresh`"))
             }
@@ -645,11 +661,13 @@ fn staleness(ctx: &Ctx, conf: &Value, state: &Map<String, Value>) -> Res<Map<Str
         }
     }
     if updates >= clean_every {
-        reasons.push(format!("{updates} refreshes since the last clean rebuild (clean_every {clean_every}); the next refresh rewrites every concept"));
+        clean.push(format!("{updates} refreshes since the last clean rebuild (clean_every {clean_every}); the next refresh rewrites every concept"));
     }
-    Ok(verdict(
-        json!({"graph_commit": gcommit, "graph_behind": graph_behind, "bundle_commit": bundle_commit, "bundle_behind": bundle_behind, "updates": updates, "reasons": reasons}),
-    ))
+    reasons.extend(clean.iter().cloned());
+    Ok(verdict(json!({
+        "graph_commit": gcommit, "graph_behind": graph_behind, "bundle_commit": bundle_commit, "bundle_behind": bundle_behind,
+        "updates": updates, "reasons": reasons, "clean": clean,
+    })))
 }
 
 fn bundle_counts(files: &[PathBuf], now: &str) -> Value {
@@ -662,12 +680,6 @@ fn bundle_counts(files: &[PathBuf], now: &str) -> Value {
         draft += usize::from(front.get("status") == Some(&json!("draft")));
     }
     json!({"concepts": concepts, "stale": stale, "unverified": unverified, "draft": draft})
-}
-
-/// Why either index is too far behind HEAD (what `status` reports as `reasons`), without counting the bundle's concepts.
-pub fn behind_reasons(ctx: &Ctx) -> Res<Vec<String>> {
-    let st = staleness(ctx, &cfg(ctx)?, &read_state(ctx)?)?;
-    Ok(project::strings(st.get("reasons")))
 }
 
 pub fn status(ctx: &Ctx) -> Res {
@@ -697,7 +709,7 @@ pub fn status(ctx: &Ctx) -> Res {
         "graph": {"commit": st["graph_commit"], "behind": st["graph_behind"]},
         "bundle": bundle,
         "archify": {"installed": present, "version": version, "min_version": min_version},
-        "rebuild": if reasons.is_empty() { "incremental" } else { "clean" },
+        "rebuild": if st["clean"].as_array().is_none_or(Vec::is_empty) { "incremental" } else { "clean" },
         "reasons": reasons,
         "notes": notes,
     }));
@@ -1211,17 +1223,31 @@ fn capitalize(s: &str) -> String {
     c.next().map_or_else(String::new, |f| f.to_uppercase().collect::<String>() + c.as_str())
 }
 
-pub fn write_indexes(ctx: &Ctx, home: &Path, concepts: &[Concept]) -> Res<()> {
+/// Write the top index and one per directory; true when any of them changed.
+pub fn write_indexes(ctx: &Ctx, home: &Path, concepts: &[Concept]) -> Res<bool> {
     let grouped = |d: &str| concepts.iter().filter(|c| c.path.split('/').next() == Some(d)).collect::<Vec<_>>();
     let mut parts = vec![];
+    let mut changed = false;
     for d in DIRS {
         let group = grouped(d);
-        project::write_text(&home.join(d).join("index.md"), &format!("# {}\n\n{}\n", capitalize(d), index_lines(&group, true, "")))?;
+        changed |= put(&home.join(d).join("index.md"), &format!("# {}\n\n{}\n", capitalize(d), index_lines(&group, true, "")))?;
         parts.push(format!("# {}\n{}", capitalize(d), index_lines(&group, false, d)));
     }
     let title = format!("{} knowledge", project::file_name(&ctx.root));
     let text = a::render(&ctx.templates().join("knowledge").join("index.md"), &[("title", &title), ("sections", &parts.join("\n\n"))])?;
-    project::write_text(&home.join("index.md"), &text)
+    Ok(put(&home.join("index.md"), &text)? || changed)
+}
+
+/// Replace `path` whole with `text` unless it already holds exactly that; true when it wrote.
+fn put(path: &Path, text: &str) -> Res<bool> {
+    if std::fs::read_to_string(path).is_ok_and(|t| t == text) {
+        return Ok(false);
+    }
+    if let Some(dir) = path.parent() {
+        project::make_dir(dir)?;
+    }
+    project::write_whole(path, text)?;
+    Ok(true)
 }
 
 fn append_log(ctx: &Ctx, entries: &[String]) -> Res<()> {
@@ -1242,7 +1268,7 @@ fn append_log(ctx: &Ctx, entries: &[String]) -> Res<()> {
         let (title, rest) = text.split_once('\n').unwrap_or((&text, ""));
         format!("{title}\n\n{heading}{block}\n{}", if rest.trim().is_empty() { String::new() } else { format!("\n{}", rest.trim_start_matches('\n')) })
     };
-    project::write_text(&path, &new)
+    project::write_whole(&path, &new)
 }
 
 /// Concept files nothing generated any more: tombstone when every source is confirmed gone, else keep and report.
@@ -1294,7 +1320,7 @@ fn reconcile(ctx: &Ctx, home: &Path, concepts: &[Concept], run: &Run, log: &mut 
             ],
             "none",
         );
-        project::write_text(&path, &(dump_frontmatter(&tomb) + "\n" + &body))?;
+        project::write_whole(&path, &(dump_frontmatter(&tomb) + "\n" + &body))?;
         let title = front.get("title").map_or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), text_of);
         log.push(format!("**Deprecation**: [{title}](/{rel})."));
         tombstoned += 1;
@@ -1316,11 +1342,12 @@ pub fn refresh(ctx: &Ctx) -> Res {
     }
     let conf = cfg(ctx)?;
     let home = bundle_dir(ctx)?;
+    let _lock = lock(ctx)?;
     project::make_dir(&home)?;
     let previous = read_state(ctx)?;
     let commit = project::head_commit(ctx);
     let st = staleness(ctx, &conf, &previous)?;
-    let clean = previous.get("commit").is_some_and(|c| !c.is_null()) && st["reasons"].as_array().is_some_and(|r| !r.is_empty());
+    let clean = previous.get("commit").is_some_and(|c| !c.is_null()) && st["clean"].as_array().is_some_and(|r| !r.is_empty());
     if st["graph_commit"].as_str() != Some(commit.as_str()) {
         graph::write(ctx, &ignore_list(&conf))?;
     }
@@ -1361,7 +1388,7 @@ pub fn refresh(ctx: &Ctx) -> Res {
     }
     let (mut created, mut updated, mut log) = (0, 0, vec![]);
     for Todo { concept: c, existing, changed, noteworthy } in &todo {
-        project::write_text(&home.join(&c.path), &render_concept(c, existing.as_ref(), &run, &mut digests, *changed))?;
+        put(&home.join(&c.path), &render_concept(c, existing.as_ref(), &run, &mut digests, *changed))?;
         if *noteworthy {
             log.push(format!("**{}**: {}.", if existing.is_some() { "Update" } else { "Creation" }, c.link()));
             if existing.is_some() {
@@ -1372,9 +1399,8 @@ pub fn refresh(ctx: &Ctx) -> Res {
         }
     }
     let (tombstoned, unresolved) = reconcile(ctx, &home, &concepts, &run, &mut log)?;
-    write_indexes(ctx, &home, &concepts)?;
+    let indexes_changed = write_indexes(ctx, &home, &concepts)?;
     append_log(ctx, &log)?;
-    let counts = bundle_counts(&concept_files(ctx)?, &stamp);
     let consumed = g.get("built_at_commit").cloned().unwrap_or(Value::Null);
     let fresh_graph = consumed != previous.get("graph_commit").cloned().unwrap_or(Value::Null);
     let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -1383,23 +1409,87 @@ pub fn refresh(ctx: &Ctx) -> Res {
             files.entry(rel.clone()).or_default().push(path.clone());
         }
     }
-    let updates = if clean { 1 } else { previous.get("updates").and_then(Value::as_i64).unwrap_or(0) + i64::from(fresh_graph) };
-    write_state(ctx, verdict(json!({"commit": commit, "graph_commit": consumed, "updates": updates, "ts": stamp, "files": files})))?;
-    let communities_seen: BTreeSet<String> = nodes(&g).iter().filter_map(|n| n.get("community").filter(|c| !c.is_null()).map(|c| c.to_string())).collect();
-    let behind_now = st["bundle_behind"].as_i64().unwrap_or(-1);
-    for (name, value) in [
-        ("knowledge_nodes", nodes(&g).len() as f64),
-        ("knowledge_communities", communities_seen.len() as f64),
-        ("knowledge_stale", counts["stale"].as_f64().unwrap_or(0.0)),
-        ("knowledge_unverified", counts["unverified"].as_f64().unwrap_or(0.0)),
-        ("knowledge_behind", behind_now as f64),
-    ] {
-        maintain::ingest(ctx, Some(name), Some(value))?;
+    let unrecorded = previous.contains_key("_error") || previous.get("commit").is_none_or(Value::is_null);
+    let changed = clean || unrecorded || !todo.is_empty() || tombstoned > 0 || indexes_changed || previous.get("files") != Some(&json!(files));
+    if changed {
+        let updates = if clean { 1 } else { previous.get("updates").and_then(Value::as_i64).unwrap_or(0) + i64::from(fresh_graph) };
+        write_state(ctx, verdict(json!({"commit": commit, "graph_commit": consumed, "updates": updates, "ts": stamp, "files": files})))?;
+        let counts = bundle_counts(&concept_files(ctx)?, &stamp);
+        let communities_seen: BTreeSet<String> = nodes(&g).iter().filter_map(|n| n.get("community").filter(|c| !c.is_null()).map(|c| c.to_string())).collect();
+        let behind_now = st["bundle_behind"].as_i64().unwrap_or(-1);
+        let metrics = ctx.root.join(KNOWLEDGE_METRICS);
+        project::private_dir(&ctx.root.join(graph::OUT_DIR))?;
+        for (name, value) in [
+            ("knowledge_nodes", nodes(&g).len() as f64),
+            ("knowledge_communities", communities_seen.len() as f64),
+            ("knowledge_stale", counts["stale"].as_f64().unwrap_or(0.0)),
+            ("knowledge_unverified", counts["unverified"].as_f64().unwrap_or(0.0)),
+            ("knowledge_behind", behind_now as f64),
+        ] {
+            project::append_jsonl(&metrics, &json!({"metric": name, "value": value, "ts": project::today()}))?;
+        }
     }
+    let state_commit = if changed { json!(commit) } else { recorded_commit(ctx) };
+    project::private_dir(&ctx.root.join(graph::OUT_DIR))?;
+    project::write_json(&checked_path(ctx), &json!({"state_commit": state_commit, "commit": commit, "graph_commit": consumed}))?;
     Ok(verdict(json!({
         "ok": true, "concepts": concepts.len(), "created": created, "updated": updated, "tombstoned": tombstoned, "unresolved": unresolved,
-        "source_commit": commit, "bundle": project::rel(ctx, &home), "path": home, "rebuild": if clean { "clean" } else { "incremental" },
+        "changed": changed, "source_commit": commit, "bundle": project::rel(ctx, &home), "path": home,
+        "rebuild": if clean { "clean" } else { "incremental" },
     })))
+}
+
+/// A refresh verdict cut to what a boundary's verdict needs: whether it ran, why not, and what it changed.
+pub fn brief_refresh(v: Verdict) -> Verdict {
+    v.into_iter().filter(|(k, _)| ["ok", "reason", "skipped", "changed", "created", "updated", "tombstoned", "rebuild"].contains(&k.as_str())).collect()
+}
+
+/// The `commit` `.state.json` itself records, without the no-op override `read_state` applies.
+fn recorded_commit(ctx: &Ctx) -> Value {
+    state_path(ctx).ok().and_then(|p| project::read_json(&p, json!({})).ok()).and_then(|s| s.get("commit").cloned()).unwrap_or(Value::Null)
+}
+
+/// Knowledge metrics readings: sdlc's own, under `.sdlc/`, never in the user's `[maintain] metrics` file.
+pub const KNOWLEDGE_METRICS: &str = ".sdlc/knowledge-metrics.jsonl";
+
+/// The refresh lock: held while a refresh writes, released on drop. One older than `STALE_LOCK` is a crashed run's.
+struct RefreshLock(PathBuf);
+
+const STALE_LOCK: std::time::Duration = std::time::Duration::from_secs(600);
+
+impl Drop for RefreshLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Take `<git_dir>/sdlc/refresh.lock` (create_new, so exactly one process wins); a refusal while another refresh holds it.
+fn lock(ctx: &Ctx) -> Res<Option<RefreshLock>> {
+    use std::io::Write;
+    let Some(dir) = project::git_dir(&ctx.root) else { return Ok(None) };
+    let path = dir.join("sdlc").join("refresh.lock");
+    project::make_dir(path.parent().unwrap_or(&dir))?;
+    for _ in 0..2 {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut fh) => {
+                let _ = writeln!(fh, "{}", std::process::id());
+                return Ok(Some(RefreshLock(path)));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
+                if age < STALE_LOCK {
+                    return fail(format!(
+                        "another knowledge refresh holds {} ({}s old); run `sdlc knowledge refresh` once it finishes",
+                        path.display(),
+                        age.as_secs()
+                    ));
+                }
+                let _ = std::fs::remove_file(&path);
+            }
+            Err(e) => return fail(format!("cannot create {}: {e}", path.display())),
+        }
+    }
+    fail(format!("cannot take {}", path.display()))
 }
 
 // --- consumers: concept lookup, conformance check, publish ---
@@ -1526,7 +1616,7 @@ pub fn publish(ctx: &Ctx, feature: &Path, actor: &str) -> Res {
     let status = if who.starts_with("human:") { json!("stable") } else { front.get("status").cloned().unwrap_or(json!("draft")) };
     front.insert("status".into(), status.clone());
     front.insert("verified".into(), Value::Array(events));
-    project::write_text(&path, &(dump_frontmatter(&front) + "\n" + &body))?;
+    project::write_whole(&path, &(dump_frontmatter(&front) + "\n" + &body))?;
     let title = front.get("title").map_or_else(|| crate::stages::name(feature), text_of);
     append_log(ctx, &[format!("**Update**: [{title}](/{rel}) verified by {who}.")])?;
     Ok(verdict(json!({"ok": true, "concept": rel, "actor": who, "status": status})))
@@ -1540,7 +1630,7 @@ pub fn session_note(ctx: &Ctx) -> Res<Option<String>> {
         return Ok(None);
     }
     let conf = cfg(ctx)?;
-    let repointed = repoint_hook(ctx)?;
+    let removed = remove_block(ctx)?;
     let v = bootstrap(ctx, !project::truthy(conf.get("auto_install")), false)?;
     let steps: Vec<Value> = v["steps"].as_array().cloned().unwrap_or_default();
     let bundle = bundle_name(&conf);
@@ -1564,66 +1654,14 @@ pub fn session_note(ctx: &Ctx) -> Res<Option<String>> {
         }
         t
     };
-    if repointed {
-        text.push_str(" post-commit block repointed at this plugin's path.");
+    if removed {
+        text.push_str(" Removed the old sdlc post-commit block: the bundle now refreshes at stage boundaries.");
     }
     Ok(Some(text + " `sdlc knowledge status` reports how far each index is behind HEAD."))
 }
 
-/// This worktree's git dir and the repository's common one, read from `.git` without spawning git.
-fn git_dirs(ctx: &Ctx) -> Option<(PathBuf, PathBuf)> {
-    Some((project::git_dir(&ctx.root)?.canonicalize().ok()?, project::common_dir(&ctx.root)?))
-}
-
-fn pending_path(ctx: &Ctx) -> Option<PathBuf> {
-    git_dirs(ctx).map(|(git, _)| git.join("sdlc").join("refresh-pending"))
-}
-
-/// A newer commit's post-commit run has taken over: the pending marker names another commit.
-pub fn superseded(ctx: &Ctx, head: &str) -> bool {
-    pending_path(ctx).and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|t| t.trim() != head)
-}
-
-fn log_line(ctx: &Ctx, line: &str) {
-    use std::io::Write;
-    let path = ctx.home_dir().join(".cache").join("sdlc-knowledge.log");
-    if project::make_dir(path.parent().unwrap_or(&path)).is_ok() {
-        if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-            let _ = writeln!(fh, "[sdlc knowledge] {line}");
-        }
-    }
-}
-
-/// The post-commit work, run in the background by the one-line hook block: skipped for a checkpoint's own commit
-/// (SDLC_SKIP_HOOK), a linked worktree, a rebase or merge, and a commit that changed only the bundle or the graph;
-/// otherwise the graph is rebuilt, the run gives way to a newer commit's, and the bundle is refreshed and committed.
+/// `sdlc hook post-commit`, which only an older install's git hook block still calls: the knowledge refresh runs at stage
+/// boundaries now, so this removes that block and returns without touching the graph or the bundle.
 pub fn post_commit(ctx: &Ctx) -> Res<()> {
-    if !enabled(ctx)? || ctx.env.get("SDLC_SKIP_HOOK") == Some("1") {
-        return Ok(());
-    }
-    let Some((git, common)) = git_dirs(ctx) else { return Ok(()) };
-    if git != common || ["rebase-merge", "rebase-apply", "MERGE_HEAD"].iter().any(|m| git.join(m).exists()) {
-        return Ok(());
-    }
-    let conf = cfg(ctx)?;
-    let bundle = format!("{}/", bundle_name(&conf));
-    let diff = project::run_git(ctx, &["diff", "--name-only", "HEAD~1", "HEAD"]);
-    let changed = if diff.code == 0 { diff.stdout } else { project::git(ctx, &["show", "--name-only", "--format=", "HEAD"]) };
-    let lines: Vec<&str> = changed.lines().collect();
-    if !lines.is_empty() && lines.iter().all(|l| l.starts_with(&bundle) || l.starts_with(&format!("{}/", graph::OUT_DIR))) {
-        return Ok(());
-    }
-    let head = project::head_commit(ctx);
-    project::write_text(&git.join("sdlc").join("refresh-pending"), &format!("{head}\n"))?;
-    log_line(ctx, &format!("{} refresh after {head}", project::now_iso()));
-    graph::write(ctx, &ignore_list(&conf))?;
-    if superseded(ctx, &head) {
-        log_line(ctx, &format!("refresh after {head} superseded by a newer commit"));
-        return Ok(());
-    }
-    let result = cli::main(&["knowledge", "refresh"], ctx).map_err(|e| project::blocked(e.to_string(), Value::Null))?;
-    if result.get("ok") != Some(&Value::Bool(true)) {
-        log_line(ctx, &format!("refresh after {head} failed: {}", result.get("reason").map_or_else(String::new, text_of)));
-    }
-    Ok(())
+    remove_block(ctx).map(|_| ())
 }
