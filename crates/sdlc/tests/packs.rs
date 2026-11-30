@@ -513,6 +513,12 @@ fn branch_with_change(repo: &Repo, changes: &[(&str, &str)]) {
     repo.write("sdlc/feat/review.md", REVIEW);
 }
 
+/// `test review` over a passing report stamped at HEAD: these tests are about the pack, so the report is written directly.
+fn run_review(repo: &Repo) -> Value {
+    repo.write("sdlc/feat/test-report.json", &json!({"passed": true, "head": repo.head()}).to_string());
+    repo.run(&["test", "review"])
+}
+
 fn reviewed() -> (Repo, FakeTools) {
     let mut repo = Repo::new();
     repo.accepted_plan();
@@ -524,9 +530,9 @@ fn reviewed() -> (Repo, FakeTools) {
 fn review_accepts_a_covering_pack() {
     let (repo, _) = reviewed();
     branch_with_change(&repo, &[("src/web/api.py", "a = 2\n")]);
-    let review = repo.run(&["test", "review"]);
+    let review = run_review(&repo);
     assert!(review["ok"] == true && review["pack"]["path"].as_str().unwrap().ends_with(".xml") && review["pack"]["rebuilt"] == true, "{review}");
-    let again = repo.run(&["test", "review"]);
+    let again = run_review(&repo);
     assert!(again["pack"].get("rebuilt").is_none() && again["pack"]["path"] == review["pack"]["path"]);
 }
 
@@ -537,7 +543,7 @@ fn review_reports_a_changed_file_missing_from_the_pack() {
     assert_eq!(repo.run(&["knowledge", "pack", "test"])["ok"], true);
     let first = repo.git(&["rev-list", "--max-parents=0", "HEAD"]);
     repo.write(".sdlc.toml", &format!("{}\n[knowledge]\npack_base = \"{first}\"\n", repo.read(".sdlc.toml").replace("[knowledge]", "[knowledge_old]")));
-    let review = repo.run(&["test", "review"]);
+    let review = run_review(&repo);
     assert!(
         review["ok"] == true && review["pack"]["ok"] == false && review["pack"]["missing"].as_array().unwrap().contains(&json!("src/app/util.py")),
         "{review}"
@@ -552,7 +558,7 @@ fn review_accounts_for_excluded_changes() {
     repo.regraph(&[]);
     let built = repo.run(&["knowledge", "pack", "test"]);
     assert!(built["ok"] == true && built["excluded"].as_array().unwrap().contains(&json!({"path": "link.py", "rule": "symlink"})), "{built}");
-    let review = repo.run(&["test", "review"]);
+    let review = run_review(&repo);
     assert_eq!(review["pack"]["excluded"], json!([{"path": "link.py", "rule": "symlink"}]));
 }
 
@@ -566,7 +572,7 @@ fn review_covers_renames_and_lock_files() {
     let built = repo.run(&["knowledge", "pack", "test"]);
     let files = built["files"].as_object().unwrap();
     assert!(built["ok"] == true && files.contains_key("src/app/helpers.py") && files.contains_key("uv.lock"), "{built}");
-    assert_eq!(repo.run(&["test", "review"])["ok"], true);
+    assert_eq!(run_review(&repo)["ok"], true);
 }
 
 #[test]
@@ -574,7 +580,7 @@ fn review_refused_for_a_secret_excluded_change() {
     let (repo, _) = reviewed();
     branch_with_change(&repo, &[("src/web/api.py", "a = 2\n"), ("deploy.pem", "k\n")]);
     assert_eq!(repo.run(&["knowledge", "pack", "test"])["ok"], true);
-    let refused = repo.run(&["test", "review"]);
+    let refused = run_review(&repo);
     assert!(refused["ok"] == false && refused["secrets"] == json!([{"path": "deploy.pem", "rule": "*.pem"}]), "{refused}");
 }
 
@@ -588,7 +594,7 @@ fn review_skips_deleted_binary_and_sdlc_owned_changes() {
     repo.regraph(&[]);
     let built = repo.run(&["knowledge", "pack", "test"]);
     assert_eq!(built["ok"], true, "{built}");
-    assert_eq!(repo.run(&["test", "review"])["ok"], true);
+    assert_eq!(run_review(&repo)["ok"], true);
 }
 
 #[test]
@@ -596,7 +602,7 @@ fn review_gate_skipped_visibly_when_off() {
     let (mut repo, _) = reviewed();
     branch_with_change(&repo, &[("src/web/api.py", "a = 2\n")]);
     repo.ctx.env.set("SDLC_PACKS", "off");
-    assert_eq!(repo.run(&["test", "review"])["pack"], json!({"ok": true, "skipped": "packs disabled (SDLC_PACKS=off)"}));
+    assert_eq!(run_review(&repo)["pack"], json!({"ok": true, "skipped": "packs disabled (SDLC_PACKS=off)"}));
 }
 
 #[test]
@@ -609,7 +615,7 @@ fn review_reports_a_change_excluded_only_by_uncommitted_state() {
     std::os::unix::fs::symlink(&elsewhere, repo.path("src/web")).unwrap();
     let built = repo.run(&["knowledge", "pack", "test"]);
     assert!(built["ok"] == true && built["excluded"].as_array().unwrap().contains(&json!({"path": "src/web/api.py", "rule": "outside root"})), "{built}");
-    let review = repo.run(&["test", "review"]);
+    let review = run_review(&repo);
     assert!(review["ok"] == true && review["pack"]["ok"] == false && review["pack"]["missing"] == json!(["src/web/api.py"]), "{review}");
 }
 

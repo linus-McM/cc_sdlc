@@ -98,7 +98,7 @@ pub fn changed_since(ctx: &Ctx, spec: &str) -> Vec<String> {
         .filter_map(|entry| {
             let mut parts = entry.splitn(3, '\t');
             let (added, _, path) = (parts.next()?, parts.next()?, parts.next()?);
-            (added != "-" && !is_sdlc_owned(path)).then(|| path.to_owned())
+            (added != "-" && !is_sdlc_owned(ctx, path)).then(|| path.to_owned())
         })
         .collect()
 }
@@ -129,7 +129,7 @@ fn stage_seeds(ctx: &Ctx, feature: &Path, stage: &str) -> Res<Vec<String>> {
 /// Seed files for a stage; sdlc-owned paths (artifacts, the bundle) never seed: agents read those directly.
 pub fn seeds(ctx: &Ctx, feature: &Path, stage: &str, files: Option<&[String]>) -> Res<(Vec<String>, Vec<String>)> {
     let all = files.map_or_else(|| tracked(ctx), <[String]>::to_vec);
-    let candidates: Vec<String> = all.into_iter().filter(|f| !is_sdlc_owned(f)).collect();
+    let candidates: Vec<String> = all.into_iter().filter(|f| !is_sdlc_owned(ctx, f)).collect();
     Ok(resolve(&candidates, &stage_seeds(ctx, feature, stage)?))
 }
 
@@ -297,7 +297,7 @@ fn fresh_graph(ctx: &Ctx, conf: &Value) -> Res<Value> {
     let patterns = exemptions(ctx, conf);
     let stale: Vec<String> = project::git(ctx, &["diff", "--name-only", &built, "HEAD"])
         .lines()
-        .filter(|f| !f.is_empty() && !is_sdlc_owned(f) && !a::ignored(f, &patterns))
+        .filter(|f| !f.is_empty() && !is_sdlc_owned(ctx, f) && !a::ignored(f, &patterns))
         .map(str::to_owned)
         .collect();
     if !stale.is_empty() {

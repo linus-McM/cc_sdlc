@@ -163,14 +163,14 @@ pub fn accept(stage: &str, ctx: &Ctx, slug: Option<&str>) -> Res {
     Ok(out)
 }
 
-/// The one /sdlc command to run next, or COMPLETE once the test stage is done (deploy readiness is that definition).
-pub fn next_for(feature: &Path, state: &Verdict) -> Res<String> {
+/// The one /sdlc command to run next, or COMPLETE once the test stage is done (`deploy::loop_complete`).
+pub fn next_for(ctx: &Ctx, feature: &Path, state: &Verdict) -> Res<String> {
     for (stage, artifact) in ARTIFACTS {
         if state[*artifact] != "accepted" {
             return Ok(format!("/sdlc:{stage}"));
         }
     }
-    Ok(if deploy::readiness(feature)?.is_empty() { COMPLETE.to_owned() } else { "/sdlc:test".to_owned() })
+    Ok(if deploy::loop_complete(ctx, feature)? { COMPLETE.to_owned() } else { "/sdlc:test".to_owned() })
 }
 
 /// An artifact's state: its `Status:` value, `draft` without one, `missing` when the file is absent.
@@ -187,7 +187,7 @@ pub fn status(ctx: &Ctx, slug: Option<&str>) -> Res {
     for name in ["test-report.json", "review.md", "deploy.json"] {
         state.insert(name.into(), if feature.join(name).exists() { "present" } else { "missing" }.into());
     }
-    let next = next_for(&feature, &state)?;
+    let next = next_for(ctx, &feature, &state)?;
     let mut out = verdict(json!({"ok": true, "slug": name(&feature), "artifacts": state, "next": next}));
     if next == COMPLETE {
         out.insert("optional".into(), if deploy::released(&feature)? { "/sdlc:maintain" } else { "/sdlc:deploy" }.into());

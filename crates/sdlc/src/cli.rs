@@ -191,6 +191,9 @@ fn run(ctx: &Ctx, ns: &Args) -> Res {
         Some(gate) => Some(stages::gated(ctx, ns.slug.as_deref(), Some(gate))?),
         None => None,
     };
+    if let Some(feature) = &feature {
+        project::record_active(ctx, &stages::name(feature));
+    }
     dispatch(ctx, feature.as_deref(), ns)
 }
 
@@ -240,12 +243,21 @@ fn label_for(label: &str, result: &Verdict) -> String {
     label.replace("{env}", result.get("env").and_then(Value::as_str).unwrap_or(""))
 }
 
+/// Ungated stage actions whose verdict `slug` becomes the active feature: `new` and `accept` act on a feature; `status`
+/// and `check` only read one, so they never move it (gated actions record theirs in `run`).
+fn records_active(action: Option<&str>) -> bool {
+    matches!(action, Some("new" | "accept"))
+}
+
 /// The one place a Blocked becomes a verdict; never prints.
 pub fn main(argv: &[&str], ctx: &Ctx) -> Result<Verdict, clap::Error> {
     let ns = parse(argv)?;
     let action = ns.action.as_deref();
     let mut result = run(ctx, &ns).unwrap_or_else(|b| b.verdict);
     let ok = result.get("ok") == Some(&Value::Bool(true));
+    if let (true, Some(slug), true) = (ok, result.get("slug").and_then(Value::as_str), records_active(action)) {
+        project::record_active(ctx, slug);
+    }
     if ok && is(ENTRY, &ns.stage, action) {
         entry_notes(ctx, &ns.stage, &mut result);
     }

@@ -487,9 +487,9 @@ pub mod launcher {
 
     const HOOKS: &[(&str, Option<&str>, &str, u64)] = &[
         ("SessionStart", None, "session-start", 60),
-        ("PreToolUse", Some("Edit|Write|MultiEdit"), "pre-edit", 10),
+        ("PreToolUse", Some("Edit|Write|MultiEdit|NotebookEdit"), "pre-edit", 10),
         ("PreToolUse", Some("Bash"), "pre-bash", 10),
-        ("PostToolUse", Some("Edit|Write|MultiEdit"), "post-edit", 10),
+        ("PostToolUse", Some("Edit|Write|MultiEdit|NotebookEdit"), "post-edit", 10),
         ("PostToolUse", Some("Bash"), "post-bash", 10),
     ];
     const BINARY: &str = r#""${CLAUDE_PLUGIN_ROOT}/bin/sdlc""#;

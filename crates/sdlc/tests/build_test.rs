@@ -155,6 +155,7 @@ fn test_run_failure_reported_not_hidden() {
 fn test_review_validates_findings_file() {
     let repo = Repo::new();
     repo.accepted_plan();
+    repo.tested();
     assert_eq!(repo.run(&["test", "review"])["reason"], "review.md missing; run the review passes from REVIEW.md and write the findings");
     let review = "sdlc/feat/review.md";
     repo.write(
@@ -188,6 +189,7 @@ fn test_review_validates_findings_file() {
 fn review_needs_a_verdict_on_every_requirement() {
     let repo = Repo::new();
     repo.accepted_plan();
+    repo.tested();
     let review = "sdlc/feat/review.md";
     repo.write(review, "# Review\n\n## Bugs\n- none\n\n## Security\n- none\n\n## Compliance\n- none\n");
     let out = repo.run(&["test", "review"]);
@@ -251,7 +253,9 @@ fn test_run_refuses_planned_files_the_build_never_changed() {
 }
 
 #[test]
-fn deviations_from_the_approved_plan_are_reported_not_refused() {
+/// Since the approval pins artifact hashes (G1), a plan.md changed after `build accept` is refused until the user approves it
+/// again; re-accepting refreshes the pinned files and steps, so no deviation is left to report.
+fn plan_changes_after_approval_are_refused_until_approved_again() {
     let repo = Repo::new();
     repo.accepted_plan();
     let approved = repo.json("sdlc/feat/approved.json");
@@ -267,9 +271,8 @@ fn deviations_from_the_approved_plan_are_reported_not_refused() {
     );
     repo.write("src/extra.py", "x\n");
     let out = repo.run(&["test", "run"]);
-    assert_eq!(out["ok"], true);
-    assert_eq!(out["deviations"], json!({"files_added": ["src/extra.py"], "files_removed": ["tests/test_feat.py"], "steps_changed": ["1"]}));
-    assert_eq!(repo.json("sdlc/feat/test-report.json")["deviations"], out["deviations"]);
+    assert_eq!(out["ok"], false);
+    assert!(out["reason"].as_str().unwrap().starts_with("plan.md changed after `build accept`"), "{out}");
     repo.commit_files("x", &[]);
     assert_eq!(repo.run(&["build", "accept"])["ok"], true);
     assert!(repo.run(&["test", "run"]).get("deviations").is_none());
@@ -397,6 +400,9 @@ fn review_waits_for_the_builtin_review_record() {
     let mut repo = Repo::new();
     repo.on("SDLC_BUILTIN_REVIEW");
     repo.accepted_plan();
+    let defaults = repo.read(".sdlc.toml");
+    repo.tested();
+    repo.write(".sdlc.toml", &defaults.replace("pytest -q", "exit 0"));
     let review = "sdlc/feat/review.md";
     repo.write(review, &REVIEW_OK.replace("## Security\n- none", "## Security\n- Important: PII in log (src/feat.py:3)"));
     let out = repo.run(&["test", "review"]);
@@ -438,6 +444,7 @@ fn gortex_review_is_required_only_while_gortex_is_on() {
     let mut repo = Repo::new();
     repo.on("SDLC_BUILTIN_REVIEW");
     repo.accepted_plan();
+    repo.tested();
     let review = "sdlc/feat/review.md";
     repo.write(review, &format!("{REVIEW_OK}\n## Built-in review\n- /code-review high: none\n- /security-review: none\n"));
     assert_eq!(repo.run(&["test", "review"])["ok"], true, "gortex off: not asked for");

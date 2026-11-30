@@ -171,9 +171,9 @@ fn hooks_json_is_launcher_only() {
     let version = plugin_version();
     let want = [
         ("SessionStart", None, "session-start"),
-        ("PreToolUse", Some("Edit|Write|MultiEdit"), "pre-edit"),
+        ("PreToolUse", Some("Edit|Write|MultiEdit|NotebookEdit"), "pre-edit"),
         ("PreToolUse", Some("Bash"), "pre-bash"),
-        ("PostToolUse", Some("Edit|Write|MultiEdit"), "post-edit"),
+        ("PostToolUse", Some("Edit|Write|MultiEdit|NotebookEdit"), "post-edit"),
         ("PostToolUse", Some("Bash"), "post-bash"),
     ];
     let mut seen = 0;

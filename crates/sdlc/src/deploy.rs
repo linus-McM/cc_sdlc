@@ -2,7 +2,7 @@
 
 use crate::artifacts as a;
 use crate::project::{self, Ctx, Res, fail, fail_with, verdict};
-use crate::{build, docs, knowledge, pyjson, stages, testing};
+use crate::{build, checkpoint, docs, knowledge, pyjson, stages, testing};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
@@ -22,20 +22,64 @@ pub fn released(feature: &Path) -> Res<bool> {
     Ok(!production(feature)?.is_empty())
 }
 
-/// Reasons the feature is not ready for any environment; empty when ready.
-pub fn readiness(feature: &Path) -> Res<Vec<String>> {
-    let mut reasons = vec![];
-    match testing::report(feature)? {
-        None => reasons.push("test-report.json missing; run `test run`".to_owned()),
-        Some(rep) if !project::truthy(rep.get("passed")) => reasons.push("test-report.json shows failures".to_owned()),
-        Some(_) => {}
-    }
+/// Reasons the feature is not ready for any environment; empty when ready. The approved artifacts must be unchanged, the
+/// test report must pass at a commit the code has not moved past, and `test review` must have recorded the review there.
+pub fn readiness(ctx: &Ctx, feature: &Path) -> Res<Vec<String>> {
+    let mut reasons = build::tampered(feature)?;
+    let report = testing::report_problems(ctx, feature)?;
+    let report_ok = report.is_empty();
+    reasons.extend(report);
     match testing::findings(feature) {
         Ok((_, open)) if !open.is_empty() => reasons.push("review.md has open Important findings; resolve them, then `test review`".to_owned()),
+        Ok(_) if report_ok => reasons.extend(testing::review_problems(ctx, feature)?),
         Ok(_) => {}
         Err(_) => reasons.push("review.md missing or incomplete; run `test review`".to_owned()),
     }
     Ok(reasons)
+}
+
+/// Whether the feature finished under sdlc 1.2, before the gates pinned hashes and recorded heads: an approval without
+/// hashes, a passing test-report.json with no head and no review record, and a review.md with no open Important finding.
+/// Such a feature still reads as complete (status, the post-edit plan note), as it did under 1.2; `deploy check` keeps
+/// the full `readiness`, so releasing it again needs `build accept`, `test run` and `test review`.
+pub fn finished_before_gates(feature: &Path) -> Res<bool> {
+    if !build::approved_before_pinning(feature)? {
+        return Ok(false);
+    }
+    let Some(rep) = testing::report(feature)? else { return Ok(false) };
+    let legacy_report = project::truthy(rep.get("passed")) && rep.get("head").is_none() && rep.get("review").is_none();
+    Ok(legacy_report && matches!(testing::findings(feature), Ok((_, open)) if open.is_empty()))
+}
+
+/// Whether the test stage is done: ready to deploy, or finished before the gates existed (`finished_before_gates`).
+pub fn loop_complete(ctx: &Ctx, feature: &Path) -> Res<bool> {
+    Ok(readiness(ctx, feature)?.is_empty() || finished_before_gates(feature)?)
+}
+
+/// Why the recorded rollback rehearsal does not cover `cmd` at the current code, plus a note when HEAD moved by SDLC-only
+/// commits since (no new rehearsal needed).
+fn rehearsal(ctx: &Ctx, feature: &Path, cmd: &str) -> Res<(Vec<String>, Option<String>)> {
+    let st = state(feature)?;
+    let Some(rollback) = st.get("rollback") else {
+        return Ok((vec!["rollback not rehearsed; run `deploy rehearse` in staging first".into()], None));
+    };
+    if rollback.get("exit").and_then(Value::as_i64) != Some(0) {
+        let exit = rollback.get("exit").map_or_else(|| "none".to_owned(), pyjson::str_of);
+        return Ok((vec![format!("rollback rehearsal failed (exit {exit}); fix deploy.rollback, then `deploy rehearse` again")], None));
+    }
+    if project::s(rollback, &["cmd_sha256"]) != docs::sha256(cmd.as_bytes()) {
+        return Ok((vec!["rollback command changed since the rehearsal; rehearse again with `deploy rehearse`".into()], None));
+    }
+    let head = project::s(rollback, &["head"]);
+    Ok(match checkpoint::code_since(ctx, head) {
+        Ok(files) if files.is_empty() => {
+            let note = (head != project::head_commit(ctx))
+                .then(|| "HEAD moved since the rollback rehearsal, by SDLC-only commits; the rehearsal still stands".to_owned());
+            (vec![], note)
+        }
+        Ok(files) => (vec![format!("code changed since the rollback rehearsal ({}); rehearse again with `deploy rehearse`", files.join(", "))], None),
+        Err(b) => (vec![format!("rollback rehearsal: {b}; rehearse again with `deploy rehearse`")], None),
+    })
 }
 
 /// Environments at the `gate` tier in a `[deploy]` config table.
@@ -51,18 +95,26 @@ pub fn check(ctx: &Ctx, feature: &Path, env: &str) -> Res {
         known.sort();
         return fail(format!("unknown environment {}; known: {}", pyjson::repr(env), pyjson::repr_list(&known)));
     };
-    let mut reasons = readiness(feature)?;
+    let mut reasons = readiness(ctx, feature)?;
+    let mut note = None;
     if tier == "gate" {
-        if project::s(&cfg, &["rollback"]).is_empty() {
+        let cmd = project::s(&cfg, &["rollback"]);
+        if cmd.is_empty() {
             reasons.push("no rollback command in .sdlc.toml deploy.rollback".into());
-        } else if state(feature)?.get("rollback").is_none() {
-            reasons.push("rollback not rehearsed; run `deploy rehearse` in staging first".into());
+        } else {
+            let (more, said) = rehearsal(ctx, feature, cmd)?;
+            reasons.extend(more);
+            note = said;
         }
     }
     if !reasons.is_empty() {
         return fail_with(reasons.join("; "), json!({"env": env, "tier": tier, "decision": "blocked", "reasons": reasons}));
     }
-    Ok(verdict(json!({"ok": true, "env": env, "tier": tier, "decision": if tier == "free" { "allow" } else { "ask" }})))
+    let mut out = verdict(json!({"ok": true, "env": env, "tier": tier, "decision": if tier == "free" { "allow" } else { "ask" }}));
+    if let Some(note) = note {
+        out.insert("note".into(), note.into());
+    }
+    Ok(out)
 }
 
 /// A fresh directory name per call: the pid, a per-process counter and the time, so parallel rehearsals never collide.
@@ -101,6 +153,8 @@ pub fn rehearse(ctx: &Ctx, feature: &Path) -> Res {
     }
     let mut st = state(feature)?;
     let mut rollback = result.clone();
+    rollback.insert("cmd_sha256".into(), docs::sha256(cmd.as_bytes()).into());
+    rollback.insert("head".into(), project::head_commit(ctx).into());
     rollback.insert("ts".into(), project::today().into());
     st["rollback"] = Value::Object(rollback);
     project::write_json(&feature.join("deploy.json"), &st)?;

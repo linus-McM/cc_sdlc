@@ -16,6 +16,7 @@ fn tested() -> Repo {
     repo.build_out();
     assert_eq!(repo.run(&["test", "run"])["ok"], true);
     repo.write("sdlc/feat/review.md", REVIEW_OK);
+    assert_eq!(repo.run(&["test", "review"])["ok"], true);
     repo
 }
 
@@ -187,12 +188,13 @@ fn deploy_and_maintain_are_boundaries() {
     let mut repo = Repo::new();
     repo.on("SDLC_CHECKPOINT");
     repo.accepted_plan();
-    repo.fill("sdlc/feat/plan.md", &[("Proof", "done")]);
-    repo.write("sdlc/feat/test-report.json", "{\"ok\": true, \"passed\": [\"test\"]}");
+    repo.tested();
     repo.write("sdlc/feat/review.md", REVIEW_OK);
+    assert_eq!(repo.run(&["test", "review"])["ok"], true);
+    repo.write("sdlc/feat/notes.md", "n\n");
     assert_eq!(repo.run(&["deploy", "record", "dev"])["ok"], true);
     let subject = |r: &Repo| r.git(&["log", "-1", "--format=%s"]);
-    assert_eq!(subject(&repo), "deploy(feat): record dev — deploy.json (+4 files)");
+    assert_eq!(subject(&repo), "deploy(feat): record dev — deploy.json (+2 files)");
     let out = repo.run(&["maintain", "lesson", "cache bug"]);
     assert!(out.get("handover").is_none());
     assert_eq!(subject(&repo), "maintain: lesson — lessons.md");

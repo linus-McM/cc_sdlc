@@ -82,9 +82,10 @@ fn staged_unrelated_work_stays_staged() {
 fn review_is_a_boundary() {
     let repo = on();
     repo.accepted_plan();
+    repo.tested();
     repo.write("sdlc/feat/review.md", REVIEW);
     assert_eq!(repo.run(&["test", "review"])["ok"], true);
-    assert_eq!(subjects(&repo)[0], "test(feat): review — review.md (+1 file)");
+    assert_eq!(subjects(&repo)[0], "test(feat): review — review.md (+2 files)");
 }
 
 #[test]
