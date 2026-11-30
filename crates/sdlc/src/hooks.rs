@@ -574,8 +574,15 @@ pub fn post_bash(_payload: &Value, _ctx: &Ctx) -> Res<Option<Value>> {
 /// Session report: the workflow env merge, the Gortex skill overrides, then the knowledge bootstrap (check-only unless
 /// [knowledge] auto_install).
 pub fn session_start(_payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
-    let notes: Vec<String> = [workflow_note(ctx), crate::gortex::skill_note(ctx), knowledge::session_note(ctx)?].into_iter().flatten().collect();
+    let notes: Vec<String> =
+        [config_note(ctx), workflow_note(ctx), crate::gortex::skill_note(ctx), knowledge::session_note(ctx)?].into_iter().flatten().collect();
     Ok((!notes.is_empty()).then(|| context(&notes.join(" "), "SessionStart")))
+}
+
+/// The `.sdlc.toml` keys sdlc does not know or no longer reads, once per session.
+fn config_note(ctx: &Ctx) -> Option<String> {
+    let warnings = project::config_warnings(ctx);
+    (!warnings.is_empty()).then(|| format!("sdlc config: {}.", warnings.join("; ")))
 }
 
 fn workflow_note(ctx: &Ctx) -> Option<String> {

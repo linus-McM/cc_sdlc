@@ -129,6 +129,54 @@ fn existing_config_is_left_alone() {
     assert_eq!(repo.read(".sdlc.toml"), "[commands]\ntest = \"make check\"\n");
 }
 
+const STALE_CONFIG: &str = r#"top = 1
+[commands]
+tset = "x"
+[knowledge]
+artifact_skew_seconds = 300
+[workflows.min_risk]
+plan = "low"
+[deploy.environments]
+qa = "ask"
+[workflows.env]
+CLAUDE_CODE_WORKFLOWS_X = "1"
+[nope]
+a = 1
+"#;
+
+/// Keys sdlc does not know are named, not silently ignored; keys an older version used say when they went and to delete
+/// them. Tables whose keys are the user's own (environments, env vars, skill overrides, per-stage budgets) take any key.
+#[test]
+fn unknown_and_removed_keys_are_warned_about() {
+    let repo = Repo::new();
+    repo.write(".sdlc.toml", STALE_CONFIG);
+    let warnings = project::config_warnings(&repo.ctx);
+    assert_eq!(
+        warnings,
+        vec![
+            "top is not a known .sdlc.toml key; check the spelling (sdlc ignores it)",
+            "[commands] tset is not a known .sdlc.toml key; check the spelling (sdlc ignores it)",
+            "[knowledge] artifact_skew_seconds was removed in 1.0.0 (sdlc builds its own graph); delete it",
+            "[workflows.min_risk] was removed in 0.11.0 ([workflows.run] switches each stage's workflow on); delete it",
+            "[nope] is not a known .sdlc.toml table; check the spelling (sdlc ignores it)",
+        ]
+    );
+    let out = repo.run(&["plan", "new", "Feat"]);
+    assert_eq!(out["config_warnings"].as_array().map(Vec::len), Some(5), "{out}");
+    repo.write(".sdlc.toml", "[commands]\ntest = \"cargo test\"\n[deploy.environments]\nqa = \"ask\"\n");
+    assert!(project::config_warnings(&repo.ctx).is_empty());
+    assert!(repo.run(&["design", "new"]).get("config_warnings").is_none());
+}
+
+#[test]
+fn session_start_names_config_warnings() {
+    let repo = Repo::new();
+    repo.write(".sdlc.toml", STALE_CONFIG);
+    let out = sdlc::hooks::session_start(&json!({"cwd": repo.root}), &repo.ctx).unwrap().unwrap();
+    let text = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(text.contains("sdlc config: ") && text.contains("[workflows.min_risk] was removed") && text.contains("[nope]"), "{text}");
+}
+
 /// The project root is the nearest directory holding `.sdlc.toml`, else the git top level, else where the call started.
 #[test]
 fn root_is_discovered_from_a_subdirectory() {

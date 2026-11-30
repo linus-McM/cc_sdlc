@@ -188,6 +188,47 @@ pub fn config(ctx: &Ctx) -> Res<Value> {
     Ok(merged)
 }
 
+/// Tables whose keys are the user's own: any key is valid there.
+const OPEN_TABLES: &[&str] = &["deploy.environments", "workflows.env", "gortex.skill_overrides", "knowledge.pack_stage_tokens"];
+/// Keys an older version read, with when they went and what replaces them.
+const REMOVED_KEYS: &[(&str, &str, &str)] = &[
+    ("workflows.min_risk", "0.11.0", "[workflows.run] switches each stage's workflow on"),
+    ("knowledge.artifact_skew_seconds", "1.0.0", "sdlc builds its own graph"),
+];
+
+/// One line per `.sdlc.toml` key DEFAULT_CONFIG does not have: a removed key says when it went and to delete it, any
+/// other is named as unknown. Empty when the file is missing or does not parse (the parse error is reported on its own).
+pub fn config_warnings(ctx: &Ctx) -> Vec<String> {
+    let Some(user) = fs::read_to_string(ctx.root.join(CONFIG_NAME)).ok().and_then(|t| parse_toml(&t, CONFIG_NAME).ok()) else { return vec![] };
+    let mut out = vec![];
+    unknown_keys(&user, &DEFAULTS, "", &mut out);
+    out
+}
+
+fn unknown_keys(user: &Value, known: &Value, prefix: &str, out: &mut Vec<String>) {
+    let Some(table) = user.as_object() else { return };
+    for (key, value) in table {
+        let path = if prefix.is_empty() { key.clone() } else { format!("{prefix}.{key}") };
+        let name = match path.rsplit_once('.') {
+            _ if value.is_object() => format!("[{path}]"),
+            Some((table, key)) => format!("[{table}] {key}"),
+            None => path.clone(),
+        };
+        if let Some((_, version, why)) = REMOVED_KEYS.iter().find(|(k, _, _)| *k == path) {
+            out.push(format!("{name} was removed in {version} ({why}); delete it"));
+            continue;
+        }
+        match known.get(key) {
+            None => {
+                let what = if value.is_object() { "table" } else { "key" };
+                out.push(format!("{name} is not a known {CONFIG_NAME} {what}; check the spelling (sdlc ignores it)"));
+            }
+            Some(sub) if sub.is_object() && !OPEN_TABLES.contains(&path.as_str()) => unknown_keys(value, sub, &path, out),
+            Some(_) => {}
+        }
+    }
+}
+
 /// DEFAULT_CONFIG alone: what a hook falls back to when .sdlc.toml does not parse, so the built-in guards still apply.
 pub fn defaults() -> Value {
     DEFAULTS.clone()

@@ -233,6 +233,10 @@ fn is(table: &[(&str, &str)], stage: &str, action: Option<&str>) -> bool {
 /// What a stage's first verdict adds: `workflow` (name, run, reason), `gortex` (ready, and why not) when Gortex is on, and,
 /// only when a tool is missing or broken, `knowledge`.
 fn entry_notes(ctx: &Ctx, stage: &str, result: &mut Verdict) {
+    let warnings = project::config_warnings(ctx);
+    if !warnings.is_empty() {
+        result.insert("config_warnings".into(), json!(warnings));
+    }
     let gate = project::attempt(|| workflows::gate(ctx, Some(stage)));
     if gate["ok"] == true {
         result.insert("workflow".into(), json!({"name": gate["workflow"], "run": gate["run"], "reason": gate["reason"]}));
