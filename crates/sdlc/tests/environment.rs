@@ -61,3 +61,32 @@ fn eval_agent_times_out() {
     assert!(start.elapsed() < Duration::from_secs(5), "took {:?}", start.elapsed());
     assert_eq!(out["results"][0]["agent_exit"], 124, "{out}");
 }
+
+/// The project root is the nearest directory holding `.sdlc.toml`, else the git top level, else where the call started.
+#[test]
+fn root_is_discovered_from_a_subdirectory() {
+    let repo = Repo::new();
+    let deep = repo.path("src/app/deep");
+    std::fs::create_dir_all(&deep).unwrap();
+    assert_eq!(project::discover_root(&deep), repo.root, "no .sdlc.toml: the git top level");
+    repo.write(".sdlc.toml", "");
+    assert_eq!(project::discover_root(&deep), repo.root);
+    repo.write("src/.sdlc.toml", "");
+    assert_eq!(project::discover_root(&deep), repo.path("src"), "the nearest .sdlc.toml wins");
+    let loose = repo.tmp.path().join("loose/dir");
+    std::fs::create_dir_all(&loose).unwrap();
+    assert_eq!(project::discover_root(&loose), loose, "neither: where the call started");
+}
+
+/// A hook whose session started in a subdirectory still guards the project: the protected path is judged from the root.
+#[test]
+fn hooks_find_the_root_from_a_subdirectory_cwd() {
+    let mut repo = Repo::new();
+    repo.toml_config(&[("build", &[("protected_paths", json!(["frozen/**"]))])]);
+    let sub = repo.path("src/app");
+    std::fs::create_dir_all(&sub).unwrap();
+    repo.ctx.env.set("CLAUDE_PROJECT_DIR", sub.to_string_lossy());
+    let payload = json!({"tool_name": "Edit", "cwd": sub, "tool_input": {"file_path": repo.path("frozen/a.py")}}).to_string();
+    let out = sdlc::hooks::entry_for("pre-edit", &payload, &repo.ctx).expect("the hook runs from a subdirectory");
+    assert!(out.contains("\"deny\""), "{out}");
+}

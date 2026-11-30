@@ -299,7 +299,7 @@ pub fn entry() -> i32 {
         return crate::hooks::entry(argv.get(1).map_or("", String::as_str));
     }
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let ctx = Ctx::new(std::env::current_dir().unwrap_or_default(), Env::process());
+    let ctx = Ctx::new(project::discover_root(&std::env::current_dir().unwrap_or_default()), Env::process());
     match main(&argv, &ctx) {
         Ok(result) => {
             println!("{}", render(&result));

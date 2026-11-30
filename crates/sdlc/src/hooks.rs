@@ -617,16 +617,17 @@ pub fn run(event: &str, input: &str, ctx: &Ctx) -> Option<String> {
     out.map(|v| pyjson::dumps(&v))
 }
 
-/// The payload's cwd, else `project_dir`.
+/// The project root (`project::discover_root`) from the payload's cwd, else `project_dir`.
 fn session_root(event: &str, payload: &Value, ctx: &Ctx) -> PathBuf {
-    payload.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty()).map_or_else(|| project_dir(event, ctx), PathBuf::from)
+    payload.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty()).map_or_else(|| project_dir(event, ctx), |cwd| project::discover_root(Path::new(cwd)))
 }
 
-/// CLAUDE_PROJECT_DIR, else the process cwd; post-commit always runs in the process cwd, the checkout git committed in.
+/// The project root (`project::discover_root`) from CLAUDE_PROJECT_DIR, else from the process cwd; post-commit always
+/// starts from the process cwd, the checkout git committed in.
 fn project_dir(event: &str, ctx: &Ctx) -> PathBuf {
     match ctx.env.nonempty("CLAUDE_PROJECT_DIR") {
-        Some(dir) if event != "post-commit" => PathBuf::from(dir),
-        _ => ctx.root.clone(),
+        Some(dir) if event != "post-commit" => project::discover_root(Path::new(dir)),
+        _ => project::discover_root(&ctx.root),
     }
 }
 
@@ -669,7 +670,7 @@ pub fn entry(event: &str) -> i32 {
     if event != "post-commit" {
         let _ = std::io::stdin().read_to_string(&mut input);
     }
-    let ctx = Ctx::new(std::env::current_dir().unwrap_or_default(), project::Env::process());
+    let ctx = Ctx::new(project::discover_root(&std::env::current_dir().unwrap_or_default()), project::Env::process());
     if let Some(out) = entry_for(event, &input, &ctx) {
         println!("{out}");
     }

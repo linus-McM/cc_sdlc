@@ -193,6 +193,13 @@ pub fn defaults() -> Value {
     DEFAULTS.clone()
 }
 
+/// The project root for a call that started in `start`: the nearest directory up from it holding `.sdlc.toml`, else the
+/// nearest holding `.git` (the git top level, found without spawning git), else `start`.
+pub fn discover_root(start: &Path) -> PathBuf {
+    let nearest = |name: &str| start.ancestors().find(|d| d.join(name).exists()).map(Path::to_path_buf);
+    nearest(CONFIG_NAME).or_else(|| nearest(".git")).unwrap_or_else(|| start.to_path_buf())
+}
+
 pub fn ensure_config(ctx: &Ctx) -> Res<()> {
     let path = ctx.root.join(CONFIG_NAME);
     if !path.exists() {
