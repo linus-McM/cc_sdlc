@@ -38,6 +38,24 @@ pub fn readiness(ctx: &Ctx, feature: &Path) -> Res<Vec<String>> {
     Ok(reasons)
 }
 
+/// Whether the feature finished under sdlc 1.2, before the gates pinned hashes and recorded heads: an approval without
+/// hashes, a passing test-report.json with no head and no review record, and a review.md with no open Important finding.
+/// Such a feature still reads as complete (status, the post-edit plan note), as it did under 1.2; `deploy check` keeps
+/// the full `readiness`, so releasing it again needs `build accept`, `test run` and `test review`.
+pub fn finished_before_gates(feature: &Path) -> Res<bool> {
+    if !build::approved_before_pinning(feature)? {
+        return Ok(false);
+    }
+    let Some(rep) = testing::report(feature)? else { return Ok(false) };
+    let legacy_report = project::truthy(rep.get("passed")) && rep.get("head").is_none() && rep.get("review").is_none();
+    Ok(legacy_report && matches!(testing::findings(feature), Ok((_, open)) if open.is_empty()))
+}
+
+/// Whether the test stage is done: ready to deploy, or finished before the gates existed (`finished_before_gates`).
+pub fn loop_complete(ctx: &Ctx, feature: &Path) -> Res<bool> {
+    Ok(readiness(ctx, feature)?.is_empty() || finished_before_gates(feature)?)
+}
+
 /// Why the recorded rollback rehearsal does not cover `cmd` at the current code, plus a note when HEAD moved by SDLC-only
 /// commits since (no new rehearsal needed).
 fn rehearsal(ctx: &Ctx, feature: &Path, cmd: &str) -> Res<(Vec<String>, Option<String>)> {

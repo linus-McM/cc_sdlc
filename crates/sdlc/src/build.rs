@@ -22,9 +22,14 @@ pub const APPROVED: &str = "approved.json";
 static STEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:step[\s-]*)?(\d+)\b").expect("valid"));
 /// Output that says no test ran, or the runner itself is broken: a red for the wrong reason.
 static WRONG_RED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)no test files found|no tests ran|no tests found|collected 0 items|(?:^|\s)0 passing\b|timed out waiting .*webserver|executable doesn't exist|command not found")
-        .expect("valid")
+    Regex::new(
+        r"(?im)no test files found|no tests ran|no tests found|collected 0 items|timed out waiting .*webserver|executable doesn't exist|command not found",
+    )
+    .expect("valid")
 });
+/// mocha's `0 passing` is a wrong-reason red only when no test failed either: `0 passing` with `1 failing` is a real red.
+static NONE_PASSING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?im)(?:^|\s)0 passing\b").expect("valid"));
+static SOME_FAILING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?im)(?:^|\s)[1-9]\d* failing\b").expect("valid"));
 /// Exit codes of a shell that never ran the tests: timeout, not executable, not found.
 const WRONG_EXITS: &[(i64, &str)] = &[(124, "timed out"), (126, "not executable"), (127, "command not found")];
 
@@ -109,6 +114,11 @@ pub fn approve(ctx: &Ctx, feature: &Path) -> Res<Verdict> {
 fn approved(feature: &Path) -> Res<Option<Value>> {
     let data = project::read_json(&feature.join(APPROVED), Value::Null)?;
     Ok(project::truthy(Some(&data)).then_some(data))
+}
+
+/// Whether the approval predates hash pinning (sdlc 1.2 and earlier): approved.json exists without `hashes`.
+pub fn approved_before_pinning(feature: &Path) -> Res<bool> {
+    Ok(approved(feature)?.is_some_and(|a| a.get("hashes").is_none()))
 }
 
 /// Why the approved artifacts cannot be trusted: never approved, approved before hashes were pinned (sdlc 1.2 and
@@ -272,7 +282,8 @@ pub fn wrong_red(exit: i64, tail: &str) -> Option<String> {
     if let Some((code, what)) = WRONG_EXITS.iter().find(|(c, _)| *c == exit) {
         return Some(format!("exit {code} ({what})"));
     }
-    WRONG_RED.find(tail).map(|m| format!("the output says `{}`", m.as_str().trim()))
+    let none_ran = WRONG_RED.find(tail).or_else(|| NONE_PASSING.find(tail).filter(|_| !SOME_FAILING.is_match(tail)));
+    none_ran.map(|m| format!("the output says `{}`", m.as_str().trim()))
 }
 
 /// Commit everything the step changed as `build(<slug>): <step>`; plan sync has passed, so every changed file is planned or SDLC-owned.

@@ -282,6 +282,10 @@ fn bash_writes_to_guarded_files_are_denied() {
         "echo \"a&&rm sdlc/feat/approved.json\"",
         "echo x 2>&1|grep sdlc/feat/approved.json",
         "echo x>&2;cat sdlc/feat/approved.json",
+        "grep '>' sdlc/feat/tdd.jsonl",
+        "grep \">>\" sdlc/feat/tdd.jsonl",
+        "grep \\> sdlc/feat/approved.json",
+        "echo ';' '>' sdlc/feat/approved.json",
     ] {
         assert!(pre_bash(&repo, cmd).is_none(), "{cmd}");
     }
@@ -298,6 +302,7 @@ fn bash_writes_to_tests_are_denied_only_while_the_fix_lock_is_on() {
     }
     assert!(pre_bash(&repo, "git restore --staged tests/test_feat.py").is_none(), "unstaging leaves the file as it is");
     assert!(pre_bash(&repo, "cat tests/test_feat.py").is_none());
+    assert!(pre_bash(&repo, "grep -c '>' tests/test_feat.py").is_none(), "a quoted '>' is an argument, not a redirection");
 }
 
 // G5: a red for the wrong reason.
@@ -329,6 +334,15 @@ fn a_red_for_the_wrong_reason_is_refused() {
     assert_eq!(repo.run(&["build", "red", "1"])["ok"], true);
 }
 
+#[test]
+fn a_mocha_red_with_no_passing_test_is_a_real_red() {
+    let repo = Repo::new();
+    repo.accepted_plan();
+    repo.commands(&[("test", "printf '  0 passing (5ms)\\n  1 failing\\n'; exit 1")]);
+    let out = repo.run(&["build", "red", "1"]);
+    assert_eq!(out["ok"], true, "{out}");
+}
+
 // G8: the approval asks the user.
 
 #[test]
@@ -337,6 +351,10 @@ fn build_accept_from_bash_asks_the_user() {
     for cmd in [
         "\"${CLAUDE_PLUGIN_ROOT}/bin/sdlc\" build accept",
         "sdlc build accept --slug feat",
+        "sdlc build --slug feat accept",
+        "sdlc build --slug=feat accept",
+        "sdlc build --only x accept",
+        "sdlc build --max-tokens 5 --value 1 accept",
         "cd /x && /opt/plugin/bin/sdlc build accept",
         "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; [ -x \"$D/sdlc\" ] || exit 1; \"$D/sdlc\" build accept",
         "true;sdlc build accept",
@@ -347,7 +365,7 @@ fn build_accept_from_bash_asks_the_user() {
         assert_eq!(decision(&out), "ask", "{cmd}");
         assert!(reason(&out).contains("approval"), "{cmd}");
     }
-    for cmd in ["sdlc build check", "sdlc plan accept", "git commit -m \"sdlc build accept\"", "echo build accept"] {
+    for cmd in ["sdlc build check", "sdlc build --slug accept check", "sdlc plan accept", "git commit -m \"sdlc build accept\"", "echo build accept"] {
         assert!(pre_bash(&repo, cmd).is_none(), "{cmd}");
     }
 }

@@ -59,12 +59,8 @@ fn python_verdict(argv: &str) -> Value {
 #[test]
 fn legacy_tree_reads_without_migration() {
     let repo = legacy_repo();
-    // The artifacts read the same; only `next` differs: a Python-era approved.json pins no artifact hashes and its
-    // test-report.json records no head, so the gates (G1, G14) send the feature back to /sdlc:test instead of `complete`.
-    let mut python = python_verdict("status");
-    python["next"] = "/sdlc:test".into();
-    python.as_object_mut().unwrap().remove("optional");
-    assert_eq!(repo.run(&["status"]), python, "status over Python-era intent, spec, plan, test-report and review");
+    // A feature finished before hash pinning and head recording stays finished: status reads as it did.
+    assert_eq!(repo.run(&["status"]), python_verdict("status"), "status over Python-era intent, spec, plan, test-report and review");
     let watch = repo.run(&["maintain", "watch", "latency"]);
     let python = python_verdict("maintain watch latency");
     for key in ["ok", "metric", "tier", "n", "mean", "sigma", "latest"] {
@@ -203,4 +199,13 @@ fn docs_name_builtin_review() {
     for needle in ["builtin_review", "SDLC_BUILTIN_REVIEW", "already released"] {
         assert!(entry.contains(needle), "the 1.0.0 entry names {needle}");
     }
+}
+
+#[test]
+fn a_feature_finished_before_the_gates_gets_no_plan_note_but_must_re_verify_to_deploy() {
+    let repo = legacy_repo();
+    let edit = serde_json::json!({"tool_name": "Edit", "tool_input": {"file_path": repo.path("rogue.py")}});
+    assert!(sdlc::hooks::post_edit(&edit, &repo.ctx).unwrap().is_none(), "no plan note for a finished legacy feature");
+    let out = repo.run(&["deploy", "check", "dev"]);
+    assert_ne!(out["ok"], true, "deploying still needs `build accept`, `test run` and `test review` again: {out}");
 }

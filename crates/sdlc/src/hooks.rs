@@ -282,19 +282,64 @@ fn detach_operators(line: &str) -> String {
     out
 }
 
-/// Simple commands of every command line: tokens split at `;`, `&&`, `||`, `|`, `|&`, `&`, `(` and `)`, attached to a
-/// word or not (heredoc bodies dropped).
-fn segments(cmd: &str) -> Vec<Vec<String>> {
-    let mut out: Vec<Vec<String>> = vec![];
+/// A shell word: its text with quotes and escapes removed, and as written. Only a word whose raw form starts with an
+/// operator is one; a quoted `'>'` or `';'` is an argument.
+struct Word {
+    text: String,
+    raw: String,
+}
+
+/// `line` split into words the POSIX way (single quotes literal, backslash escapes outside them and before `$`, `` ` ``,
+/// `"`, `\` inside double quotes); unbalanced quotes fall back to whitespace.
+fn words(line: &str) -> Vec<Word> {
+    let (mut out, mut text, mut raw) = (vec![], String::new(), String::new());
+    let (mut quote, mut escaped, mut started) = (None::<char>, false, false);
+    for c in line.chars() {
+        if escaped {
+            escaped = false;
+            if quote == Some('"') && !matches!(c, '$' | '`' | '"' | '\\') {
+                text.push('\\');
+            }
+            text.push(c);
+            raw.push(c);
+            continue;
+        }
+        match (quote, c) {
+            (None, c) if c.is_whitespace() => {
+                if started {
+                    out.push(Word { text: std::mem::take(&mut text), raw: std::mem::take(&mut raw) });
+                    started = false;
+                }
+                continue;
+            }
+            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+            (None, '\'' | '"') => quote = Some(c),
+            (None | Some('"'), '\\') => escaped = true,
+            _ => text.push(c),
+        }
+        raw.push(c);
+        started = true;
+    }
+    if quote.is_some() || escaped {
+        return line.split_whitespace().map(|w| Word { text: w.to_owned(), raw: w.to_owned() }).collect();
+    }
+    if started {
+        out.push(Word { text, raw });
+    }
+    out
+}
+
+/// Simple commands of every command line: words split at unquoted `;`, `&&`, `||`, `|`, `|&`, `&`, `(` and `)`,
+/// attached to a word or not (heredoc bodies dropped).
+fn segments(cmd: &str) -> Vec<Vec<Word>> {
+    let mut out: Vec<Vec<Word>> = vec![];
     for line in command_lines(cmd) {
         out.push(vec![]);
-        let line = detach_operators(&line);
-        let toks = shlex::split(&line).unwrap_or_else(|| line.split_whitespace().map(str::to_owned).collect());
-        for tok in toks {
-            if matches!(tok.as_str(), ";" | "&&" | "||" | "|" | "&" | "|&" | "(" | ")") {
+        for word in words(&detach_operators(&line)) {
+            if matches!(word.raw.as_str(), ";" | "&&" | "||" | "|" | "&" | "|&" | "(" | ")") {
                 out.push(vec![]);
             } else if let Some(last) = out.last_mut() {
-                last.push(tok);
+                last.push(word);
             }
         }
     }
@@ -303,17 +348,18 @@ fn segments(cmd: &str) -> Vec<Vec<String>> {
 }
 
 /// A segment split into its argv (env assignments and `sudo`/`command`/`env` wrappers dropped) and its redirection targets.
-fn argv_and_redirects(segment: &[String]) -> (Vec<String>, Vec<String>) {
+/// Only an unquoted operator redirects: `grep '>' f` reads `f`.
+fn argv_and_redirects(segment: &[Word]) -> (Vec<String>, Vec<String>) {
     let (mut argv, mut targets) = (vec![], vec![]);
     let mut toks = segment.iter();
     while let Some(tok) = toks.next() {
-        if let Some(m) = REDIRECT.captures(tok) {
-            let target = if m[1].is_empty() { toks.next().cloned().unwrap_or_default() } else { m[1].to_owned() };
+        if let Some(m) = REDIRECT.is_match(&tok.raw).then(|| REDIRECT.captures(&tok.text)).flatten() {
+            let target = if m[1].is_empty() { toks.next().map(|w| w.text.clone()).unwrap_or_default() } else { m[1].to_owned() };
             if !target.starts_with('&') {
                 targets.push(target);
             }
         } else {
-            argv.push(tok.clone());
+            argv.push(tok.text.clone());
         }
     }
     let skip = argv.iter().take_while(|t| ASSIGNMENT.is_match(t) || matches!(t.as_str(), "sudo" | "command" | "env" | "exec")).count();
@@ -416,11 +462,15 @@ pub fn write_targets(cmd: &str, root: &Path) -> Vec<String> {
     out
 }
 
+/// The `sdlc` stage options that take a value (cli::common).
+const SDLC_VALUED: &[&str] = &["--slug", "--value", "--only", "--max-tokens"];
+
 /// `sdlc build accept` run through any path to the binary: the user's one approval.
 fn approval_hit(cmd: &str) -> bool {
     segments(cmd).iter().any(|segment| {
         let (argv, _) = argv_and_redirects(segment);
-        argv.windows(3).any(|w| basename(&w[0]) == "sdlc" && w[1] == "build" && w[2] == "accept")
+        // clap takes the stage options between the stage and the action: `sdlc build --slug x accept`.
+        (0..argv.len()).any(|i| basename(&argv[i]) == "sdlc" && positional(&argv[i + 1..], SDLC_VALUED).starts_with(&["build", "accept"]))
     })
 }
 
@@ -445,9 +495,9 @@ pub fn pre_bash(payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
     Ok(warning.map(|w| context(&w, "PreToolUse")))
 }
 
-/// Whether the feature is past build and test: its plan no longer says which files an edit may touch.
+/// Whether the feature is past build and test (or finished under 1.2): its plan no longer says which files an edit may touch.
 fn ready_to_deploy(ctx: &Ctx, feature: &Path) -> Res<bool> {
-    Ok(deploy::readiness(ctx, feature)?.is_empty())
+    deploy::loop_complete(ctx, feature)
 }
 
 pub fn post_edit(payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
