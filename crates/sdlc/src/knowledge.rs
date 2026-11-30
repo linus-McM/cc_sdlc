@@ -293,9 +293,11 @@ fn post_commit_path(ctx: &Ctx) -> PathBuf {
 // --- the retired git post-commit block ---
 
 /// Remove the sdlc block an older version installed in the post-commit hook, leaving everything else; true when one was
-/// there. Written whole, so a hook script git is running right now keeps reading the old file.
+/// there. Written whole, so a hook script git is running right now keeps reading the old file; a symlinked hook (a
+/// shared hooks repo) is written at its target, so the link stays.
 pub fn remove_block(ctx: &Ctx) -> Res<bool> {
     let hook = post_commit_path(ctx);
+    let hook = std::fs::canonicalize(&hook).unwrap_or(hook);
     let Ok(text) = std::fs::read_to_string(&hook) else { return Ok(false) };
     if !text.contains(BLOCK_START) {
         return Ok(false);
@@ -520,11 +522,19 @@ pub fn bootstrap(ctx: &Ctx, check: bool, update: bool) -> Res {
     let names = |state: &str| steps.iter().filter(|s| s["state"] == state).map(|s| s["name"].as_str().unwrap_or("").to_owned()).collect::<Vec<_>>();
     let (missing, broken) = (names("missing"), names("failed"));
     let mut out = verdict(json!({"ok": missing.is_empty() && broken.is_empty(), "mode": if check { "check" } else { "install" }, "steps": steps}));
+    let mut notes = vec![];
     if !check {
-        out.insert("removed_post_commit".into(), remove_block(ctx)?.into());
+        let removed = remove_block(ctx).unwrap_or_else(|e| {
+            notes.push(format!("could not remove the old sdlc block from {}: {e}", post_commit_path(ctx).display()));
+            false
+        });
+        out.insert("removed_post_commit".into(), removed.into());
     }
     if std::fs::read_to_string(post_commit_path(ctx)).is_ok_and(|t| t.contains(GORTEX_HOOK_MARKER)) {
-        out.insert("notes".into(), json!([GORTEX_HOOK_NOTE]));
+        notes.push(GORTEX_HOOK_NOTE.to_owned());
+    }
+    if !notes.is_empty() {
+        out.insert("notes".into(), json!(notes));
     }
     if !broken.is_empty() {
         let lines: Vec<String> = steps
@@ -592,10 +602,7 @@ fn conf_i64(conf: &Value, key: &str) -> i64 {
 pub fn exempt_paths(ctx: &Ctx) -> Res<Vec<String>> {
     let conf = project::config(ctx)?;
     let mut out = vec![format!("{}/", bundle_name(&cfg(ctx)?)), format!("{}/", graph::OUT_DIR)];
-    let metrics = project::s(&conf, &["maintain", "metrics"]);
-    if !metrics.is_empty() {
-        out.push(metrics.to_owned());
-    }
+    out.extend(in_repo(ctx, project::s(&conf, &["maintain", "metrics"])));
     if let Some(home) = in_repo(ctx, &project::home(ctx).to_string_lossy()) {
         out.push(format!("{}/", home.trim_end_matches('/')));
     }

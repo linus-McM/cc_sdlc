@@ -952,3 +952,50 @@ fn remove_block_reports_only_a_real_removal() {
     assert_eq!(repo.read(".git/hooks/post-commit"), broken);
     assert_eq!(repo.run(&["knowledge", "bootstrap"])["removed_post_commit"], false);
 }
+
+/// A `[maintain] metrics` path outside the repository is dropped too: git refuses it, which would force a clean rebuild.
+#[test]
+fn exempt_paths_drop_an_out_of_repo_metrics_file() {
+    let (repo, _) = refreshed();
+    let outside = repo.tmp.path().join("metrics.jsonl");
+    repo.write(".sdlc.toml", &format!("[maintain]\nmetrics = \"{}\"\n", outside.display()));
+    repo.commit_all("config");
+    let exempt = sdlc::knowledge::exempt_paths(&repo.ctx).unwrap();
+    assert!(exempt.iter().all(|p| !p.starts_with('/')), "{exempt:?}");
+    let out = repo.run(&["knowledge", "status"]);
+    assert!(out["bundle"]["behind"].is_number() && out["graph"]["behind"].is_number(), "{out}");
+    repo.write(".sdlc.toml", &format!("[maintain]\nmetrics = \"{}/ops/metrics.jsonl\"\n", repo.root.display()));
+    let exempt = sdlc::knowledge::exempt_paths(&repo.ctx).unwrap();
+    assert!(exempt.contains(&"ops/metrics.jsonl".to_owned()), "{exempt:?}");
+}
+
+/// A post-commit hook symlinked into a shared hooks repo is edited through the link: the link stays, the target changes.
+#[test]
+fn remove_block_writes_through_a_symlinked_hook() {
+    let mut repo = Repo::new();
+    repo.knowledge();
+    let shared = repo.tmp.path().join("shared-post-commit");
+    std::fs::write(&shared, format!("{GORTEX_BLOCK}{OLD_BLOCK}")).unwrap();
+    let hook = repo.path(".git/hooks/post-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&shared, &hook).unwrap();
+    assert!(sdlc::knowledge::remove_block(&repo.ctx).unwrap());
+    assert!(std::fs::symlink_metadata(&hook).unwrap().file_type().is_symlink(), "the link survives");
+    assert_eq!(std::fs::read_to_string(&shared).unwrap(), GORTEX_BLOCK);
+}
+
+/// An old block in a hook bootstrap cannot rewrite is reported, not fatal: the install run still returns its steps.
+#[test]
+fn bootstrap_survives_an_unwritable_hook_with_an_old_block() {
+    let mut repo = Repo::new();
+    repo.knowledge();
+    repo.write(".git/hooks/post-commit", &format!("{GORTEX_BLOCK}{OLD_BLOCK}"));
+    let dir = repo.path(".git/hooks");
+    let chmod = |mode: &str| std::process::Command::new("chmod").args([mode, dir.to_str().unwrap()]).status().unwrap();
+    chmod("555");
+    let out = repo.run(&["knowledge", "bootstrap"]);
+    chmod("755");
+    assert!(out["steps"].is_array(), "{out}");
+    assert_eq!(out["removed_post_commit"], false, "{out}");
+    assert!(out["notes"].to_string().contains("post-commit"), "{out}");
+}
