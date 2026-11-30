@@ -65,6 +65,8 @@ fn plan_new_creates_intent_from_template() {
 fn plan_new_refuses_duplicate() {
     let repo = Repo::new();
     repo.run(&["plan", "new", "Dup"]);
+    // An untouched template is rewritten (WP3 G6); a filled intent.md is what a duplicate refuses.
+    repo.fill("sdlc/dup/intent.md", INTENT_BODY);
     let out = repo.run(&["plan", "new", "Dup"]);
     assert_eq!(out["ok"], false);
     assert_eq!(out["slug"], "dup");

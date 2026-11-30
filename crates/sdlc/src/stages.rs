@@ -56,12 +56,40 @@ fn create_feature(ctx: &Ctx, title: &str) -> Res<PathBuf> {
         return fail("plan new needs a title");
     }
     let feature = project::home(ctx).join(a::slugify(title));
-    if feature.join("intent.md").exists() {
-        return fail_with(format!("{} already exists", feature.join("intent.md").display()), json!({"slug": name(&feature)}));
-    }
+    refuse_existing(ctx, "plan", &feature)?;
     project::make_dir(&feature)?;
     project::ensure_config(ctx)?;
     Ok(feature)
+}
+
+/// Whether an artifact still is the template `new` wrote: every section as the template has it, and not accepted.
+pub fn untouched(ctx: &Ctx, artifact: &str, text: &str) -> Res<bool> {
+    if a::status(text).as_deref() == Some("accepted") {
+        return Ok(false);
+    }
+    let template = a::render(&ctx.templates().join(artifact), &[("date", ""), ("title", ""), ("author", "")])?;
+    Ok(a::sections(text) == a::sections(&template))
+}
+
+/// `new` never clobbers work: it refuses an accepted artifact, and one edited since the template; an untouched template is rewritten.
+fn refuse_existing(ctx: &Ctx, stage: &str, feature: &Path) -> Res<()> {
+    let artifact = artifact(stage);
+    let path = feature.join(artifact);
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(()) };
+    if a::status(&text).as_deref() == Some("accepted") {
+        let next = if stage == APPROVAL { "sdlc build resume".to_owned() } else { format!("continue with {}", next_command(stage)) };
+        return fail_with(
+            format!("{artifact} is accepted; `{stage} new` never overwrites an accepted artifact"),
+            json!({"slug": name(feature), "path": path, "next": next}),
+        );
+    }
+    if !untouched(ctx, artifact, &text)? {
+        return fail_with(
+            format!("{} already exists", path.display()),
+            json!({"slug": name(feature), "path": path, "next": format!("edit {artifact}, then `{stage} check`; delete it first to start over")}),
+        );
+    }
+    Ok(())
 }
 
 pub fn name(feature: &Path) -> String {
@@ -75,6 +103,7 @@ pub fn new(stage: &str, ctx: &Ctx, title: Option<&str>, slug: Option<&str>) -> R
         (create_feature(ctx, title)?, title.to_owned(), Some(project::author(ctx)))
     } else {
         let feature = gated(ctx, slug, prerequisite(stage))?;
+        refuse_existing(ctx, stage, &feature)?;
         let title = a::title(&project::read_text(&feature.join("intent.md"))?);
         (feature, title, None)
     };
