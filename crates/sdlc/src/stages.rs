@@ -56,12 +56,40 @@ fn create_feature(ctx: &Ctx, title: &str) -> Res<PathBuf> {
         return fail("plan new needs a title");
     }
     let feature = project::home(ctx).join(a::slugify(title));
-    if feature.join("intent.md").exists() {
-        return fail_with(format!("{} already exists", feature.join("intent.md").display()), json!({"slug": name(&feature)}));
-    }
+    refuse_existing(ctx, "plan", &feature)?;
     project::make_dir(&feature)?;
     project::ensure_config(ctx)?;
     Ok(feature)
+}
+
+/// Whether an artifact still is the template `new` wrote: every section as the template has it, and not accepted.
+pub fn untouched(ctx: &Ctx, artifact: &str, text: &str) -> Res<bool> {
+    if a::status(text).as_deref() == Some("accepted") {
+        return Ok(false);
+    }
+    let template = a::render(&ctx.templates().join(artifact), &[("date", ""), ("title", ""), ("author", "")])?;
+    Ok(a::sections(text) == a::sections(&template))
+}
+
+/// `new` never clobbers work: it refuses an accepted artifact, and one edited since the template; an untouched template is rewritten.
+fn refuse_existing(ctx: &Ctx, stage: &str, feature: &Path) -> Res<()> {
+    let artifact = artifact(stage);
+    let path = feature.join(artifact);
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(()) };
+    if a::status(&text).as_deref() == Some("accepted") {
+        let next = if stage == APPROVAL { "sdlc build resume".to_owned() } else { format!("continue with {}", next_command(stage)) };
+        return fail_with(
+            format!("{artifact} is accepted; `{stage} new` never overwrites an accepted artifact"),
+            json!({"slug": name(feature), "path": path, "next": next}),
+        );
+    }
+    if !untouched(ctx, artifact, &text)? {
+        return fail_with(
+            format!("{} already exists", path.display()),
+            json!({"slug": name(feature), "path": path, "next": format!("edit {artifact}, then `{stage} check`; delete it first to start over")}),
+        );
+    }
+    Ok(())
 }
 
 pub fn name(feature: &Path) -> String {
@@ -75,6 +103,7 @@ pub fn new(stage: &str, ctx: &Ctx, title: Option<&str>, slug: Option<&str>) -> R
         (create_feature(ctx, title)?, title.to_owned(), Some(project::author(ctx)))
     } else {
         let feature = gated(ctx, slug, prerequisite(stage))?;
+        refuse_existing(ctx, stage, &feature)?;
         let title = a::title(&project::read_text(&feature.join("intent.md"))?);
         (feature, title, None)
     };
@@ -124,6 +153,10 @@ pub fn trace(stage: &str, feature: &Path, text: &str) -> Res<Vec<String>> {
     }
     let order = a::section(text, "Order of work").unwrap_or_default();
     let mut problems = vec![];
+    let bad: Vec<String> = a::paths(&a::section(text, "Files that change").unwrap_or_default()).into_iter().filter(|p| a::malformed(p)).collect();
+    if !bad.is_empty() {
+        problems.push(format!("Files that change has malformed paths: {}; list one repo-relative path per line, notes in parentheses", bad.join(", ")));
+    }
     if a::numbered(&order).is_empty() {
         problems.push("Order of work must be numbered steps (`1. ...`): `build red|green <n>` records each one".to_owned());
     }
@@ -159,16 +192,22 @@ pub fn accept(stage: &str, ctx: &Ctx, slug: Option<&str>) -> Res {
     if let Some(approved) = approved {
         out.insert("approved".into(), Value::Object(approved));
     }
-    out.insert("next".into(), next_command(stage).into());
+    // After the approval the build itself is next: `build resume` names the step to start with.
+    out.insert("next".into(), if stage == APPROVAL { "sdlc build resume" } else { next_command(stage) }.into());
     Ok(out)
 }
 
-/// The one /sdlc command to run next, or COMPLETE once the test stage is done (`deploy::loop_complete`).
+/// The one /sdlc command to run next: the build while a plan step lacks its green (under `[build] require_tdd`), or COMPLETE once the test stage is done (`deploy::loop_complete`).
 pub fn next_for(ctx: &Ctx, feature: &Path, state: &Verdict) -> Res<String> {
     for (stage, artifact) in ARTIFACTS {
         if state[*artifact] != "accepted" {
             return Ok(format!("/sdlc:{stage}"));
         }
+    }
+    let log = project::read_jsonl(&feature.join("tdd.jsonl"))?;
+    let tdd = project::truthy(project::get(&project::config(ctx)?, &["build", "require_tdd"]));
+    if tdd && !build::missing_steps(feature, &log)?.is_empty() {
+        return Ok("/sdlc:build".to_owned());
     }
     Ok(if deploy::loop_complete(ctx, feature)? { COMPLETE.to_owned() } else { "/sdlc:test".to_owned() })
 }

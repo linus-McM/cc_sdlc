@@ -65,6 +65,8 @@ fn plan_new_creates_intent_from_template() {
 fn plan_new_refuses_duplicate() {
     let repo = Repo::new();
     repo.run(&["plan", "new", "Dup"]);
+    // An untouched template is rewritten (WP3 G6); a filled intent.md is what a duplicate refuses.
+    repo.fill("sdlc/dup/intent.md", INTENT_BODY);
     let out = repo.run(&["plan", "new", "Dup"]);
     assert_eq!(out["ok"], false);
     assert_eq!(out["slug"], "dup");
@@ -171,7 +173,7 @@ fn build_check_traces_requirements_to_steps() {
     let out = repo.run(&["build", "accept"]);
     assert_eq!(out["approved"]["files"], 1);
     assert_eq!(out["approved"]["steps"], 1);
-    assert_eq!(out["next"], "/sdlc:test");
+    assert_eq!(out["next"], "sdlc build resume", "the approval leads into the build, not past it (WP3)");
     let approved: serde_json::Value = serde_json::from_str(&repo.read("sdlc/feat/approved.json")).unwrap();
     assert_eq!(approved["files"], json!(["a.py"]));
     assert_eq!(approved["steps"], json!({"1": "do it (R1, R2)"}));
@@ -243,6 +245,7 @@ fn every_python_command_is_dispatched() {
         &["build", "accept"],
         &["build", "red", "1"],
         &["build", "green", "1"],
+        &["build", "resume"],
         &["build", "sync"],
         &["build", "simplify"],
         &["build", "fix", "on"],
@@ -288,7 +291,8 @@ fn every_python_command_is_dispatched() {
 fn status_next_ends_at_the_test_stage() {
     let repo = Repo::new();
     repo.accepted_plan();
-    assert_eq!(repo.run(&["status"])["next"], "/sdlc:test");
+    // The build comes first while a plan step lacks its green (WP3); then the test stage.
+    assert_eq!(repo.run(&["status"])["next"], "/sdlc:build");
     repo.tested();
     assert_eq!(repo.run(&["status"])["next"], "/sdlc:test");
     repo.write("sdlc/feat/review.md", REVIEW_OK);
@@ -307,6 +311,7 @@ fn status_next_ends_at_the_test_stage() {
 fn status_next_agrees_with_deploy_gate_on_failed_report() {
     let repo = Repo::new();
     repo.accepted_plan();
+    repo.cycle("1");
     repo.write("sdlc/feat/test-report.json", "{\"passed\": false}");
     repo.write("sdlc/feat/review.md", "# Review\n## Bugs\n- none\n## Security\n- none\n## Compliance\n- none\n");
     assert_eq!(repo.run(&["status"])["next"], "/sdlc:test");
@@ -316,6 +321,7 @@ fn status_next_agrees_with_deploy_gate_on_failed_report() {
 fn status_reports_corrupt_json_as_verdict_not_traceback() {
     let repo = Repo::new();
     repo.accepted_plan();
+    repo.cycle("1");
     repo.write("sdlc/feat/test-report.json", "{\"passed\": tr");
     let out = repo.run(&["status"]);
     assert_eq!(out["ok"], false);

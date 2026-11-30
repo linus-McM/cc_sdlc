@@ -1,7 +1,8 @@
 # sdlc plugin configuration (read by every stage; commit it)
 [commands]
 test = "pytest -q"          # must exit non-zero on failure
-lint = ""                   # optional
+lint = ""                   # optional; `build green` and `build simplify` run it
+typecheck = ""              # optional, e.g. "cargo check" or "tsc --noEmit"; `build green` runs it after the tests pass
 build = ""                  # optional
 test_one = ""               # optional: one test, with {selector}, e.g. "pytest -q {selector}"; `build red|green <step> --only <selector>` runs it
 

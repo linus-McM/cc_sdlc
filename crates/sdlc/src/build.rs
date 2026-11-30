@@ -46,20 +46,93 @@ fn field<'a>(entry: &'a Value, key: &str) -> &'a str {
     project::s(entry, &[key])
 }
 
-/// The step name of every completed red->green pair, matched per step name in order.
+/// The plan step number a step name names: `3`, `step 3` and `3: parse` all name "3".
+pub fn step_number(step: &str) -> Option<String> {
+    STEP.captures(step.trim()).map(|m| m[1].to_owned())
+}
+
+/// What a TDD log entry is matched by: its step number, else the name itself; `13: x` and `13: x y` are one step.
+pub fn step_key(step: &str) -> String {
+    step_number(step).unwrap_or_else(|| step.trim().to_owned())
+}
+
+/// The step name of every completed red->green pair, matched per step (`step_key`) in order.
 pub fn completed(log: &[Value]) -> Vec<String> {
     let mut done = vec![];
-    let mut open: BTreeSet<&str> = BTreeSet::new();
+    let mut open: BTreeSet<String> = BTreeSet::new();
     for entry in log {
+        let step = field(entry, "step");
         match field(entry, "phase") {
             "red" => {
-                open.insert(field(entry, "step"));
+                open.insert(step_key(step));
             }
-            "green" if open.remove(field(entry, "step")) => done.push(field(entry, "step").to_owned()),
+            "green" if open.remove(&step_key(step)) => done.push(step.to_owned()),
             _ => {}
         }
     }
     done
+}
+
+/// plan.md's numbered Order of work steps, in document order.
+pub fn plan_steps(feature: &Path) -> Res<Vec<(u64, String)>> {
+    let plan = feature.join("plan.md");
+    if !plan.exists() {
+        return Ok(vec![]);
+    }
+    Ok(a::numbered(&a::section(&project::read_text(&plan)?, "Order of work").unwrap_or_default()))
+}
+
+/// Whether the log's last red or green for `key` is a red: the step's test is written and waits for its green.
+fn open_red(log: &[Value], key: &str) -> bool {
+    log.iter().rev().filter(|e| matches!(field(e, "phase"), "red" | "green") && step_key(field(e, "step")) == key).map(|e| field(e, "phase")).next()
+        == Some("red")
+}
+
+/// The step name with its label filled from plan.md: `4` and `step 4` become `4: <text>`. A number plan.md does not
+/// have is refused; a name without a number passes unchanged.
+fn resolve_step(feature: &Path, step: &str) -> Res<String> {
+    let Some(m) = STEP.captures(step.trim()) else { return Ok(step.to_owned()) };
+    let n = m[1].to_owned();
+    let steps = plan_steps(feature)?;
+    let Some((_, text)) = steps.iter().find(|(k, _)| k.to_string() == n) else {
+        let have: Vec<String> = steps.iter().map(|(k, _)| k.to_string()).collect();
+        return fail_with(format!("step {n} is not in plan.md Order of work (steps {}); add it to plan.md first", have.join(", ")), json!({"steps": have}));
+    };
+    let label = step.trim()[m.get(0).expect("whole match").end()..].trim_start_matches([':', '.', ')', '-', ' ']).trim();
+    Ok(if label.is_empty() { format!("{n}: {text}") } else { step.to_owned() })
+}
+
+/// Where the build stands: the first plan step without a green (and whether its red is written), the steps done and
+/// remaining, and the one `next` instruction.
+pub fn position(ctx: &Ctx, feature: &Path, log: &[Value]) -> Res<Verdict> {
+    let steps = plan_steps(feature)?;
+    let missing = missing_steps(feature, log)?;
+    let done: Vec<String> = steps.iter().map(|(n, _)| n.to_string()).filter(|n| !missing.contains(n)).collect();
+    let mut out = verdict(json!({"done": done, "remaining": missing}));
+    let Some((n, text)) = missing.first().and_then(|m| steps.iter().find(|(k, _)| k.to_string() == *m)) else {
+        let next = if simplify_required(ctx)? && !simplified(log) {
+            "every plan step is green: run /simplify over the branch diff, then `sdlc build simplify`"
+        } else {
+            "/sdlc:test"
+        };
+        out.extend(verdict(json!({"step": null, "next": next})));
+        return Ok(out);
+    };
+    let (phase, next) = if open_red(log, &n.to_string()) {
+        ("green", format!("make step {n} pass with the smallest change, then `sdlc build green {n}`"))
+    } else {
+        ("red", format!("step {n}: {text} — write its test, then `sdlc build red {n}`"))
+    };
+    out.extend(verdict(json!({"step": n, "text": text, "phase": phase, "next": next})));
+    Ok(out)
+}
+
+/// `build resume`: the next unfinished plan step from plan.md and tdd.jsonl, and what to do about it.
+pub fn resume(ctx: &Ctx, feature: &Path) -> Res {
+    let log = project::read_jsonl(&feature.join("tdd.jsonl"))?;
+    let mut out = verdict(json!({"ok": true, "slug": stages::name(feature)}));
+    out.extend(position(ctx, feature, &log)?);
+    Ok(out)
 }
 
 pub fn cycles(log: &[Value]) -> usize {
@@ -69,7 +142,7 @@ pub fn cycles(log: &[Value]) -> usize {
 /// What an approval pins: plan.md's files and its numbered steps.
 pub fn plan_state(feature: &Path) -> Res<Value> {
     let text = project::read_text(&feature.join("plan.md"))?;
-    let files = a::list_items(&a::section(&text, "Files that change").unwrap_or_default());
+    let files = a::paths(&a::section(&text, "Files that change").unwrap_or_default());
     let steps: Map<String, Value> =
         a::numbered(&a::section(&text, "Order of work").unwrap_or_default()).into_iter().map(|(n, t)| (n.to_string(), t.into())).collect();
     Ok(json!({"files": files, "steps": steps}))
@@ -176,7 +249,7 @@ pub fn deviations(feature: &Path) -> Res<Verdict> {
 
 /// Numbered plan.md steps with no completed red->green cycle. A log step belongs to the plan step whose number it starts with.
 pub fn missing_steps(feature: &Path, log: &[Value]) -> Res<Vec<String>> {
-    let done: BTreeSet<String> = completed(log).iter().filter_map(|s| STEP.captures(s.trim()).map(|m| m[1].to_owned())).collect();
+    let done: BTreeSet<String> = completed(log).iter().filter_map(|s| step_number(s)).collect();
     let state = plan_state(feature)?;
     Ok(state["steps"].as_object().into_iter().flatten().map(|(n, _)| n.clone()).filter(|n| !done.contains(n)).collect())
 }
@@ -196,7 +269,7 @@ pub fn untouched(ctx: &Ctx, feature: &Path) -> Res<Vec<String>> {
     }
     let mut touched: BTreeSet<String> = diff.stdout.lines().map(str::to_owned).collect();
     touched.extend(project::changed_files(ctx, &[]));
-    Ok(planned_files(feature)?.into_iter().filter(|f| !touched.contains(f)).collect())
+    Ok(planned_files(feature)?.into_iter().filter(|f| !touched.iter().any(|t| a::same_path(t, f))).collect())
 }
 
 /// `[commands] test_one` rendered for `selector` (shell-quoted), or None when either is missing.
@@ -223,12 +296,17 @@ pub fn run_checks(ctx: &Ctx, conf: &Value, names: &[&str]) -> Vec<Value> {
 /// Record a red or green run. With `selector` and `[commands] test_one`, red runs that one test, and green runs it
 /// first and the full suite only once it passes. A passing green also runs plan sync and commits the step.
 pub fn tdd(ctx: &Ctx, feature: &Path, phase: &str, step: &str, selector: Option<&str>) -> Res {
-    let full = project::s(&project::config(ctx)?, &["commands", "test"]).to_owned();
+    let conf = project::config(ctx)?;
+    let full = project::s(&conf, &["commands", "test"]).to_owned();
     let one = scoped(ctx, selector)?;
     let log_path = feature.join("tdd.jsonl");
     let mut log = project::read_jsonl(&log_path)?;
-    if phase == "green" && !log.iter().any(|e| field(e, "phase") == "red" && field(e, "step") == step) {
-        return fail(format!("no red run recorded for step '{step}'; run `build red {step}` first"));
+    let given = step;
+    let step = resolve_step(feature, given)?;
+    let step = step.as_str();
+    let key = step_key(step);
+    if phase == "green" && !log.iter().any(|e| field(e, "phase") == "red" && step_key(field(e, "step")) == key) {
+        return fail(format!("no red run recorded for step '{given}'; run `build red {given}` first"));
     }
     let cmd = one.clone().unwrap_or_else(|| full.clone());
     let mut result = run_cmd(ctx, &cmd);
@@ -254,6 +332,14 @@ pub fn tdd(ctx: &Ctx, feature: &Path, phase: &str, step: &str, selector: Option<
                 return Err(project::blocked("the step's test passes but the full suite fails; fix the code, not the tests", Value::Object(result)));
             }
         }
+        let checks = run_checks(ctx, &conf, &["typecheck", "lint"]);
+        let failed: Vec<&str> = checks.iter().filter(|r| r["exit"] != 0).filter_map(|r| r["name"].as_str()).collect();
+        if !failed.is_empty() {
+            return fail_with(
+                format!("tests pass but {} failed; fix the code, then `sdlc build green {key}` again", failed.join(" and ")),
+                json!({"failed": failed, "results": checks}),
+            );
+        }
     }
     let entry = json!({"phase": phase, "step": step, "exit": result["exit"], "ts": project::today()});
     project::append_jsonl(&log_path, &entry)?;
@@ -262,19 +348,51 @@ pub fn tdd(ctx: &Ctx, feature: &Path, phase: &str, step: &str, selector: Option<
     if selector.is_some() {
         out.insert("scoped".into(), one.is_some().into());
     }
+    out.insert("next".into(), position(ctx, feature, &log)?["next"].clone());
     if phase == "red" {
         out.insert("tail".into(), result["tail"].clone());
+        handover(ctx, feature, &format!("red {key}"), &mut out);
         return Ok(out);
     }
     let synced = project::attempt(|| sync(ctx, feature));
     let ok = synced["ok"] == true;
     out.insert("sync".into(), Value::Object(synced));
-    if ok {
-        out.insert("commit".into(), Value::Object(project::attempt(|| commit_step(ctx, feature, step))));
-    } else {
+    if !ok {
         out.insert("next".into(), "list the unplanned files in plan.md 'Files that change' or revert them, then `build sync` and commit the step".into());
     }
+    handover(ctx, feature, &format!("green {key}"), &mut out);
+    if ok {
+        out.insert("commit".into(), Value::Object(project::attempt(|| commit_step(ctx, feature, step))));
+    }
     Ok(out)
+}
+
+/// Rewrite HANDOVER.md after a red or green, before the step commit takes it along; the verdict reports it as `handover`.
+fn handover(ctx: &Ctx, feature: &Path, action: &str, out: &mut Verdict) {
+    if !crate::handover::enabled(ctx).unwrap_or(false) {
+        return;
+    }
+    let next = out.get("next").and_then(Value::as_str).unwrap_or("sdlc build resume").to_owned();
+    let written = crate::handover::write_for(ctx, feature, "build", action, &feature.join("plan.md"), &next);
+    out.insert("handover".into(), written.map_or_else(|b| Value::Object(b.verdict), Value::String));
+}
+
+/// HANDOVER.md's `## Progress` block from plan.md and tdd.jsonl; None before plan.md has numbered steps.
+pub fn progress(feature: &Path) -> Res<Option<String>> {
+    let steps = plan_steps(feature)?;
+    if steps.is_empty() {
+        return Ok(None);
+    }
+    let log = project::read_jsonl(&feature.join("tdd.jsonl"))?;
+    let missing = missing_steps(feature, &log)?;
+    let remaining = if missing.is_empty() { "none".to_owned() } else { missing.join(", ") };
+    let mut lines = vec![format!("Steps green: {} of {}; remaining: {remaining}", steps.len() - missing.len(), steps.len())];
+    for (phase, label) in [("red", "Last red"), ("green", "Last green")] {
+        if let Some(e) = log.iter().rev().find(|e| field(e, "phase") == phase) {
+            lines.push(format!("{label}: {} ({})", field(e, "step"), field(e, "ts")));
+        }
+    }
+    Ok(Some(format!("## Progress\n{}\n", lines.join("\n"))))
 }
 
 /// Why a failing run is not a real red: a shell exit that never ran the tests, or output that says none ran.
@@ -333,7 +451,7 @@ pub fn planned_files(feature: &Path) -> Res<Vec<String>> {
     if !plan.exists() {
         return Ok(vec![]);
     }
-    Ok(a::list_items(&a::section(&project::read_text(&plan)?, "Files that change").unwrap_or_default()))
+    Ok(a::paths(&a::section(&project::read_text(&plan)?, "Files that change").unwrap_or_default()))
 }
 
 /// Files the plan never lists: the SDLC home (wherever SDLC_HOME puts it) and the fixed SDLC_OWNED names.
@@ -341,9 +459,14 @@ pub fn is_sdlc_owned(ctx: &Ctx, rel: &str) -> bool {
     project::home_rel(ctx).is_some_and(|home| rel.starts_with(&format!("{home}/"))) || SDLC_OWNED.iter().any(|p| rel.starts_with(p))
 }
 
+/// `rel` is one of the planned files (`a::same_path`).
+pub fn is_planned(planned: &[String], rel: &str) -> bool {
+    planned.iter().any(|p| a::same_path(p, rel))
+}
+
 pub fn sync(ctx: &Ctx, feature: &Path) -> Res {
     let planned = planned_files(feature)?;
-    let unplanned: Vec<String> = project::changed_files(ctx, &[]).into_iter().filter(|f| !planned.contains(f) && !is_sdlc_owned(ctx, f)).collect();
+    let unplanned: Vec<String> = project::changed_files(ctx, &[]).into_iter().filter(|f| !is_planned(&planned, f) && !is_sdlc_owned(ctx, f)).collect();
     if !unplanned.is_empty() {
         return fail_with("changed files not listed in plan.md; add them in the same commit", json!({"unplanned": unplanned, "planned": planned}));
     }

@@ -155,6 +155,29 @@ pub fn list_items(body: &str) -> Vec<String> {
     items
 }
 
+/// A plan path as git prints it: surrounding backticks dropped, `//` collapsed, leading and inner `./` segments removed.
+pub fn normalise_path(path: &str) -> String {
+    let path = path.trim().trim_matches('`');
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    let joined = parts.join("/");
+    if path.starts_with('/') { format!("/{joined}") } else { joined }
+}
+
+/// A path `build sync` could never match: absolute, climbing out with `..`, holding whitespace or a backslash.
+pub fn malformed(path: &str) -> bool {
+    path.is_empty() || path.starts_with('/') || path.split('/').any(|p| p == "..") || path.contains(char::is_whitespace) || path.contains('\\')
+}
+
+/// The normalised paths of a "Files that change" body.
+pub fn paths(body: &str) -> Vec<String> {
+    list_items(body).iter().map(|p| normalise_path(p)).collect()
+}
+
+/// Two repo paths name the same file: case-insensitively on macOS, whose default file system ignores case.
+pub fn same_path(a: &str, b: &str) -> bool {
+    if cfg!(target_os = "macos") { a.to_lowercase() == b.to_lowercase() } else { a == b }
+}
+
 /// Python's `str.format(**fields)` for plain `{name}` fields: `{{` and `}}` are literal braces.
 pub fn format_fields(template: &str, fields: &[(&str, &str)]) -> Res<String> {
     let mut out = String::with_capacity(template.len());
@@ -186,12 +209,13 @@ pub fn render(template: &Path, fields: &[(&str, &str)]) -> Res<String> {
     format_fields(&project::read_text(template)?, fields)
 }
 
-/// gitignore-style: `**` spans directories, `*` stays in one segment, a bare name matches at any depth.
+/// gitignore-style (case-insensitive on macOS, like its file system): `**` spans directories, `*` stays in one segment, a bare name matches at any depth.
 pub fn glob_regex(pattern: &str) -> Regex {
     let pattern = pattern.strip_prefix("**/").unwrap_or(pattern);
     let body = regex::escape(pattern).replace(r"\*\*/", "(?:.*/)?").replace(r"\*\*", ".*").replace(r"\*", "[^/]*");
     let prefix = if pattern.contains('/') { "" } else { "(?:.*/)?" };
-    project::regex(&format!("^{prefix}{body}$"))
+    let case = if cfg!(target_os = "macos") { "(?i)" } else { "" };
+    project::regex(&format!("{case}^{prefix}{body}$"))
 }
 
 pub fn matches(rel: &str, globs: &[String]) -> bool {

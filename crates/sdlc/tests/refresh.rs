@@ -50,12 +50,13 @@ fn ten_step_build_makes_no_refresh_commit_and_no_staleness_note() {
     assert_eq!((out["ok"].clone(), out["removed_post_commit"].clone()), (json!(true), json!(true)), "{out}");
     assert!(!repo.read(".git/hooks/post-commit").contains("sdlc-knowledge-start"));
     settle(&repo, "bootstrap output");
+    // Unnumbered step names: plan.md has one step, and `build red <n>` refuses a number it does not list.
     for n in 1..=10 {
         repo.commands(&[("test", "exit 1")]);
-        assert_eq!(repo.run(&["build", "red", &format!("{n}: step")])["ok"], true);
+        assert_eq!(repo.run(&["build", "red", &format!("pass {n}: step")])["ok"], true);
         repo.write("src/feat.py", &format!("def f():\n    return {n}\n"));
         repo.commands(&[("test", "exit 0")]);
-        let out = repo.run(&["build", "green", &format!("{n}: step")]);
+        let out = repo.run(&["build", "green", &format!("pass {n}: step")]);
         assert_eq!(out["commit"]["committed"], true, "{out}");
         assert!(sdlc::hooks::post_bash(&bash("git commit -m step"), &repo.ctx).unwrap().is_none(), "step {n}");
     }
