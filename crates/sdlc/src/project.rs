@@ -200,12 +200,90 @@ pub fn discover_root(start: &Path) -> PathBuf {
     nearest(CONFIG_NAME).or_else(|| nearest(".git")).unwrap_or_else(|| start.to_path_buf())
 }
 
-pub fn ensure_config(ctx: &Ctx) -> Res<()> {
-    let path = ctx.root.join(CONFIG_NAME);
-    if !path.exists() {
-        write_text(&path, DEFAULT_CONFIG)?;
+/// A marker file, the toolchain it names and that toolchain's `[commands]`.
+type Toolchain = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
+
+/// The toolchain a project's files name and the `[commands]` it implies: package.json (the lockfile picks bun, pnpm,
+/// yarn or npm; its scripts give test, lint plus any typecheck or `tsc` script, and build), Cargo.toml, go.mod, then
+/// pyproject.toml. None when no file names one.
+pub fn detect_commands(root: &Path) -> Option<(&'static str, Vec<(&'static str, String)>)> {
+    let has = |name: &str| root.join(name).exists();
+    if has("package.json") {
+        return Some(node_commands(root));
     }
-    Ok(())
+    let fixed: &[Toolchain] = &[
+        (
+            "Cargo.toml",
+            "cargo",
+            &[("test", "cargo test"), ("lint", "cargo clippy --all-targets -- -D warnings"), ("build", "cargo build"), ("test_one", "cargo test {selector}")],
+        ),
+        ("go.mod", "go", &[("test", "go test ./..."), ("lint", "go vet ./..."), ("build", "go build ./..."), ("test_one", "go test ./... -run {selector}")]),
+        ("pyproject.toml", "pyproject", &[("test", "pytest -q"), ("lint", "ruff check ."), ("test_one", "pytest -q {selector}")]),
+    ];
+    fixed.iter().find(|(file, _, _)| has(file)).map(|(_, name, cmds)| (*name, cmds.iter().map(|(k, v)| (*k, (*v).to_owned())).collect()))
+}
+
+fn node_commands(root: &Path) -> (&'static str, Vec<(&'static str, String)>) {
+    let pm = [("bun.lock", "bun"), ("bun.lockb", "bun"), ("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn")]
+        .iter()
+        .find(|(lock, _)| root.join(lock).exists())
+        .map_or("npm", |(_, pm)| *pm);
+    let pkg: Value = fs::read_to_string(root.join("package.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let scripts: Vec<(String, String)> =
+        pkg["scripts"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect();
+    let script = |name: &str| scripts.iter().any(|(k, v)| k == name && !v.contains("no test specified"));
+    let run = |name: &str| format!("{pm} run {name}");
+    let mut out: Vec<(&'static str, String)> = vec![];
+    if script("test") {
+        out.push(("test", run("test")));
+        out.push(("test_one", if pm == "npm" { "npm run test -- {selector}".to_owned() } else { format!("{pm} run test {{selector}}") }));
+    } else if pm == "bun" {
+        out.push(("test", "bun test".into()));
+        out.push(("test_one", "bun test {selector}".into()));
+    } else {
+        out.push(("test", String::new()));
+    }
+    let typecheck = ["typecheck", "type-check", "types", "tsc"]
+        .into_iter()
+        .find(|n| script(n))
+        .map(str::to_owned)
+        .or_else(|| scripts.iter().find(|(k, v)| k != "build" && k != "lint" && v.trim_start().starts_with("tsc")).map(|(k, _)| k.clone()));
+    let lint: Vec<String> = script("lint").then(|| run("lint")).into_iter().chain(typecheck.map(|t| run(&t))).collect();
+    out.push(("lint", lint.join(" && ")));
+    out.push(("build", if script("build") { run("build") } else { String::new() }));
+    (pm, out)
+}
+
+/// DEFAULT_CONFIG with the `[commands]` values replaced; each line keeps its comment.
+fn config_with(commands: &[(&str, String)]) -> String {
+    let mut in_commands = false;
+    let lines: Vec<String> = DEFAULT_CONFIG
+        .lines()
+        .map(|line| {
+            if line.starts_with('[') {
+                in_commands = line.trim_end().starts_with("[commands]");
+                return line.to_owned();
+            }
+            let Some((key, rest)) = line.split_once('=').filter(|_| in_commands) else { return line.to_owned() };
+            let Some((_, value)) = commands.iter().find(|(k, _)| *k == key.trim()) else { return line.to_owned() };
+            let comment = rest.find('#').map(|i| format!("   {}", &rest[i..])).unwrap_or_default();
+            format!("{} = {}{comment}", key.trim(), toml::Value::String(value.clone()))
+        })
+        .collect();
+    lines.join("\n") + "\n"
+}
+
+/// Write .sdlc.toml when there is none, with `[commands]` filled from `detect_commands`; the toolchain detected
+/// (`Some(None)` when nothing was), or None when a config already existed.
+pub fn ensure_config(ctx: &Ctx) -> Res<Option<Option<&'static str>>> {
+    let path = ctx.root.join(CONFIG_NAME);
+    if path.exists() {
+        return Ok(None);
+    }
+    let detected = detect_commands(&ctx.root);
+    let text = detected.as_ref().map_or_else(|| DEFAULT_CONFIG.to_owned(), |(_, cmds)| config_with(cmds));
+    write_text(&path, &text)?;
+    Ok(Some(detected.map(|(name, _)| name)))
 }
 
 pub fn home(ctx: &Ctx) -> PathBuf {

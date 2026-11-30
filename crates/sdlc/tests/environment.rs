@@ -62,6 +62,73 @@ fn eval_agent_times_out() {
     assert_eq!(out["results"][0]["agent_exit"], 124, "{out}");
 }
 
+fn commands_after_plan_new(files: &[(&str, &str)]) -> (serde_json::Value, serde_json::Value) {
+    let repo = Repo::new();
+    for (rel, text) in files {
+        repo.write(rel, text);
+    }
+    let out = repo.run(&["plan", "new", "Feat"]);
+    assert_eq!(out["ok"], true, "{out}");
+    (project::config(&repo.ctx).unwrap()["commands"].clone(), out)
+}
+
+/// A fresh Bun project gets commands that run in it with no edits: the lockfile names the package manager, the scripts
+/// name the commands, and a typecheck script joins the lint line.
+#[test]
+fn new_config_detects_a_bun_project() {
+    let pkg = json!({"scripts": {"test": "bun test", "lint": "eslint .", "build": "vite build", "typecheck": "tsc --noEmit"}}).to_string();
+    let (commands, out) = commands_after_plan_new(&[("package.json", &pkg), ("bun.lock", "{}")]);
+    assert_eq!(commands["test"], "bun run test");
+    assert_eq!(commands["lint"], "bun run lint && bun run typecheck");
+    assert_eq!(commands["build"], "bun run build");
+    assert_eq!(commands["test_one"], "bun run test {selector}");
+    assert_eq!(out["config"], json!({"written": ".sdlc.toml", "toolchain": "bun"}), "{out}");
+}
+
+#[test]
+fn new_config_picks_the_package_manager_from_the_lockfile() {
+    let pkg = json!({"scripts": {"test": "vitest run", "check": "tsc -p ."}}).to_string();
+    for (lock, pm) in [("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lockb", "bun"), ("package-lock.json", "npm")] {
+        let (commands, _) = commands_after_plan_new(&[("package.json", &pkg), (lock, "x")]);
+        assert_eq!(commands["test"], format!("{pm} run test"), "{lock}");
+        assert_eq!(commands["lint"], format!("{pm} run check"), "a tsc script is the typecheck: {lock}");
+        assert_eq!(commands["build"], "", "{lock}");
+    }
+    let (commands, _) = commands_after_plan_new(&[("package.json", &pkg)]);
+    assert_eq!((commands["test"].clone(), commands["test_one"].clone()), (json!("npm run test"), json!("npm run test -- {selector}")));
+    let stub = json!({"scripts": {"test": "echo \"Error: no test specified\" && exit 1"}}).to_string();
+    let (commands, _) = commands_after_plan_new(&[("package.json", &stub), ("bun.lock", "{}")]);
+    assert_eq!(commands["test"], "bun test", "npm's placeholder is no test script; Bun has its own runner");
+}
+
+#[test]
+fn new_config_detects_rust_go_and_python() {
+    let (commands, out) = commands_after_plan_new(&[("Cargo.toml", "[package]\nname = \"x\"\n")]);
+    assert_eq!(
+        (commands["test"].clone(), commands["lint"].clone(), commands["build"].clone()),
+        (json!("cargo test"), json!("cargo clippy --all-targets -- -D warnings"), json!("cargo build"))
+    );
+    assert_eq!(out["config"]["toolchain"], "cargo");
+    let (commands, _) = commands_after_plan_new(&[("go.mod", "module x\n")]);
+    assert_eq!((commands["test"].clone(), commands["lint"].clone()), (json!("go test ./..."), json!("go vet ./...")));
+    let (commands, _) = commands_after_plan_new(&[("pyproject.toml", "[project]\nname = \"x\"\n")]);
+    assert_eq!((commands["test"].clone(), commands["lint"].clone()), (json!("pytest -q"), json!("ruff check .")));
+    let (commands, out) = commands_after_plan_new(&[]);
+    assert_eq!(commands["test"], "pytest -q", "nothing detected: the defaults");
+    assert_eq!(out["config"], json!({"written": ".sdlc.toml", "toolchain": null}));
+}
+
+/// Detection only fills a new .sdlc.toml; an existing one is never rewritten.
+#[test]
+fn existing_config_is_left_alone() {
+    let repo = Repo::new();
+    repo.commands(&[("test", "make check")]);
+    repo.write("Cargo.toml", "[package]\nname = \"x\"\n");
+    let out = repo.run(&["plan", "new", "Feat"]);
+    assert!(out.get("config").is_none(), "{out}");
+    assert_eq!(repo.read(".sdlc.toml"), "[commands]\ntest = \"make check\"\n");
+}
+
 /// The project root is the nearest directory holding `.sdlc.toml`, else the git top level, else where the call started.
 #[test]
 fn root_is_discovered_from_a_subdirectory() {
