@@ -42,6 +42,20 @@ fn graph_build_within_post_commit_budget() {
     let dir = tempfile::tempdir().unwrap();
     let report = bench(&Runner::Bin(root.join("target/release/sdlc")), 5, EVENTS, dir.path()).unwrap();
     assert!(slower(&baseline, &report).is_empty(), "{:?}", slower(&baseline, &report));
-    let graph = std::fs::read_to_string(dir.path().join("fixture/.sdlc/graph.json")).expect("post-commit built the graph: the run measured real work");
+    // Since 1.3 the post-commit hook refreshes nothing (the bundle refreshes at stage boundaries), so the graph build is
+    // timed through the command that now runs it.
+    let fixture = dir.path().join("fixture");
+    let start = std::time::Instant::now();
+    let out = std::process::Command::new(root.join("target/release/sdlc"))
+        .args(["knowledge", "refresh"])
+        .current_dir(&fixture)
+        .env("CLAUDE_PLUGIN_ROOT", root.join("plugin"))
+        .env("SDLC_CHECKPOINT", "off")
+        .output()
+        .unwrap();
+    let ms = start.elapsed().as_secs_f64() * 1000.0;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(ms < baseline.medians["post-commit"], "refresh took {ms:.1} ms, more than the Python post-commit's {:.1} ms", baseline.medians["post-commit"]);
+    let graph = std::fs::read_to_string(fixture.join(".sdlc/graph.json")).expect("the refresh built the graph");
     assert!(graph.contains("src_app_core_run"), "the graph names the fixture's code");
 }

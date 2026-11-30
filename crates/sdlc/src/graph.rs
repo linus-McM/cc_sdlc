@@ -461,17 +461,65 @@ pub fn built_at(text: &str) -> Option<String> {
     BUILT_AT.captures(text).map(|c| c[1].to_owned())
 }
 
-/// Tracked code files with their text; unreadable, binary and very large files are skipped.
+/// HEAD's code files with their text, read from git's blobs (never the working tree, so the graph is exactly the commit
+/// it is stamped with); symlinks, submodules, non-UTF-8 and very large files are skipped.
 pub fn sources(ctx: &Ctx, ignore: &[String]) -> Vec<(String, String)> {
-    project::git(ctx, &["ls-files", "-z"])
+    let listing = project::run_git(ctx, &["ls-tree", "-r", "-l", "-z", "HEAD"]);
+    if listing.code != 0 {
+        return vec![];
+    }
+    let wanted: Vec<(String, String)> = listing
+        .stdout
         .split('\0')
-        .filter(|p| is_code(p) && !crate::artifacts::ignored(p, ignore))
-        .filter_map(|p| {
-            let path = ctx.root.join(p);
-            let meta = std::fs::symlink_metadata(&path).ok()?;
-            (meta.is_file() && meta.len() <= MAX_BYTES).then(|| std::fs::read_to_string(&path).ok().map(|t| (p.to_owned(), t)))?
+        .filter_map(|entry| {
+            let (meta, path) = entry.split_once('\t')?;
+            let mut fields = meta.split_whitespace();
+            let (mode, kind, sha, size) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
+            let small = size.parse::<u64>().is_ok_and(|n| n <= MAX_BYTES);
+            (kind == "blob" && mode != "120000" && small && is_code(path) && !crate::artifacts::ignored(path, ignore))
+                .then(|| (path.to_owned(), sha.to_owned()))
         })
-        .collect()
+        .collect();
+    if wanted.is_empty() {
+        return vec![];
+    }
+    let input: String = wanted.iter().map(|(_, sha)| format!("{sha}\n")).collect();
+    let Some(bytes) = cat_blobs(ctx, input) else { return vec![] };
+    let mut pos = 0;
+    let mut texts = vec![];
+    for (path, _) in &wanted {
+        let Some(nl) = bytes.get(pos..).and_then(|rest| rest.iter().position(|b| *b == b'\n')) else { break };
+        let header = String::from_utf8_lossy(&bytes[pos..pos + nl]);
+        let Some(size) = header.rsplit(' ').next().and_then(|n| n.parse::<usize>().ok()) else { break };
+        let start = pos + nl + 1;
+        let Some(body) = bytes.get(start..start + size) else { break };
+        if let Ok(text) = std::str::from_utf8(body) {
+            texts.push((path.clone(), text.to_owned()));
+        }
+        pos = start + size + 1;
+    }
+    texts
+}
+
+/// `git cat-file --batch` over `input` (one object id per line): its raw stdout, None when git fails.
+fn cat_blobs(ctx: &Ctx, input: String) -> Option<Vec<u8>> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("git")
+        .args(["cat-file", "--batch"])
+        .current_dir(&ctx.root)
+        .env_clear()
+        .envs(ctx.env.vars())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdin = child.stdin.take()?;
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let out = child.wait_with_output().ok()?;
+    let _ = writer.join();
+    out.status.success().then_some(out.stdout)
 }
 
 /// Build the graph of HEAD's tracked code (minus `[knowledge] ignore`), write .sdlc/graph.json and retire the old one.

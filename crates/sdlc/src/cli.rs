@@ -210,8 +210,14 @@ pub fn boundary(stage: &str, action: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// Its commit skips the post-commit hooks: they would refresh, commit, and refresh again.
-pub const SILENT: &[(&str, &str)] = &[("knowledge", "refresh")];
+/// Boundaries that refresh the knowledge bundle before their checkpoint, so its files ride the same commit. Accepts are not
+/// here: `stages::accept` already refreshes once, through `knowledge::publish`.
+pub const REFRESH: &[(&str, &str)] = &[("test", "review"), ("deploy", "record"), ("maintain", "lesson")];
+
+/// The paths a boundary's commit is limited to: a knowledge refresh commits its bundle and nothing else.
+fn commit_scope(ctx: &Ctx, stage: &str, action: Option<&str>) -> Option<Vec<String>> {
+    ((stage, action) == ("knowledge", Some("refresh"))).then(|| knowledge::bundle_dir(ctx).map(|d| vec![project::rel(ctx, &d)]).unwrap_or_default())
+}
 
 fn is(table: &[(&str, &str)], stage: &str, action: Option<&str>) -> bool {
     table.iter().any(|(s, a)| *s == stage && Some(*a) == action)
@@ -256,7 +262,11 @@ pub fn main(argv: &[&str], ctx: &Ctx) -> Result<Verdict, clap::Error> {
             let written = handover::write(ctx, &ns.stage, &label, &result).map_or_else(|b| Value::Object(b.verdict), Value::String);
             result.insert("handover".into(), written);
         }
-        let commit = project::attempt(|| checkpoint::commit(ctx, &ns.stage, &label, &path, is(SILENT, &ns.stage, action)));
+        if is(REFRESH, &ns.stage, action) && knowledge::enabled(ctx).unwrap_or(false) {
+            result.insert("refresh".into(), Value::Object(knowledge::brief_refresh(project::attempt(|| knowledge::refresh(ctx)))));
+        }
+        let scope = commit_scope(ctx, &ns.stage, action);
+        let commit = project::attempt(|| checkpoint::commit(ctx, &ns.stage, &label, &path, scope.as_deref()));
         result.insert("checkpoint".into(), Value::Object(commit));
     }
     result.insert("stage".into(), ns.stage.clone().into());

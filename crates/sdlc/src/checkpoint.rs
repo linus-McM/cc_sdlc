@@ -1,6 +1,7 @@
 //! Stage-boundary checkpoints: `cli::main` commits the SDLC home directory and `[checkpoint] paths` after each boundary.
 //! The commit carries a pathspec, so source code stays out and work already staged in the index survives.
 
+use crate::knowledge;
 use crate::project::{self, Ctx, Opts, Res, Verdict, fail_with, verdict};
 use serde_json::json;
 use std::path::Path;
@@ -15,11 +16,20 @@ pub fn enabled(ctx: &Ctx) -> Res<bool> {
     project::layer_on(ctx, "SDLC_CHECKPOINT", &["checkpoint", "enabled"])
 }
 
-/// Changed files under the SDLC home directory or `[checkpoint] paths`; git-ignored files never appear.
+/// Changed files under the SDLC home directory, the knowledge bundle (while that layer is on) or `[checkpoint] paths`;
+/// git-ignored files never appear.
 pub fn pending(ctx: &Ctx) -> Res<Vec<String>> {
     let home = project::rel(ctx, &project::home(ctx));
     let mut paths = vec![home];
+    if let (true, Ok(bundle)) = (knowledge::enabled(ctx)?, knowledge::bundle_dir(ctx)) {
+        paths.push(project::rel(ctx, &bundle));
+    }
     paths.extend(project::strings(project::get(&project::config(ctx)?, &["checkpoint", "paths"])));
+    changed_under(ctx, &paths)
+}
+
+/// Changed files under `paths` only.
+pub fn changed_under(ctx: &Ctx, paths: &[String]) -> Res<Vec<String>> {
     let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
     Ok(project::changed_files(ctx, &refs))
 }
@@ -46,22 +56,24 @@ pub fn subject(ctx: &Ctx, stage: &str, action: &str, produced: &Path, files: &[S
     format!("{stage}{scope}: {action} — {name}{tail}")
 }
 
-/// Commit what the boundary produced plus anything generated since the last one. Nothing changed is a success, not a refusal.
-/// `silent` skips the post-commit hooks (the knowledge refresh), for a commit that is itself their output.
-pub fn commit(ctx: &Ctx, stage: &str, action: &str, produced: &Path, silent: bool) -> Res {
+/// Commit what the boundary produced plus anything generated since the last one (`pending`), or, with `only`, just the
+/// changes under those paths (a knowledge refresh commits its bundle and nothing else). Nothing changed is a success, not a refusal.
+pub fn commit(ctx: &Ctx, stage: &str, action: &str, produced: &Path, only: Option<&[String]>) -> Res {
     if !enabled(ctx)? {
         return Ok(skipped());
     }
     if let Some(skip) = deferred(ctx) {
         return Ok(skip);
     }
-    let files = pending(ctx)?;
+    let files = match only {
+        Some(paths) => changed_under(ctx, paths)?,
+        None => pending(ctx)?,
+    };
     if files.is_empty() {
         return Ok(verdict(json!({"ok": true, "committed": false, "reason": "nothing to checkpoint"})));
     }
     let message = subject(ctx, stage, action, produced, &files);
-    let env: &[(&str, &str)] = if silent { &[("SDLC_SKIP_HOOK", "1")] } else { &[] };
-    commit_files(ctx, &files, &message, Commit { hooks: false, env, stdout_fallback: false })?;
+    commit_files(ctx, &files, &message, Commit { hooks: false, env: &[], stdout_fallback: false })?;
     Ok(verdict(json!({"ok": true, "committed": true, "message": message, "files": files})))
 }
 

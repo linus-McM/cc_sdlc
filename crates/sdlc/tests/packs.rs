@@ -196,20 +196,19 @@ fn pack_refuses_deploy_and_unknown_stages() {
     }
 }
 
+/// `.sdlc/graph.json` is never committed: a graph behind HEAD for a code file is rebuilt on demand, not refused (1.3).
 #[test]
-fn pack_refuses_stale_graph_by_content() {
+fn pack_rebuilds_a_graph_stale_by_content() {
     let (repo, _) = on();
     ready(&repo);
+    let placed = repo.read(".sdlc/graph.json");
     repo.commit_files("notes", &[("sdlc/feat/notes.md", "n\n")]);
     assert_eq!(pack(&repo, "plan", None)["ok"], true);
+    assert_eq!(repo.read(".sdlc/graph.json"), placed, "an exempt commit leaves the graph alone");
     repo.commit_files("util", &[("src/app/util.py", "u = 2\n")]);
     let v = pack(&repo, "plan", None);
-    assert!(
-        v["ok"] == false
-            && v["stale"].as_array().unwrap().contains(&json!("src/app/util.py"))
-            && v["reason"].as_str().unwrap().contains("sdlc knowledge refresh"),
-        "{v}"
-    );
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(sdlc::graph::built_at(&repo.read(".sdlc/graph.json")), Some(repo.head()));
 }
 
 #[test]
@@ -221,12 +220,13 @@ fn checkpoint_paths_do_not_stale_the_graph() {
 }
 
 #[test]
-fn pack_refuses_missing_graph() {
+fn pack_rebuilds_a_missing_graph() {
     let (repo, _) = on();
     ready(&repo);
     std::fs::remove_file(repo.path(".sdlc/graph.json")).unwrap();
     let v = pack(&repo, "plan", None);
-    assert!(v["ok"] == false && v["reason"].as_str().unwrap().contains("graph.json"));
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(sdlc::graph::built_at(&repo.read(".sdlc/graph.json")), Some(repo.head()));
 }
 
 #[test]

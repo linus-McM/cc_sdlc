@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-/// The timed events: the four tool-use hooks and the post-commit knowledge refresh.
+/// The timed events: the four tool-use hooks and post-commit (a no-op since 1.3, kept for installs whose git hook still calls it).
 pub const EVENTS: &[&str] = &["pre-edit", "pre-bash", "post-edit", "post-bash", "post-commit"];
 
 pub fn repo_root() -> PathBuf {

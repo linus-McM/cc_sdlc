@@ -280,33 +280,32 @@ pub fn update_repomix(ctx: &Ctx, _: &Value) -> knowledge::Step<String> {
     knowledge::ran(ctx, &["npm", "update", "-g", "repomix"], || repomix_on_path(ctx))
 }
 
-/// Paths whose change never makes the graph stale: [knowledge] ignore, the SDLC home and [checkpoint] paths.
-fn exemptions(ctx: &Ctx, conf: &Value) -> Vec<String> {
-    let mut out = project::strings(project::get(conf, &["knowledge", "ignore"]));
-    out.push(format!("{}/", project::rel(ctx, &project::home(ctx))));
-    out.extend(project::strings(project::get(conf, &["checkpoint", "paths"])));
-    out
+/// Paths whose change never makes the graph stale: `knowledge::exempt_paths` plus [knowledge] ignore.
+fn exemptions(ctx: &Ctx, conf: &Value) -> Res<Vec<String>> {
+    let mut out = knowledge::exempt_paths(ctx)?;
+    out.extend(project::strings(project::get(conf, &["knowledge", "ignore"])));
+    Ok(out)
 }
 
-/// The graph, provided it names a commit and no non-exempt file changed since.
+/// The graph, rebuilt at HEAD first when it is missing, names no commit, or a non-exempt file changed since it was built
+/// (`.sdlc/graph.json` is never committed, so rebuilding on demand is the only way it catches up).
 fn fresh_graph(ctx: &Ctx, conf: &Value) -> Res<Value> {
-    let graph = project::read_json(&knowledge::graph_path(ctx), json!({"nodes": [], "links": []}))?;
-    let Some(built) = graph.get("built_at_commit").and_then(Value::as_str).filter(|b| !b.is_empty()).map(str::to_owned) else {
-        return fail(format!("{} missing or without built_at_commit; run `sdlc knowledge bootstrap`", knowledge::GRAPH_JSON));
+    let path = knowledge::graph_path(ctx);
+    let graph = project::read_json(&path, json!({"nodes": [], "links": []}))?;
+    let built = graph.get("built_at_commit").and_then(Value::as_str).filter(|b| !b.is_empty()).map(str::to_owned);
+    let stale = match &built {
+        None => true,
+        Some(built) => {
+            let patterns = exemptions(ctx, conf)?;
+            let diff = project::run_git(ctx, &["diff", "--name-only", built, "HEAD"]);
+            diff.code != 0 || diff.stdout.lines().any(|f| !f.is_empty() && !is_sdlc_owned(f) && !a::ignored(f, &patterns))
+        }
     };
-    let patterns = exemptions(ctx, conf);
-    let stale: Vec<String> = project::git(ctx, &["diff", "--name-only", &built, "HEAD"])
-        .lines()
-        .filter(|f| !f.is_empty() && !is_sdlc_owned(f) && !a::ignored(f, &patterns))
-        .map(str::to_owned)
-        .collect();
-    if !stale.is_empty() {
-        return fail_with(
-            "graph.json is behind HEAD for files a pack would select; run `sdlc knowledge refresh` (or wait for the post-commit rebuild)",
-            json!({"stale": stale}),
-        );
+    if !stale {
+        return Ok(graph);
     }
-    Ok(graph)
+    graph::write(ctx, &project::strings(project::get(conf, &["knowledge", "ignore"])))?;
+    project::read_json(&path, json!({"nodes": [], "links": []}))
 }
 
 /// `pack_max_tokens`, lowered to the stage's `[knowledge.pack_stage_tokens]` entry when both are set (0 = no budget).
