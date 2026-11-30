@@ -573,9 +573,23 @@ pub fn post_bash(_payload: &Value, _ctx: &Ctx) -> Res<Option<Value>> {
 
 /// Session report: the workflow env merge, the Gortex skill overrides, then the knowledge bootstrap (check-only unless
 /// [knowledge] auto_install).
-pub fn session_start(_payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
-    let notes: Vec<String> = [workflow_note(ctx), crate::gortex::skill_note(ctx), knowledge::session_note(ctx)?].into_iter().flatten().collect();
+pub fn session_start(payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
+    let mut fields = Map::new();
+    if crate::gortex::enabled(ctx).unwrap_or(false) {
+        fields.insert("gortex_wired".into(), crate::gortex::wired(ctx).into());
+    }
+    let text = |key: &str| payload.get(key).and_then(Value::as_str);
+    project::start_session(ctx, text("session_id"), text("source"), fields);
+    let notes: Vec<String> =
+        [config_note(ctx), workflow_note(ctx), crate::gortex::skill_note(ctx), knowledge::session_note(ctx)?].into_iter().flatten().collect();
     Ok((!notes.is_empty()).then(|| context(&notes.join(" "), "SessionStart")))
+}
+
+/// The `.sdlc.toml` keys sdlc does not know or no longer reads, once per session.
+fn config_note(ctx: &Ctx) -> Option<String> {
+    let keys: Vec<String> = project::config_warnings(ctx).into_iter().map(|w| format!("config: {w}")).collect();
+    let warnings: Vec<String> = project::say_once(ctx, &keys).into_iter().map(|k| k.strip_prefix("config: ").unwrap_or(&k).to_owned()).collect();
+    (!warnings.is_empty()).then(|| format!("sdlc config: {}.", warnings.join("; ")))
 }
 
 fn workflow_note(ctx: &Ctx) -> Option<String> {
@@ -617,16 +631,17 @@ pub fn run(event: &str, input: &str, ctx: &Ctx) -> Option<String> {
     out.map(|v| pyjson::dumps(&v))
 }
 
-/// The payload's cwd, else `project_dir`.
+/// The project root (`project::discover_root`) from the payload's cwd, else `project_dir`.
 fn session_root(event: &str, payload: &Value, ctx: &Ctx) -> PathBuf {
-    payload.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty()).map_or_else(|| project_dir(event, ctx), PathBuf::from)
+    payload.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty()).map_or_else(|| project_dir(event, ctx), |cwd| project::discover_root(Path::new(cwd)))
 }
 
-/// CLAUDE_PROJECT_DIR, else the process cwd; post-commit always runs in the process cwd, the checkout git committed in.
+/// The project root (`project::discover_root`) from CLAUDE_PROJECT_DIR, else from the process cwd; post-commit always
+/// starts from the process cwd, the checkout git committed in.
 fn project_dir(event: &str, ctx: &Ctx) -> PathBuf {
     match ctx.env.nonempty("CLAUDE_PROJECT_DIR") {
-        Some(dir) if event != "post-commit" => PathBuf::from(dir),
-        _ => ctx.root.clone(),
+        Some(dir) if event != "post-commit" => project::discover_root(Path::new(dir)),
+        _ => project::discover_root(&ctx.root),
     }
 }
 
@@ -669,7 +684,7 @@ pub fn entry(event: &str) -> i32 {
     if event != "post-commit" {
         let _ = std::io::stdin().read_to_string(&mut input);
     }
-    let ctx = Ctx::new(std::env::current_dir().unwrap_or_default(), project::Env::process());
+    let ctx = Ctx::new(project::discover_root(&std::env::current_dir().unwrap_or_default()), project::Env::process());
     if let Some(out) = entry_for(event, &input, &ctx) {
         println!("{out}");
     }

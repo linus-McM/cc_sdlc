@@ -210,3 +210,14 @@ fn simplify_commits_its_changes_and_refuses_unplanned_files() {
     assert_eq!(out["commit"]["message"], "build(feat): simplify");
     assert_eq!(subjects(&repo)[0], "build(feat): simplify");
 }
+
+/// A checkpoint commit runs the project's commit hooks, so it is a long call: they see LONG_TIMEOUT (300 s).
+#[test]
+fn checkpoint_commits_get_the_long_timeout() {
+    let repo = on();
+    repo.write(".git/hooks/post-commit", "#!/bin/sh\necho \"${SDLC_CALL_TIMEOUT:-none}\" > \"$(git rev-parse --git-dir)/hook.timeout\"\n");
+    std::process::Command::new("chmod").args(["755", repo.path(".git/hooks/post-commit").to_str().unwrap()]).status().unwrap();
+    repo.accepted_intent();
+    assert_eq!(subjects(&repo)[0], "plan(feat): accept — intent.md (+2 files)");
+    assert_eq!(repo.read(".git/hook.timeout").trim(), "300");
+}

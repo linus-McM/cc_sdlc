@@ -62,6 +62,12 @@ fn bootstrap_installs_wires_and_tracks() {
         assert_eq!(step(&again, name)["state"], "present", "{again}");
     }
     assert_eq!(repo.gortex_calls().matches("curl ").count(), 1);
+    assert!(repo.gortex_calls().contains("curl -fsSL --retry 2 --max-time "), "{}", repo.gortex_calls());
+    let timeout = |name: &str| std::fs::read_to_string(repo.ctx.home_dir().join(format!("{name}.timeout"))).unwrap().trim().to_owned();
+    assert_eq!(timeout("curl"), "300", "the download is a long call");
+    assert_eq!(timeout("gortex-install"), "300", "wiring is a long call");
+    assert_eq!(timeout("gortex-track"), "300", "tracking is a long call");
+    assert_eq!(timeout("gortex-version"), "10", "a probe");
 }
 
 #[test]
@@ -150,7 +156,8 @@ fn linked_worktree_is_never_tracked() {
 }
 
 /// A stage's first verdict says whether Gortex is ready, so the command reads one field instead of probing a tool. `plan
-/// new` bootstraps first, so a fresh project is ready by the time the verdict comes back.
+/// new` bootstraps first, but never wires Gortex into Claude Code mid-session (its tools load only at session start): a
+/// fresh project is ready once the user ran `knowledge bootstrap --install` and started a new session.
 #[test]
 fn entry_verdict_carries_gortex_ready() {
     let repo = Repo::new();
@@ -164,7 +171,79 @@ fn entry_verdict_carries_gortex_ready() {
     let mut fresh = Repo::new();
     fresh.gortex();
     let out = fresh.run(&["plan", "new", "Feat"]);
+    assert_eq!(out["gortex"]["ready"], false, "{out}");
+    assert!(out["gortex"]["reason"].as_str().unwrap().contains("restart Claude Code"), "{out}");
+    assert_eq!(out["knowledge"]["restart_needed"], true, "{out}");
+    assert!(!fresh.gortex_calls().contains("gortex install"), "{}", fresh.gortex_calls());
+    assert_eq!(fresh.run(&["knowledge", "bootstrap", "--install"])["ok"], true);
+    sdlc::hooks::session_start(&json!({"cwd": fresh.root, "session_id": "s2"}), &fresh.ctx).unwrap();
+    let out = fresh.run(&["plan", "new", "Other"]);
     assert_eq!(out["gortex"], json!({"ready": true}), "{out}");
+}
+
+/// Run by Claude (CLAUDECODE is set in its Bash tool), bootstrap installs and tracks Gortex but leaves the hooks and MCP
+/// server alone: they would load only in the next session. It says so and names the command; `--install` does it.
+#[test]
+fn session_driven_bootstrap_defers_wiring() {
+    let mut repo = Repo::new();
+    let tools = repo.gortex();
+    repo.ctx.env.set("CLAUDECODE", "1");
+    let out = repo.run(&["knowledge", "bootstrap"]);
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(step(&out, "gortex")["state"], "installed", "{out}");
+    assert_eq!(step(&out, "gortex_setup")["state"], "deferred", "{out}");
+    assert_eq!(step(&out, "gortex_track")["state"], "installed", "{out}");
+    assert_eq!(out["restart_needed"], true, "{out}");
+    assert!(out["restart_command"].as_str().unwrap().ends_with("knowledge bootstrap --install"), "{out}");
+    assert!(!repo.gortex_calls().contains("gortex install") && !tools.config_dir.join("settings.json").exists());
+    let out = repo.run(&["knowledge", "bootstrap", "--install"]);
+    assert_eq!(step(&out, "gortex_setup")["state"], "installed", "{out}");
+    assert!(out.get("restart_needed").is_none(), "{out}");
+}
+
+/// Ready means this session can ask Gortex: the daemon answers, and the hooks were wired before the session started.
+#[test]
+fn readiness_needs_the_daemon_and_wiring_from_session_start() {
+    let mut repo = Repo::new();
+    repo.gortex();
+    sdlc::hooks::session_start(&json!({"cwd": repo.root, "session_id": "s1"}), &repo.ctx).unwrap();
+    assert_eq!(repo.run(&["knowledge", "bootstrap", "--install"])["ok"], true);
+    let ready = sdlc::gortex::readiness(&repo.ctx).unwrap();
+    assert_eq!(ready["ready"], false, "wired after this session started: {ready}");
+    assert!(ready["reason"].as_str().unwrap().contains("after this session started"), "{ready}");
+    sdlc::hooks::session_start(&json!({"cwd": repo.root, "session_id": "s2"}), &repo.ctx).unwrap();
+    assert_eq!(sdlc::gortex::readiness(&repo.ctx).unwrap(), json!({"ready": true}));
+    std::fs::write(repo.ctx.home_dir().join("daemon-down"), "").unwrap();
+    let ready = sdlc::gortex::readiness(&repo.ctx).unwrap();
+    assert!(ready["ready"] == false && ready["reason"].as_str().unwrap().contains("daemon"), "{ready}");
+}
+
+/// A hung Gortex never holds a stage: the probes time out and the verdict says Gortex is not ready.
+#[test]
+fn a_hung_daemon_never_blocks_a_stage() {
+    let mut repo = Repo::new();
+    repo.gortex();
+    assert_eq!(repo.run(&["knowledge", "bootstrap", "--install"])["ok"], true);
+    std::fs::write(repo.ctx.home_dir().join("daemon-hang"), "").unwrap();
+    repo.ctx.env.set("SDLC_PROBE_TIMEOUT", "1");
+    let start = std::time::Instant::now();
+    let out = repo.run(&["plan", "new", "Feat"]);
+    assert!(start.elapsed() < std::time::Duration::from_secs(8), "took {:?}", start.elapsed());
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(out["gortex"]["ready"], false, "{out}");
+}
+
+/// Gortex hooks already registered for the project are not registered a second time user-level.
+#[test]
+fn project_level_gortex_hooks_are_not_registered_again() {
+    let mut repo = Repo::new();
+    let tools = repo.gortex();
+    tools.install("gortex", FAKE_GORTEX);
+    repo.write(".claude/settings.local.json", r#"{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "gortex hook --mode=nudge"}]}]}}"#);
+    let out = repo.run(&["knowledge", "bootstrap", "--install"]);
+    assert_eq!(step(&out, "gortex_setup")["state"], "present", "{out}");
+    assert!(detail(&out, "gortex_setup").contains(".claude/settings.local.json"), "{out}");
+    assert!(!repo.gortex_calls().contains("gortex install"), "{}", repo.gortex_calls());
 }
 
 /// Gortex hooks in a project's settings.local.json that git does not ignore would be committed by the next checkpoint.
@@ -288,4 +367,56 @@ fn large_impact_answers_are_summarised_and_pending_analysis_is_retried() {
     let plan = repo.run(&["knowledge", "facts", "plan"]);
     assert_eq!(plan["failed"], json!([]), "{plan}");
     assert_eq!(repo.json(".sdlc/facts/feat/plan.json")["facts"]["hotspots"], json!({"hotspots": [{"name": "hot"}]}));
+}
+
+/// A Gortex that hangs on every call (version, repos, daemon status) costs a stage entry one probe, not one per question:
+/// after the first time-out the process treats that binary as hung, asks it nothing more and does not reinstall it.
+fn fully_hung_entry(probe_secs: Option<&str>) -> (std::time::Duration, String) {
+    let mut repo = Repo::new();
+    repo.gortex();
+    assert_eq!(repo.run(&["knowledge", "bootstrap", "--install"])["ok"], true);
+    sdlc::hooks::session_start(&json!({"cwd": repo.root, "session_id": "s1"}), &repo.ctx).unwrap();
+    std::fs::write(repo.ctx.home_dir().join("gortex-hang"), "").unwrap();
+    std::fs::write(repo.ctx.home_dir().join("gortex.log"), "").unwrap();
+    if let Some(secs) = probe_secs {
+        repo.ctx.env.set("SDLC_PROBE_TIMEOUT", secs);
+    }
+    let start = std::time::Instant::now();
+    let out = repo.run(&["plan", "new", "Feat"]);
+    let took = start.elapsed();
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(out["gortex"]["ready"], false, "{out}");
+    (took, repo.gortex_calls())
+}
+
+#[test]
+fn a_fully_hung_gortex_costs_one_probe() {
+    let (took, calls) = fully_hung_entry(Some("2"));
+    assert!(took < std::time::Duration::from_secs(4), "more than one probe timed out: {took:?}\n{calls}");
+    assert_eq!(calls.lines().count(), 1, "one call, then nothing more: {calls}");
+    assert!(!calls.contains("curl") && !calls.contains("track"), "a hung binary is not reinstalled or tracked: {calls}");
+}
+
+/// At the real probe bound (10 s) a fully hung Gortex holds a stage entry for one probe only.
+#[test]
+fn a_fully_hung_gortex_at_the_default_bound_costs_one_probe() {
+    let (took, calls) = fully_hung_entry(None);
+    assert!(took < std::time::Duration::from_secs(15), "more than one probe timed out: {took:?}\n{calls}");
+}
+
+/// A compaction or /clear runs SessionStart again in the same Claude Code process, which loaded its hooks and MCP servers
+/// at start. Wiring done since stays "after this session started" until a real new session (startup or resume).
+#[test]
+fn compaction_and_clear_keep_what_the_process_started_with() {
+    let mut repo = Repo::new();
+    repo.gortex();
+    let start = |id: &str, source: &str| sdlc::hooks::session_start(&json!({"cwd": repo.root, "session_id": id, "source": source}), &repo.ctx).unwrap();
+    start("s1", "startup");
+    assert_eq!(repo.run(&["knowledge", "bootstrap", "--install"])["ok"], true);
+    start("s1", "compact");
+    assert_eq!(sdlc::gortex::readiness(&repo.ctx).unwrap()["ready"], false, "a compaction loads no tools");
+    start("s1b", "clear");
+    assert_eq!(sdlc::gortex::readiness(&repo.ctx).unwrap()["ready"], false, "a /clear loads no tools");
+    start("s2", "startup");
+    assert_eq!(sdlc::gortex::readiness(&repo.ctx).unwrap(), json!({"ready": true}));
 }

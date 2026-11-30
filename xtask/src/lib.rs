@@ -627,8 +627,9 @@ pub mod gortex_pin {
     }
 }
 
-/// `xtask gortex-smoke [--bin <sdlc>]`: install Gortex for real into a throwaway HOME and Claude config, the way a user's first
-/// stage command does, then check the stage verdict says it is ready and a facts call answers. Downloads the pinned release;
+/// `xtask gortex-smoke [--bin <sdlc>]`: install Gortex for real into a throwaway HOME and Claude config, the way a user does
+/// from a terminal (`sdlc knowledge bootstrap --install`; a stage command inside a session never wires it), then check the
+/// next stage verdict says it is ready and a facts call answers. Downloads the pinned release;
 /// stops the throwaway daemon at the end. CI runs it on every platform the pin covers.
 pub mod gortex_smoke {
     use serde_json::Value;
@@ -654,7 +655,7 @@ pub mod gortex_smoke {
     }
 
     fn step<'a>(verdict: &'a Value, name: &str) -> &'a Value {
-        verdict["knowledge"]["steps"].as_array().and_then(|s| s.iter().find(|s| s["name"] == name)).unwrap_or(&Value::Null)
+        verdict["steps"].as_array().and_then(|s| s.iter().find(|s| s["name"] == name)).unwrap_or(&Value::Null)
     }
 
     pub fn main(root: &Path, args: &[String]) -> Result<bool, String> {
@@ -687,17 +688,18 @@ pub mod gortex_smoke {
         git(&project, &["add", "-A"])?;
         git(&project, &["commit", "-qm", "smoke"])?;
         let result = (|| -> Result<bool, String> {
-            let entry = run(&bin, &["plan", "new", "Smoke"], &project, &env)?;
+            let boot = run(&bin, &["knowledge", "bootstrap", "--install"], &project, &env)?;
             println!(
                 "gortex: {} | setup: {} | track: {}",
-                step(&entry, "gortex")["detail"],
-                step(&entry, "gortex_setup")["detail"],
-                step(&entry, "gortex_track")["detail"]
+                step(&boot, "gortex")["detail"],
+                step(&boot, "gortex_setup")["detail"],
+                step(&boot, "gortex_track")["detail"]
             );
+            let entry = run(&bin, &["plan", "new", "Smoke"], &project, &env)?;
             println!("plan new gortex: {}", entry["gortex"]);
             let facts = run(&bin, &["knowledge", "facts", "plan"], &project, &env)?;
             println!("knowledge facts plan: facts {} failed {}", facts["facts"], facts["failed"]);
-            let installed = ["gortex", "gortex_setup", "gortex_track"].iter().all(|n| step(&entry, n)["state"] == "installed");
+            let installed = ["gortex", "gortex_setup", "gortex_track"].iter().all(|n| step(&boot, n)["state"] == "installed");
             Ok(installed && entry["gortex"]["ready"] == true && facts["ok"] == true && facts["path"].is_string())
         })();
         let daemon = home.join(".local/bin/gortex");

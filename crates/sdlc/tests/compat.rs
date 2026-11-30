@@ -71,7 +71,11 @@ fn legacy_tree_reads_without_migration() {
     assert!(tdd.is_empty(), "the Python tdd.jsonl and approved.json record step 1's cycle: {tdd:?}");
     let root = repo.root.to_string_lossy().into_owned();
     let pr = serde_json::to_string(&repo.run(&["deploy", "pr"])).unwrap().replace(&root, "<ROOT>");
-    assert_eq!(serde_json::from_str::<Value>(&pr).unwrap(), python_verdict("deploy pr"), "deploy pr over the Python test-report, review and approved.json");
+    let mut pr: Value = serde_json::from_str(&pr).unwrap();
+    // The Python-era .sdlc.toml still sets a key 1.0.0 removed: since config warnings, the stage entry names it.
+    let warnings = pr.as_object_mut().unwrap().remove("config_warnings");
+    assert_eq!(warnings, Some(serde_json::json!(["[knowledge] artifact_skew_seconds was removed in 1.0.0 (sdlc builds its own graph); delete it"])));
+    assert_eq!(pr, python_verdict("deploy pr"), "deploy pr over the Python test-report, review and approved.json");
     let state = repo.json("sdlc/knowledge/.state.json");
     assert!(state.get("graph_commit").is_some() && state.get("updates").is_some(), "{state}");
 }

@@ -350,7 +350,7 @@ pub type Step<T> = Result<T, Stop>;
 
 /// Run an install command; Failed with its stderr tail when it exits non-zero or `ok()` is false afterwards.
 pub fn ran(ctx: &Ctx, argv: &[&str], ok: impl Fn() -> bool) -> Step<String> {
-    let out = project::run_cmd(ctx, argv, Opts::default());
+    let out = project::run_cmd(ctx, argv, Opts::long());
     if out.code != 0 || !ok() {
         let err = out.stderr.trim();
         let tail = project::tail(err, 200);
@@ -437,6 +437,8 @@ struct StepDef {
     done: &'static str,
     detail: &'static str,
     update: Option<Install>,
+    /// Installs hooks or an MCP server, which Claude Code loads only at session start: deferred unless `wire`.
+    wiring: bool,
 }
 
 const STEPS: &[StepDef] = &[
@@ -447,8 +449,9 @@ const STEPS: &[StepDef] = &[
         done: "installed",
         detail: "Archify skill; install: npx -y skills add tt-a1i/archify --skill archify --agent claude-code --global --copy --yes",
         update: None,
+        wiring: false,
     },
-    StepDef { name: "graph", present: graph_present, install: build_graph, done: "built", detail: GRAPH_JSON, update: None },
+    StepDef { name: "graph", present: graph_present, install: build_graph, done: "built", detail: GRAPH_JSON, update: None, wiring: false },
     StepDef {
         name: "repomix",
         present: packs::repomix_present,
@@ -456,9 +459,10 @@ const STEPS: &[StepDef] = &[
         done: "installed",
         detail: "repomix on PATH",
         update: Some(packs::update_repomix),
+        wiring: false,
     },
-    StepDef { name: "bundle", present: bundle_present, install: build_bundle, done: "built", detail: "OKF bundle", update: None },
-    StepDef { name: "claude_md", present: pointer_present, install: write_pointer, done: "built", detail: "CLAUDE.md pointer", update: None },
+    StepDef { name: "bundle", present: bundle_present, install: build_bundle, done: "built", detail: "OKF bundle", update: None, wiring: false },
+    StepDef { name: "claude_md", present: pointer_present, install: write_pointer, done: "built", detail: "CLAUDE.md pointer", update: None, wiring: false },
     StepDef {
         name: "gortex",
         present: gortex::binary_present,
@@ -466,6 +470,7 @@ const STEPS: &[StepDef] = &[
         done: "installed",
         detail: "pinned gortex binary",
         update: None,
+        wiring: false,
     },
     StepDef {
         name: "gortex_setup",
@@ -474,6 +479,7 @@ const STEPS: &[StepDef] = &[
         done: "installed",
         detail: "Gortex wired into Claude Code (gortex install)",
         update: None,
+        wiring: true,
     },
     StepDef {
         name: "gortex_track",
@@ -482,19 +488,24 @@ const STEPS: &[StepDef] = &[
         done: "installed",
         detail: "project tracked by Gortex",
         update: None,
+        wiring: false,
     },
 ];
 /// Documents, packs and Gortex are layers on top; the graph and bundle never wait for them.
-const OPTIONAL: &[&str] = &["archify", "repomix", "gortex", "gortex_setup", "gortex_track"];
+pub const OPTIONAL: &[&str] = &["archify", "repomix", "gortex", "gortex_setup", "gortex_track"];
 
-pub fn bootstrap(ctx: &Ctx, check: bool, update: bool) -> Res {
+/// Check every step and, unless `check`, install what is missing. `wire` lets a step that installs hooks or an MCP
+/// server run; without it (any run inside a Claude Code session) that step is `deferred` and the verdict carries
+/// `restart_needed` and the command for the user, because a session loads hooks and MCP servers only when it starts.
+pub fn bootstrap(ctx: &Ctx, check: bool, update: bool, wire: bool) -> Res {
     if !enabled(ctx)? {
         return Ok(skipped());
     }
     let conf = cfg(ctx)?;
     let mut steps: Vec<Value> = vec![];
     let mut failed = false;
-    for StepDef { name, present, install, done: done_state, detail: default, update: refresh_tool } in STEPS {
+    let mut deferred = false;
+    for StepDef { name, present, install, done: done_state, detail: default, update: refresh_tool, wiring } in STEPS {
         if failed {
             steps.push(json!({"name": name, "state": "skipped", "detail": "earlier step failed"}));
             continue;
@@ -504,6 +515,10 @@ pub fn bootstrap(ctx: &Ctx, check: bool, update: bool) -> Res {
                 Presence::Yes(_) if update && !check && refresh_tool.is_some() => ("updated".into(), refresh_tool.expect("checked")(ctx, &conf)?),
                 Presence::Yes(detail) => ("present".into(), detail.unwrap_or_else(|| (*default).to_owned())),
                 Presence::No | Presence::Stale(_) if check => ("missing".into(), (*default).to_owned()),
+                Presence::No | Presence::Stale(_) if *wiring && !wire => {
+                    deferred = true;
+                    ("deferred".into(), "not wired mid-session: Claude Code loads hooks and MCP servers only when a session starts".to_owned())
+                }
                 Presence::Stale(_) => ("updated".into(), install(ctx, &conf)?),
                 Presence::No => ((*done_state).to_owned(), install(ctx, &conf)?),
             })
@@ -522,6 +537,11 @@ pub fn bootstrap(ctx: &Ctx, check: bool, update: bool) -> Res {
     let names = |state: &str| steps.iter().filter(|s| s["state"] == state).map(|s| s["name"].as_str().unwrap_or("").to_owned()).collect::<Vec<_>>();
     let (missing, broken) = (names("missing"), names("failed"));
     let mut out = verdict(json!({"ok": missing.is_empty() && broken.is_empty(), "mode": if check { "check" } else { "install" }, "steps": steps}));
+    if deferred {
+        out.insert("restart_needed".into(), true.into());
+        out.insert("restart_command".into(), gortex::install_command(ctx).into());
+        out.insert("next".into(), "ask the user to run restart_command in a terminal, then restart Claude Code".into());
+    }
     let mut notes = vec![];
     if !check {
         let removed = remove_block(ctx).unwrap_or_else(|e| {
@@ -1631,7 +1651,7 @@ pub fn session_note(ctx: &Ctx) -> Res<Option<String>> {
     }
     let conf = cfg(ctx)?;
     let removed = remove_block(ctx)?;
-    let v = bootstrap(ctx, !project::truthy(conf.get("auto_install")), false)?;
+    let v = bootstrap(ctx, !project::truthy(conf.get("auto_install")), false, false)?;
     let steps: Vec<Value> = v["steps"].as_array().cloned().unwrap_or_default();
     let bundle = bundle_name(&conf);
     let quiet = steps.iter().all(|s| s["state"] == "present" || s["state"] == "skipped");
@@ -1648,6 +1668,9 @@ pub fn session_note(ctx: &Ctx) -> Res<Option<String>> {
         let mut t = format!("sdlc knowledge bootstrap ({}): {}", text_of(&v["mode"]), lines.join("; "));
         if let Some(reason) = v.get("reason").and_then(Value::as_str) {
             t.push_str(&format!(". {reason}"));
+        }
+        if let Some(cmd) = v.get("restart_command").and_then(Value::as_str) {
+            t.push_str(&format!(". To wire Gortex, the user runs `{cmd}` in a terminal and restarts Claude Code"));
         }
         if v["ok"] == true {
             t.push_str(&format!(" Read {bundle}/index.md first."));

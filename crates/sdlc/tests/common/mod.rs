@@ -260,6 +260,7 @@ case "$1" in
 esac
 SCRIPT=$(basename "$1"); shift
 echo "node $SCRIPT $* update_check=${ARCHIFY_UPDATE_CHECK_DISABLED:-unset}" >> "$BIN/calls.log"
+echo "${SDLC_CALL_TIMEOUT:-none}" > "$BIN/node-$1.timeout"
 case "$SCRIPT $1" in
   "archify.mjs deliver")
     IN=$3; OUT=$4
@@ -347,9 +348,12 @@ pub fn seed_sources(repo: &Repo) {
 /// The fake `gortex`: calls go to $HOME/gortex.log; `version` prints the version in a `gortex.version` file beside it
 /// (else 0.64.11); `install` writes settings.json with one hook in the requested mode; `track` and `repos --json` keep the
 /// tracked paths in $HOME/tracked; `analyze --kind impact` prints $HOME/impact.json (else no symbols), `analyze` of any other
-/// kind an empty list, and `call <tool>` `{"tool": <tool>}` unless $HOME/fail-<tool> exists.
+/// kind an empty list, and `call <tool>` `{"tool": <tool>}` unless $HOME/fail-<tool> exists; `daemon status` fails when
+/// $HOME/daemon-down exists and hangs when $HOME/daemon-hang does.
 pub const FAKE_GORTEX: &str = r#"#!/bin/sh
 echo "gortex $*" >> "$HOME/gortex.log"
+echo "${SDLC_CALL_TIMEOUT:-none}" > "$HOME/gortex-$1.timeout"
+[ -f "$HOME/gortex-hang" ] && sleep 60
 case "$1" in
   version) echo "gortex v$(cat "$(dirname "$0")/gortex.version" 2>/dev/null || echo 0.64.11)+c7abb9b"; echo "  commit:  c7abb9b" ;;
   install)
@@ -362,6 +366,10 @@ case "$1" in
     [ -f "$HOME/tracked" ] && while read -r P; do printf '%s{"name": "x", "path": "%s"}' "$SEP" "$P"; SEP=,; done < "$HOME/tracked"
     echo ']' ;;
   track) echo "$2" >> "$HOME/tracked"; echo "tracked $2" ;;
+  daemon)
+    [ -f "$HOME/daemon-hang" ] && sleep 60
+    [ -f "$HOME/daemon-down" ] && { echo "Error: daemon not running" >&2; exit 1; }
+    echo " state     ready" ;;
   analyze)
     case "$*" in
       *"--kind impact"*) cat "$HOME/impact.json" 2>/dev/null || echo '{"symbols": []}' ;;
@@ -377,6 +385,7 @@ esac
 /// The fake `curl`: logs the call and writes the tarball named by FAKE_GORTEX_TARBALL to the `-o` path.
 pub const FAKE_CURL: &str = r#"#!/bin/sh
 echo "curl $*" >> "$HOME/gortex.log"
+echo "${SDLC_CALL_TIMEOUT:-none}" > "$HOME/curl.timeout"
 OUT=
 while [ $# -gt 0 ]; do [ "$1" = "-o" ] && { OUT=$2; shift; }; shift; done
 cp "$FAKE_GORTEX_TARBALL" "$OUT"
@@ -446,6 +455,7 @@ pub const FAKE_REPOMIX: &str = r#"#!/bin/sh
 BIN=$(dirname "$0")
 if [ "$*" = "--version" ]; then echo 1.18.0; exit 0; fi
 echo "repomix $*" >> "$BIN/calls.log"
+echo "${SDLC_CALL_TIMEOUT:-none}" > "$BIN/repomix.timeout"
 OUT=""; CONFIG=""; COMPRESS=0; PREV=""
 for a in "$@"; do
   case "$PREV" in --output) OUT=$a ;; --config) CONFIG=$a ;; esac
@@ -493,6 +503,7 @@ exit "${FAKE_REPOMIX_EXIT:-0}"
 pub const FAKE_NPM: &str = r#"#!/bin/sh
 BIN=$(dirname "$0")
 echo "npm $*" >> "$BIN/calls.log"
+echo "${SDLC_CALL_TIMEOUT:-none}" > "$BIN/npm.timeout"
 if [ "$1 $2 $3" = "i -g repomix" ]; then cp "$BIN/repomix.hidden" "$BIN/repomix"; fi
 exit "${FAKE_NPM_EXIT:-0}"
 "#;

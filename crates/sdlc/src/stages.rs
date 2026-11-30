@@ -51,15 +51,16 @@ pub fn gated(ctx: &Ctx, slug: Option<&str>, artifact: Option<&str>) -> Res<PathB
     Ok(feature)
 }
 
-fn create_feature(ctx: &Ctx, title: &str) -> Res<PathBuf> {
+/// The new feature directory, and the `config` note when this call wrote .sdlc.toml.
+fn create_feature(ctx: &Ctx, title: &str) -> Res<(PathBuf, Option<Value>)> {
     if title.is_empty() {
         return fail("plan new needs a title");
     }
     let feature = project::home(ctx).join(a::slugify(title));
     refuse_existing(ctx, "plan", &feature)?;
     project::make_dir(&feature)?;
-    project::ensure_config(ctx)?;
-    Ok(feature)
+    let written = project::ensure_config(ctx)?.map(|toolchain| json!({"written": project::CONFIG_NAME, "toolchain": toolchain}));
+    Ok((feature, written))
 }
 
 /// Whether an artifact still is the template `new` wrote: every section as the template has it, and not accepted.
@@ -98,9 +99,12 @@ pub fn name(feature: &Path) -> String {
 
 pub fn new(stage: &str, ctx: &Ctx, title: Option<&str>, slug: Option<&str>) -> Res {
     let artifact = artifact(stage);
+    let mut config_note = None;
     let (feature, title, author) = if stage == "plan" {
         let title = title.unwrap_or("");
-        (create_feature(ctx, title)?, title.to_owned(), Some(project::author(ctx)))
+        let (feature, note) = create_feature(ctx, title)?;
+        config_note = note;
+        (feature, title.to_owned(), Some(project::author(ctx)))
     } else {
         let feature = gated(ctx, slug, prerequisite(stage))?;
         refuse_existing(ctx, stage, &feature)?;
@@ -115,8 +119,11 @@ pub fn new(stage: &str, ctx: &Ctx, title: Option<&str>, slug: Option<&str>) -> R
     let path = feature.join(artifact);
     project::write_text(&path, &a::render(&ctx.templates().join(artifact), &fields)?)?;
     let mut out = verdict(json!({"ok": true, "slug": name(&feature), "path": path, "next": format!("fill every section of {artifact}, then `{stage} check`")}));
+    if let Some(note) = config_note {
+        out.insert("config".into(), note);
+    }
     if stage == "plan" {
-        out.insert("knowledge".into(), Value::Object(knowledge::brief(project::attempt(|| knowledge::bootstrap(ctx, false, true)))));
+        out.insert("knowledge".into(), Value::Object(knowledge::brief(project::attempt(|| knowledge::bootstrap(ctx, false, true, false)))));
     }
     Ok(out)
 }

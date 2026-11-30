@@ -5,6 +5,7 @@ lint = ""                   # optional; `build green` and `build simplify` run i
 typecheck = ""              # optional, e.g. "cargo check" or "tsc --noEmit"; `build green` runs it after the tests pass
 build = ""                  # optional
 test_one = ""               # optional: one test, with {selector}, e.g. "pytest -q {selector}"; `build red|green <step> --only <selector>` runs it
+timeout = 300               # seconds any of these may run (0 = no limit); test (and test_one) runs in its own process group, killed when it ends
 
 [build]
 require_tdd = true          # `test run` refuses unless every numbered plan.md step has a recorded red->green cycle
@@ -31,6 +32,7 @@ paths = [".sdlc.toml", ".claude/settings.local.json"]   # committed alongside th
 
 [evals]
 threshold = 1.0             # minimum pass rate for `test evals`
+timeout = 900               # seconds one `claude -p` eval may run (0 = no limit)
 
 [maintain]
 metrics = "sdlc/metrics.jsonl"   # {"metric": str, "value": float, "ts": str} per line
