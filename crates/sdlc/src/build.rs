@@ -142,7 +142,7 @@ pub fn cycles(log: &[Value]) -> usize {
 /// What an approval pins: plan.md's files and its numbered steps.
 pub fn plan_state(feature: &Path) -> Res<Value> {
     let text = project::read_text(&feature.join("plan.md"))?;
-    let files = a::list_items(&a::section(&text, "Files that change").unwrap_or_default());
+    let files = a::paths(&a::section(&text, "Files that change").unwrap_or_default());
     let steps: Map<String, Value> =
         a::numbered(&a::section(&text, "Order of work").unwrap_or_default()).into_iter().map(|(n, t)| (n.to_string(), t.into())).collect();
     Ok(json!({"files": files, "steps": steps}))
@@ -269,7 +269,7 @@ pub fn untouched(ctx: &Ctx, feature: &Path) -> Res<Vec<String>> {
     }
     let mut touched: BTreeSet<String> = diff.stdout.lines().map(str::to_owned).collect();
     touched.extend(project::changed_files(ctx, &[]));
-    Ok(planned_files(feature)?.into_iter().filter(|f| !touched.contains(f)).collect())
+    Ok(planned_files(feature)?.into_iter().filter(|f| !touched.iter().any(|t| a::same_path(t, f))).collect())
 }
 
 /// `[commands] test_one` rendered for `selector` (shell-quoted), or None when either is missing.
@@ -420,7 +420,7 @@ pub fn planned_files(feature: &Path) -> Res<Vec<String>> {
     if !plan.exists() {
         return Ok(vec![]);
     }
-    Ok(a::list_items(&a::section(&project::read_text(&plan)?, "Files that change").unwrap_or_default()))
+    Ok(a::paths(&a::section(&project::read_text(&plan)?, "Files that change").unwrap_or_default()))
 }
 
 /// Files the plan never lists: the SDLC home (wherever SDLC_HOME puts it) and the fixed SDLC_OWNED names.
@@ -428,9 +428,14 @@ pub fn is_sdlc_owned(ctx: &Ctx, rel: &str) -> bool {
     project::home_rel(ctx).is_some_and(|home| rel.starts_with(&format!("{home}/"))) || SDLC_OWNED.iter().any(|p| rel.starts_with(p))
 }
 
+/// `rel` is one of the planned files (`a::same_path`).
+pub fn is_planned(planned: &[String], rel: &str) -> bool {
+    planned.iter().any(|p| a::same_path(p, rel))
+}
+
 pub fn sync(ctx: &Ctx, feature: &Path) -> Res {
     let planned = planned_files(feature)?;
-    let unplanned: Vec<String> = project::changed_files(ctx, &[]).into_iter().filter(|f| !planned.contains(f) && !is_sdlc_owned(ctx, f)).collect();
+    let unplanned: Vec<String> = project::changed_files(ctx, &[]).into_iter().filter(|f| !is_planned(&planned, f) && !is_sdlc_owned(ctx, f)).collect();
     if !unplanned.is_empty() {
         return fail_with("changed files not listed in plan.md; add them in the same commit", json!({"unplanned": unplanned, "planned": planned}));
     }

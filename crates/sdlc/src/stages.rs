@@ -153,6 +153,10 @@ pub fn trace(stage: &str, feature: &Path, text: &str) -> Res<Vec<String>> {
     }
     let order = a::section(text, "Order of work").unwrap_or_default();
     let mut problems = vec![];
+    let bad: Vec<String> = a::paths(&a::section(text, "Files that change").unwrap_or_default()).into_iter().filter(|p| a::malformed(p)).collect();
+    if !bad.is_empty() {
+        problems.push(format!("Files that change has malformed paths: {}; list one repo-relative path per line, notes in parentheses", bad.join(", ")));
+    }
     if a::numbered(&order).is_empty() {
         problems.push("Order of work must be numbered steps (`1. ...`): `build red|green <n>` records each one".to_owned());
     }

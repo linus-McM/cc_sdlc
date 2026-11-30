@@ -508,7 +508,7 @@ pub fn post_edit(payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
     let Some(feature) = active_feature(ctx) else { return Ok(None) };
     let mut notes: Vec<(String, String)> = vec![];
     let planned = build::planned_files(&feature)?;
-    if !planned.is_empty() && !planned.contains(&rel) && !ready_to_deploy(ctx, &feature)? {
+    if !planned.is_empty() && !build::is_planned(&planned, &rel) && !ready_to_deploy(ctx, &feature)? {
         let name = project::file_name(&feature);
         notes.push(("plan".into(), format!("{rel} is not listed in {name}/plan.md 'Files that change'; update plan.md in the same commit")));
     }
