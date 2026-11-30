@@ -33,9 +33,14 @@ static SOME_FAILING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?im)(?:^|\
 /// Exit codes of a shell that never ran the tests: timeout, not executable, not found.
 const WRONG_EXITS: &[(i64, &str)] = &[(124, "timed out"), (126, "not executable"), (127, "command not found")];
 
+/// Seconds a `[commands]` line may run unless `[commands] timeout` says otherwise.
+pub const COMMAND_TIMEOUT: u64 = 1800;
+
 /// A configured shell command's outcome: the command, its exit and the last 20 lines of its output.
 pub fn run_cmd(ctx: &Ctx, cmd: &str) -> Verdict {
-    let out = project::run_shell(ctx, cmd, Opts::default());
+    let limit = project::config(ctx).ok().and_then(|c| project::get(&c, &["commands", "timeout"]).cloned());
+    let timeout = project::timeout_of(limit.as_ref(), COMMAND_TIMEOUT);
+    let out = project::run_shell(ctx, cmd, Opts { timeout, group: true, ..Opts::default() });
     let both = format!("{}{}", out.stdout, out.stderr);
     let lines: Vec<&str> = both.trim().lines().collect();
     let tail = lines[lines.len().saturating_sub(20)..].join("\n");

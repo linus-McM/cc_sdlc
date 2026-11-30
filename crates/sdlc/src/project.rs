@@ -281,12 +281,38 @@ pub struct Output {
     pub stderr: String,
 }
 
-/// Options for `run_cmd`: extra env, a timeout, stdin text.
-#[derive(Debug, Clone, Default)]
+/// The bound on an external call unless the caller names another: a hung tool never holds a verdict.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Installs, downloads, pack builds, document renders and commits that run the project's own hooks.
+pub const LONG_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Options for `run_cmd`: extra env, a timeout (DEFAULT_TIMEOUT unless set; None waits for ever), stdin text, and
+/// whether the child runs in its own process group, which is killed when the child exits or times out.
+#[derive(Debug, Clone)]
 pub struct Opts<'a> {
     pub env: &'a [(&'a str, &'a str)],
     pub timeout: Option<Duration>,
     pub input: Option<&'a str>,
+    pub group: bool,
+}
+
+impl Default for Opts<'_> {
+    fn default() -> Self {
+        Self { env: &[], timeout: Some(DEFAULT_TIMEOUT), input: None, group: false }
+    }
+}
+
+impl Opts<'_> {
+    /// The defaults with LONG_TIMEOUT.
+    pub fn long() -> Self {
+        Self { timeout: Some(LONG_TIMEOUT), ..Self::default() }
+    }
+}
+
+/// A timeout in seconds from config: 0 (or less) is none, a missing value is `default`.
+pub fn timeout_of(value: Option<&Value>, default: u64) -> Option<Duration> {
+    let secs = value.and_then(Value::as_f64).unwrap_or(default as f64);
+    (secs > 0.0).then(|| Duration::from_secs_f64(secs))
 }
 
 /// Run an external tool without a shell; never fails on a non-zero exit. A timeout is exit 124 with the reason in stderr.
@@ -302,6 +328,10 @@ pub fn run_shell(ctx: &Ctx, line: &str, opts: Opts) -> Output {
 }
 
 fn spawn(mut cmd: Command, name: &str, opts: Opts) -> Output {
+    if opts.group {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     cmd.stdin(if opts.input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(child) => child,
@@ -334,6 +364,9 @@ fn spawn(mut cmd: Command, name: &str, opts: Opts) -> Output {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if deadline.is_some_and(|d| Instant::now() >= d) => {
+                if opts.group {
+                    kill_group(child.id());
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
@@ -342,6 +375,10 @@ fn spawn(mut cmd: Command, name: &str, opts: Opts) -> Output {
             Err(_) => break None,
         }
     };
+    if opts.group {
+        // Whatever the command left running (a dev server, a watcher) goes with it, and lets go of the pipes.
+        kill_group(child.id());
+    }
     // A process the child started can hold the pipes open after the child exits; the deadline bounds the reads too.
     let drain = |rx: std::sync::mpsc::Receiver<String>| match deadline {
         Some(d) => rx.recv_timeout(d.saturating_duration_since(Instant::now())).ok(),
@@ -352,6 +389,16 @@ fn spawn(mut cmd: Command, name: &str, opts: Opts) -> Output {
     match (status, stdout, stderr) {
         (Some(status), Some(stdout), Some(stderr)) => Output { code: status.code().unwrap_or(-1), stdout, stderr },
         (_, stdout, _) => Output { code: 124, stdout: stdout.unwrap_or_default(), stderr: timed_out() },
+    }
+}
+
+/// SIGKILL to every process in the group `pgid` leads: a child spawned with `process_group(0)` and what it started.
+fn kill_group(pgid: u32) {
+    if let Ok(pgid) = i32::try_from(pgid) {
+        // SAFETY: kill(2) with a negative pid signals a process group; it reads and writes no memory of ours.
+        unsafe {
+            libc::kill(-pgid, libc::SIGKILL);
+        }
     }
 }
 

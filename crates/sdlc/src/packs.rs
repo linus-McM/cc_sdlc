@@ -490,7 +490,7 @@ fn run_repomix(ctx: &Ctx, files: &[String], out: &Path, compress: bool) -> Res<i
         argv.push("--compress");
     }
     let input = files.join("\n") + "\n";
-    let result = project::run_cmd(ctx, &argv, Opts { env: &[("NO_COLOR", "1")], input: Some(&input), ..Opts::default() });
+    let result = project::run_cmd(ctx, &argv, Opts { env: &[("NO_COLOR", "1")], input: Some(&input), ..Opts::long() });
     if result.code != 0 {
         let err = project::tail(result.stderr.trim(), 300);
         return fail_with(format!("repomix exited {}; no pack written", result.code), json!({"stderr": err}));

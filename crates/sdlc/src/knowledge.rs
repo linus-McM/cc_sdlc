@@ -350,7 +350,7 @@ pub type Step<T> = Result<T, Stop>;
 
 /// Run an install command; Failed with its stderr tail when it exits non-zero or `ok()` is false afterwards.
 pub fn ran(ctx: &Ctx, argv: &[&str], ok: impl Fn() -> bool) -> Step<String> {
-    let out = project::run_cmd(ctx, argv, Opts::default());
+    let out = project::run_cmd(ctx, argv, Opts::long());
     if out.code != 0 || !ok() {
         let err = out.stderr.trim();
         let tail = project::tail(err, 200);

@@ -253,7 +253,7 @@ pub fn render(ctx: &Ctx, owner: &Path, stage: &str) -> Res {
     let script = skill_dir(ctx).join("bin").join("archify.mjs").to_string_lossy().into_owned();
     let (spec_s, html_s) = (spec.to_string_lossy().into_owned(), html.to_string_lossy().into_owned());
     let argv = ["node", script.as_str(), "deliver", kind.as_str(), spec_s.as_str(), html_s.as_str(), "--quality", quality.as_str(), "--json"];
-    let out = project::run_cmd(ctx, &argv, Opts { env: NO_NETWORK, ..Opts::default() });
+    let out = project::run_cmd(ctx, &argv, Opts { env: NO_NETWORK, ..Opts::long() });
     let receipt = if out.code == 0 { receipt_of(&out.stdout) } else { None };
     let Some(receipt) = receipt else {
         let text = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };

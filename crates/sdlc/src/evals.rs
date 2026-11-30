@@ -5,6 +5,9 @@ use crate::{build, pyjson};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
+/// Seconds one `claude -p` eval may run unless `[evals] timeout` says otherwise.
+pub const AGENT_TIMEOUT: u64 = 900;
+
 pub fn run_eval(ctx: &Ctx, path: &Path) -> Res<Value> {
     let spec = project::read_json(path, json!({}))?;
     let bin = ctx.env.nonempty("SDLC_CLAUDE_BIN").unwrap_or("claude").to_owned();
@@ -15,7 +18,8 @@ pub fn run_eval(ctx: &Ctx, path: &Path) -> Res<Value> {
         argv.extend(["--allowedTools".into(), tools.join(",")]);
     }
     let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let agent = project::run_cmd(ctx, &refs, Opts::default());
+    let timeout = project::timeout_of(project::get(&project::config(ctx)?, &["evals", "timeout"]), AGENT_TIMEOUT);
+    let agent = project::run_cmd(ctx, &refs, Opts { timeout, ..Opts::default() });
     let checks: Vec<Verdict> = spec["checks"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|c| build::run_cmd(ctx, c)).collect();
     let passed = agent.code == 0 && checks.iter().all(|c| c["exit"] == 0);
     let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();

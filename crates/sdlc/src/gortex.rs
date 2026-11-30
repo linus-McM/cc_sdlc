@@ -15,6 +15,8 @@ pub const SUMS: &str = "GORTEX_SHA256SUMS";
 pub const RELEASES: &str = "https://github.com/zzet/gortex/releases/download";
 pub const HOOK_MODES: &[&str] = &["deny", "enrich", "consult-unlock", "nudge"];
 const DISABLED: &str = "gortex disabled";
+/// curl's `--max-time` for the release download, inside the call's LONG_TIMEOUT.
+const CURL_MAX_TIME: &str = "280";
 const NO_BINARY: &str = "gortex binary missing";
 const WORKTREE_TRACK: &str = "linked worktree: Gortex serves it through its primary checkout; run `sdlc knowledge bootstrap` there";
 
@@ -156,7 +158,7 @@ pub fn install_binary(ctx: &Ctx, _: &Value) -> Step<String> {
 
 fn fetch_and_check(ctx: &Ctx, url: &str, to: &Path, sha: &str) -> Step<()> {
     let path = to.to_string_lossy();
-    let out = project::run_cmd(ctx, &["curl", "-fsSL", "--retry", "2", "-o", &path, url], Opts::default());
+    let out = project::run_cmd(ctx, &["curl", "-fsSL", "--retry", "2", "--max-time", CURL_MAX_TIME, "-o", &path, url], Opts::long());
     if out.code != 0 {
         return Err(Stop::Failed(format!("download of {url} failed: {}", project::tail(out.stderr.trim(), 200))));
     }
@@ -169,7 +171,7 @@ fn fetch_and_check(ctx: &Ctx, url: &str, to: &Path, sha: &str) -> Step<()> {
 }
 
 fn extract(ctx: &Ctx, tarball: &Path, dir: &Path) -> Step<()> {
-    let out = project::run_cmd(ctx, &["tar", "-xzf", &tarball.to_string_lossy(), "-C", &dir.to_string_lossy(), "gortex"], Opts::default());
+    let out = project::run_cmd(ctx, &["tar", "-xzf", &tarball.to_string_lossy(), "-C", &dir.to_string_lossy(), "gortex"], Opts::long());
     if out.code != 0 {
         return Err(Stop::Failed(format!("cannot unpack {}: {}", tarball.display(), project::tail(out.stderr.trim(), 200))));
     }
