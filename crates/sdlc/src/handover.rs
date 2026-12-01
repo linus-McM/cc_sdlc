@@ -17,7 +17,7 @@ const OPEN_ITEMS: &[(&str, &[&str])] = &[("spec.md", &["Concerns"]), ("review.md
 const MAX_ITEMS: usize = 8;
 
 pub fn enabled(ctx: &Ctx) -> Res<bool> {
-    Ok(project::truthy(project::get(&project::config(ctx)?, &["checkpoint", "handover"])))
+    Ok(project::truthy(project::get(&*project::config(ctx)?, &["checkpoint", "handover"])))
 }
 
 /// Filled, non-"none" lines from spec.md Concerns and the review.md findings sections.

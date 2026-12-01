@@ -110,11 +110,11 @@ fn fix_locked(ctx: &Ctx) -> bool {
 }
 
 /// The config, else the defaults plus a warning: an unreadable .sdlc.toml never switches the built-in guards off.
-fn config_or_defaults(ctx: &Ctx) -> (Value, Option<String>) {
+fn config_or_defaults(ctx: &Ctx) -> (std::sync::Arc<Value>, Option<String>) {
     match project::config(ctx) {
         Ok(conf) => (conf, None),
         Err(b) => (
-            project::defaults(),
+            std::sync::Arc::new(project::defaults()),
             Some(format!("sdlc: {b}; the built-in guards still apply, but build.protected_paths and test_globs fall back to the defaults until it is fixed")),
         ),
     }

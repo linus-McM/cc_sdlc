@@ -181,11 +181,13 @@ pub fn parse_toml(text: &str, name: &str) -> Res<Value> {
 static DEFAULTS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| parse_toml(DEFAULT_CONFIG, "DEFAULT_CONFIG").expect("DEFAULT_CONFIG is valid TOML"));
 /// A config file version: its path, mtime and size.
 type ConfigKey = (PathBuf, Option<SystemTime>, u64);
-/// Parsed configs by file version: a hook reads the config many times per call, the file once.
-static CONFIGS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<ConfigKey, Value>>> = std::sync::LazyLock::new(Default::default);
+/// Parsed configs by file version: a hook reads the config many times per call, the file once, and every read shares
+/// the one parsed value.
+static CONFIGS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<ConfigKey, std::sync::Arc<Value>>>> = std::sync::LazyLock::new(Default::default);
 
-/// DEFAULT_CONFIG deep-merged with .sdlc.toml, so every key is always present; parsed once per file version.
-pub fn config(ctx: &Ctx) -> Res<Value> {
+/// DEFAULT_CONFIG deep-merged with .sdlc.toml, so every key is always present; parsed once per file version and shared
+/// (no deep clone per call).
+pub fn config(ctx: &Ctx) -> Res<std::sync::Arc<Value>> {
     let path = ctx.root.join(CONFIG_NAME);
     let meta = fs::metadata(&path).ok();
     let key = (path.clone(), meta.as_ref().and_then(|m| m.modified().ok()), meta.as_ref().map_or(0, std::fs::Metadata::len));
@@ -196,7 +198,7 @@ pub fn config(ctx: &Ctx) -> Res<Value> {
         Some(text) => parse_toml(&text, CONFIG_NAME)?,
         None => json!({}),
     };
-    let merged = merge(&DEFAULTS, &user);
+    let merged = std::sync::Arc::new(merge(&DEFAULTS, &user));
     if let Ok(mut cache) = CONFIGS.lock() {
         cache.insert(key, merged.clone());
     }
@@ -850,7 +852,7 @@ pub const OFF_SWITCHES: &[&str] =
 
 /// A layer is on unless its `SDLC_<NAME>=off` switch is set or its config key (`[section] key`) is false.
 pub fn layer_on(ctx: &Ctx, switch: &str, key: &[&str]) -> Res<bool> {
-    Ok(!ctx.env.off(switch) && truthy(get(&config(ctx)?, key)))
+    Ok(!ctx.env.off(switch) && truthy(get(&*config(ctx)?, key)))
 }
 
 /// The last `n` characters of `text`.

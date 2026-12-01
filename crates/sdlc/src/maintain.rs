@@ -81,7 +81,7 @@ pub fn bands(ctx: &Ctx) -> Res<Map<String, Value>> {
 
 /// Readings per metric, in the order each metric first appears; a row without a finite numeric value is skipped.
 pub fn readings(ctx: &Ctx, metric: Option<&str>) -> Res<Vec<(String, Vec<f64>)>> {
-    let path = ctx.root.join(project::s(&project::config(ctx)?, &["maintain", "metrics"]));
+    let path = ctx.root.join(project::s(&*project::config(ctx)?, &["maintain", "metrics"]));
     let mut out: Vec<(String, Vec<f64>)> = vec![];
     for row in project::read_jsonl(&path)? {
         let name = row["metric"].as_str().unwrap_or("").to_owned();
@@ -185,7 +185,7 @@ pub fn ingest(ctx: &Ctx, metric: Option<&str>, value: Option<f64>) -> Res {
     let Some(value) = value.filter(|v| v.is_finite()) else {
         return fail(format!("maintain ingest needs a finite --value for {metric}"));
     };
-    let path = ctx.root.join(project::s(&project::config(ctx)?, &["maintain", "metrics"]));
+    let path = ctx.root.join(project::s(&*project::config(ctx)?, &["maintain", "metrics"]));
     project::append_jsonl(&path, &json!({"metric": metric, "value": value, "ts": project::today()}))?;
     Ok(verdict(json!({"ok": true, "metric": metric, "value": value})))
 }

@@ -234,7 +234,7 @@ pub fn next_for(ctx: &Ctx, feature: &Path, state: &Verdict) -> Res<String> {
         }
     }
     let log = project::read_jsonl(&feature.join("tdd.jsonl"))?;
-    let tdd = project::truthy(project::get(&project::config(ctx)?, &["build", "require_tdd"]));
+    let tdd = project::truthy(project::get(&*project::config(ctx)?, &["build", "require_tdd"]));
     if tdd && !build::missing_steps(feature, &log)?.is_empty() {
         return Ok("/sdlc:build".to_owned());
     }

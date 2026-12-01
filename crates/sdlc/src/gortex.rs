@@ -73,7 +73,7 @@ pub fn enabled(ctx: &Ctx) -> Res<bool> {
 }
 
 fn conf(ctx: &Ctx) -> Res<Value> {
-    Ok(project::get(&project::config(ctx)?, &["gortex"]).cloned().unwrap_or_default())
+    Ok(project::get(&*project::config(ctx)?, &["gortex"]).cloned().unwrap_or_default())
 }
 
 /// The release asset for this host, `gortex_<os>_<arch>.tar.gz`; None where Gortex ships no tarball.
@@ -485,7 +485,7 @@ pub fn facts(ctx: &Ctx, slug: Option<&str>, stage: Option<&str>) -> Res {
         return Ok(project::verdict(json!({"ok": true, "skipped": why})));
     };
     let feature = project::feature(ctx, slug)?;
-    let base = project::s(&project::config(ctx)?, &["knowledge", "pack_base"]).to_owned();
+    let base = project::s(&*project::config(ctx)?, &["knowledge", "pack_base"]).to_owned();
     let mut facts = serde_json::Map::new();
     if matches!(stage, "plan" | "design" | "build") {
         let (seeds, _) = crate::packs::seeds(ctx, &feature, stage, None)?;

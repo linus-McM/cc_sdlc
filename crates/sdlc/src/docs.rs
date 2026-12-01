@@ -44,7 +44,7 @@ pub fn enabled(ctx: &Ctx) -> Res<bool> {
 
 /// The [docs] table; `dir` is validated here because it becomes a path under the feature directory.
 pub fn cfg(ctx: &Ctx) -> Res<Value> {
-    let conf = project::get(&project::config(ctx)?, &["docs"]).cloned().unwrap_or_default();
+    let conf = project::get(&*project::config(ctx)?, &["docs"]).cloned().unwrap_or_default();
     let folder = match &conf["dir"] {
         Value::String(s) => s.clone(),
         other => other.to_string(),

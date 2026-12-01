@@ -27,7 +27,7 @@ pub fn pending(ctx: &Ctx) -> Res<Vec<String>> {
     if let (true, Ok(bundle)) = (knowledge::enabled(ctx)?, knowledge::bundle_dir(ctx)) {
         paths.push(project::rel(ctx, &bundle));
     }
-    paths.extend(project::strings(project::get(&project::config(ctx)?, &["checkpoint", "paths"])));
+    paths.extend(project::strings(project::get(&*project::config(ctx)?, &["checkpoint", "paths"])));
     changed_under(ctx, &paths)
 }
 

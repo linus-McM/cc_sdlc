@@ -116,7 +116,7 @@ pub fn run(ctx: &Ctx, feature: &Path) -> Res {
 
 /// The review base: `[knowledge] pack_base` (the branch the review diffs against).
 pub fn base(ctx: &Ctx) -> Res<String> {
-    Ok(project::s(&project::config(ctx)?, &["knowledge", "pack_base"]).to_owned())
+    Ok(project::s(&*project::config(ctx)?, &["knowledge", "pack_base"]).to_owned())
 }
 
 fn resolves(ctx: &Ctx, rev: &str) -> bool {
@@ -228,7 +228,7 @@ pub fn builtin_missing(ctx: &Ctx, review_md: &str) -> Res<Vec<String>> {
 /// The `[test] builtin_review` skills the gate asks for: a `gortex-*` one only while Gortex is on.
 pub fn builtin_names(ctx: &Ctx) -> Res<Vec<String>> {
     let gortex = crate::gortex::enabled(ctx)?;
-    Ok(project::strings(project::get(&project::config(ctx)?, &["test", "builtin_review"]))
+    Ok(project::strings(project::get(&*project::config(ctx)?, &["test", "builtin_review"]))
         .into_iter()
         .filter(|n| gortex || !n.starts_with("gortex-"))
         .collect())

@@ -109,7 +109,7 @@ fn plan_seeds(feature: &Path) -> Vec<String> {
 
 /// Files the test pack seeds from and must cover: the branch diff against `[knowledge] pack_base`.
 pub fn review_changes(ctx: &Ctx) -> Res<Vec<String>> {
-    let base = project::s(&project::config(ctx)?, &["knowledge", "pack_base"]).to_owned();
+    let base = project::s(&*project::config(ctx)?, &["knowledge", "pack_base"]).to_owned();
     Ok(changed_since(ctx, &format!("{base}...HEAD")))
 }
 

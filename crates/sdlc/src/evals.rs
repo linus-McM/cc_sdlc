@@ -18,7 +18,7 @@ pub fn run_eval(ctx: &Ctx, path: &Path) -> Res<Value> {
         argv.extend(["--allowedTools".into(), tools.join(",")]);
     }
     let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let timeout = project::timeout_of(project::get(&project::config(ctx)?, &["evals", "timeout"]), AGENT_TIMEOUT);
+    let timeout = project::timeout_of(project::get(&*project::config(ctx)?, &["evals", "timeout"]), AGENT_TIMEOUT);
     let agent = project::run_cmd(ctx, &refs, Opts { timeout, ..Opts::default() });
     let checks: Vec<Verdict> = spec["checks"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|c| build::run_cmd(ctx, c)).collect();
     let passed = agent.code == 0 && checks.iter().all(|c| c["exit"] == 0);
@@ -51,7 +51,7 @@ pub fn run(ctx: &Ctx) -> Res {
     }
     let results: Vec<Value> = suite.iter().map(|e| run_eval(ctx, e)).collect::<Res<_>>()?;
     let rate = results.iter().filter(|r| r["passed"] == true).count() as f64 / results.len() as f64;
-    let threshold = project::get(&project::config(ctx)?, &["evals", "threshold"]).cloned().unwrap_or(json!(1.0));
+    let threshold = project::get(&*project::config(ctx)?, &["evals", "threshold"]).cloned().unwrap_or(json!(1.0));
     let mut report = verdict(json!({"pass_rate": rate, "threshold": threshold, "results": results, "ts": project::today()}));
     project::write_json(&project::home(ctx).join("evals-report.json"), &Value::Object(report.clone()))?;
     if let Some(old) = legacy(ctx) {
