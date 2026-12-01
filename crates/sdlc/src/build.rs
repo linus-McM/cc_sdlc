@@ -89,6 +89,17 @@ pub fn completed(log: &[Value]) -> Vec<String> {
     done
 }
 
+thread_local! {
+    static PLAN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread read and parsed a plan.md since the last call, which resets the count. Tests use it to
+/// hold a gate to one parse per call.
+#[doc(hidden)]
+pub fn take_plan_reads() -> usize {
+    PLAN_READS.with(|n| n.replace(0))
+}
+
 /// plan.md parsed once: its "Files that change" paths and its numbered "Order of work" steps, both in document order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plan {
@@ -114,7 +125,8 @@ impl Plan {
     }
 
     /// The feature's plan.md; a missing file is an error.
-    fn read(feature: &Path) -> Res<Self> {
+    pub fn read(feature: &Path) -> Res<Self> {
+        PLAN_READS.with(|n| n.set(n.get() + 1));
         Ok(Self::parse(&project::read_text(&feature.join("plan.md"))?))
     }
 
@@ -284,8 +296,16 @@ fn strings(v: &Value) -> BTreeSet<String> {
 
 /// How plan.md differs now from the plan the user approved; empty when it does not, or when nothing was approved.
 pub fn deviations(feature: &Path) -> Res<Verdict> {
+    if approved(feature)?.is_none() {
+        return Ok(Verdict::new());
+    }
+    deviations_in(feature, &Plan::read(feature)?)
+}
+
+/// `deviations` against an already parsed `plan`.
+pub fn deviations_in(feature: &Path, plan: &Plan) -> Res<Verdict> {
     let Some(approved) = approved(feature)? else { return Ok(Verdict::new()) };
-    let now = plan_state(feature)?;
+    let now = plan.state();
     let (now_files, then_files) = (strings(&now["files"]), strings(&approved["files"]));
     let empty = Map::new();
     let (now_steps, then_steps) = (now["steps"].as_object().unwrap_or(&empty), approved["steps"].as_object().unwrap_or(&empty));
@@ -311,6 +331,14 @@ pub fn missing_steps(feature: &Path, log: &[Value]) -> Res<Vec<String>> {
 /// Planned files the build never changed since the approval's base commit; empty when there is no approval. A base git
 /// cannot diff against (a rebase dropped it) is a refusal: re-accepting pins HEAD as the new base.
 pub fn untouched(ctx: &Ctx, feature: &Path) -> Res<Vec<String>> {
+    if approved(feature)?.is_none() {
+        return Ok(vec![]);
+    }
+    untouched_in(ctx, feature, &Plan::load(feature)?)
+}
+
+/// `untouched` against an already parsed `plan`.
+pub fn untouched_in(ctx: &Ctx, feature: &Path, plan: &Plan) -> Res<Vec<String>> {
     let Some(approved) = approved(feature)? else { return Ok(vec![]) };
     let base = approved["base"].as_str().unwrap_or("");
     let diff = project::run_git(ctx, &["diff", "--name-only", "--relative", base, "--"]);
@@ -323,7 +351,7 @@ pub fn untouched(ctx: &Ctx, feature: &Path) -> Res<Vec<String>> {
     }
     let mut touched: BTreeSet<String> = diff.stdout.lines().map(str::to_owned).collect();
     touched.extend(project::changed_files(ctx, &[]));
-    Ok(planned_files(feature)?.into_iter().filter(|f| !touched.iter().any(|t| a::same_path(t, f))).collect())
+    Ok(plan.files.iter().filter(|f| !touched.iter().any(|t| a::same_path(t, f))).cloned().collect())
 }
 
 /// `[commands] test_one` rendered for `selector` (shell-quoted), or None when either is missing.

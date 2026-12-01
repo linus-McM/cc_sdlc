@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use xtask::{EVENTS, LINE_EVENTS, Report, Runner, Runtime, SH_FLOOR, bench, over_target, parity, repo_root, saving, slower, table, walk};
+use xtask::{EVENTS, LINE_EVENTS, Report, Runner, Runtime, SH_FLOOR, bench, failures, parity, repo_root, saving, table, walk};
 
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
@@ -45,12 +45,11 @@ fn bench_hooks(args: &[String]) -> Result<bool, String> {
     if let Some(line) = saving(&report) {
         println!("{line}");
     }
-    let mut worse = baseline.map(|b| slower(&b, &report)).unwrap_or_default();
-    worse.extend(over_target(&report));
-    for line in &worse {
-        eprintln!("slower than the baseline: {line}");
+    let failed = failures(baseline.as_ref(), &report);
+    for line in &failed {
+        eprintln!("{line}");
     }
-    Ok(worse.is_empty())
+    Ok(failed.is_empty())
 }
 
 /// Walk two binaries (`--left` and `--right`, e.g. the last release and this build) through every stage and print every

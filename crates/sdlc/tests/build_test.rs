@@ -489,3 +489,15 @@ fn a_skipped_claude_code_review_does_not_count() {
         assert_eq!(repo.run(&["test", "review"])["ok"], true, "{line}");
     }
 }
+
+#[test]
+/// The `test run` gate reads and parses plan.md once and hands that one `Plan` to the step, file and deviation checks.
+fn test_run_parses_plan_md_once() {
+    let repo = Repo::new();
+    repo.accepted_plan();
+    repo.cycle("1");
+    repo.build_out();
+    sdlc::build::take_plan_reads();
+    assert_eq!(repo.run(&["test", "run"])["ok"], true);
+    assert_eq!(sdlc::build::take_plan_reads(), 1);
+}

@@ -260,6 +260,14 @@ pub fn slower(baseline: &Report, current: &Report) -> Vec<String> {
         .collect()
 }
 
+/// Why the bench fails, each line labeled with its kind: events slower than `baseline` (when given), then a
+/// [`over_target`] miss.
+pub fn failures(baseline: Option<&Report>, current: &Report) -> Vec<String> {
+    let mut out: Vec<String> = baseline.map(|b| slower(b, current)).unwrap_or_default().into_iter().map(|l| format!("slower than the baseline: {l}")).collect();
+    out.extend(over_target(current).map(|l| format!("over the target: {l}")));
+    out
+}
+
 pub fn table(baseline: Option<&Report>, current: &Report) -> String {
     let mut out = String::from("| event | baseline median ms | current median ms |\n|---|---|---|\n");
     for (event, now) in &current.medians {

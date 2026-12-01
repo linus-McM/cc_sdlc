@@ -127,3 +127,15 @@ fn verifying_line_times_the_old_tool_use_line() {
     assert_eq!(xtask::saving(&both).as_deref(), Some("line:pre-edit 5.0 ms against verify-line:pre-edit 11.5 ms: 6.5 ms saved per tool call"));
     assert_eq!(xtask::saving(&report), None);
 }
+
+/// A target miss is reported as one, not as a baseline regression, and needs no baseline.
+#[test]
+fn failures_label_baseline_regressions_and_target_misses_apart() {
+    let slow = Report { runs: 5, medians: [("line:pre-edit".to_owned(), 4.2), ("pre-edit".to_owned(), 3.0)].into() };
+    assert_eq!(xtask::failures(None, &slow), ["over the target: line:pre-edit: 4.2 ms (4.2 ms over the sh floor), target < 4.0 ms"]);
+    let base = Report { runs: 5, medians: [("pre-edit".to_owned(), 2.0)].into() };
+    assert_eq!(
+        xtask::failures(Some(&base), &slow),
+        ["slower than the baseline: pre-edit: 3.0 ms > 2.0 ms", "over the target: line:pre-edit: 4.2 ms (4.2 ms over the sh floor), target < 4.0 ms"]
+    );
+}

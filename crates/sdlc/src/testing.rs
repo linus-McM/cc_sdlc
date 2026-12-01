@@ -58,6 +58,8 @@ pub fn run(ctx: &Ctx, feature: &Path) -> Res {
         return fail("[commands] test is empty, so nothing would be tested; set [commands] test in .sdlc.toml");
     }
     build::require_untampered(feature)?;
+    // An untampered approval pinned plan.md, so it exists: parse it once for every check below.
+    let plan = build::Plan::read(feature)?;
     let log = project::read_jsonl(&feature.join("tdd.jsonl"))?;
     let n_cycles = build::cycles(&log);
     let require_tdd = project::truthy(project::get(&cfg, &["build", "require_tdd"]));
@@ -65,7 +67,7 @@ pub fn run(ctx: &Ctx, feature: &Path) -> Res {
         return fail("no red->green cycle recorded; run `build red <step>` before implementing");
     }
     if require_tdd {
-        let missing = build::missing_steps(feature, &log)?;
+        let missing = plan.missing(&log);
         if !missing.is_empty() {
             return fail_with(
                 format!(
@@ -76,11 +78,11 @@ pub fn run(ctx: &Ctx, feature: &Path) -> Res {
             );
         }
     }
-    let untouched = build::untouched(ctx, feature)?;
+    let untouched = build::untouched_in(ctx, feature, &plan)?;
     if !untouched.is_empty() {
         return fail_with("plan.md lists files the build never changed; change them, or take them out of 'Files that change'", json!({"untouched": untouched}));
     }
-    let deviations = build::deviations(feature)?;
+    let deviations = build::deviations_in(feature, &plan)?;
     if build::simplify_required(ctx)? && !build::simplified(&log) {
         return fail_with(
             "/simplify has not run since the last green step; run `/simplify` over the branch diff, then `sdlc build simplify`",
