@@ -1102,3 +1102,35 @@ fn modules_hubs_documents_gortex_and_the_pointer_are_opt_in() {
     assert!(names.iter().any(|n| n.starts_with("modules/") && !n.ends_with("index.md")), "{names:?}");
     assert!(names.iter().any(|n| n.starts_with("hubs/") && !n.ends_with("index.md")), "{names:?}");
 }
+
+#[test]
+fn refresh_refuses_an_unreadable_lessons_md_instead_of_dropping_its_lessons() {
+    let (repo, _tools) = refreshed();
+    std::fs::write(repo.path("sdlc/lessons.md"), [0xff, 0xfe, 0x00, 0x80]).unwrap();
+    let out = repo.run(&["knowledge", "refresh"]);
+    assert_eq!(out["ok"], false, "{out}");
+    assert!(out["reason"].as_str().unwrap().contains("lessons.md"), "{out}");
+}
+
+/// The bootstrap step providers (and `step.rs`, their shared types) never import `knowledge`, which lists their steps:
+/// the knowledge layer's switch and paths they need live in the leaf module `layer.rs`.
+#[test]
+fn step_providers_never_import_knowledge() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![src.join("docs.rs"), src.join("step.rs"), src.join("layer.rs")];
+    for dir in ["gortex", "packs"] {
+        files.extend(std::fs::read_dir(src.join(dir)).unwrap().flatten().map(|e| e.path()));
+    }
+    let word = regex::Regex::new(r"\bknowledge\b").unwrap();
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        for (n, line) in text.lines().enumerate() {
+            let code = line.trim_start();
+            if code.starts_with("//") {
+                continue;
+            }
+            let imports = code.starts_with("use crate") && word.is_match(code);
+            assert!(!imports && !code.contains("knowledge::"), "{}:{} imports knowledge: {line}", file.display(), n + 1);
+        }
+    }
+}

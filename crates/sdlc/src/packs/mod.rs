@@ -9,7 +9,7 @@ use crate::artifacts as a;
 use crate::build::{is_sdlc_owned, planned_files};
 use crate::project::{self, Ctx, Opts, Res, Verdict, fail, fail_with, verdict};
 use crate::step::{Presence, Step, Stop, ran};
-use crate::{deploy, graph, knowledge, pyjson, secrets};
+use crate::{deploy, graph, layer, pyjson, secrets};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -254,8 +254,8 @@ pub fn expand(graph: &Value, seeds: &[String], hops: usize) -> Vec<(String, Stri
 
 /// The visible skip verdict when packs do not apply: the knowledge layer is off, or SDLC_PACKS=off.
 pub fn off(ctx: &Ctx) -> Res<Option<Verdict>> {
-    if !knowledge::enabled(ctx)? {
-        return Ok(Some(knowledge::skipped()));
+    if !layer::enabled(ctx)? {
+        return Ok(Some(layer::skipped()));
     }
     Ok(ctx.env.off("SDLC_PACKS").then(|| verdict(json!({"ok": true, "skipped": "packs disabled (SDLC_PACKS=off)"}))))
 }
@@ -284,9 +284,9 @@ pub fn update_repomix(ctx: &Ctx, _: &Value) -> Step<String> {
     ran(ctx, &["npm", "update", "-g", "repomix"], || repomix_on_path(ctx))
 }
 
-/// Paths whose change never makes the graph stale: `knowledge::exempt_paths` plus [knowledge] ignore.
+/// Paths whose change never makes the graph stale: `layer::exempt_paths` plus [knowledge] ignore.
 fn exemptions(ctx: &Ctx, conf: &Value) -> Res<Vec<String>> {
-    let mut out = knowledge::exempt_paths(ctx)?;
+    let mut out = layer::exempt_paths(ctx)?;
     out.extend(project::strings(project::get(conf, &["knowledge", "ignore"])));
     Ok(out)
 }
@@ -294,7 +294,7 @@ fn exemptions(ctx: &Ctx, conf: &Value) -> Res<Vec<String>> {
 /// The graph, rebuilt at HEAD first when it is missing, names no commit, or a non-exempt file changed since it was built
 /// (`.sdlc/graph.json` is never committed, so rebuilding on demand is the only way it catches up).
 fn fresh_graph(ctx: &Ctx, conf: &Value) -> Res<Value> {
-    let path = knowledge::graph_path(ctx);
+    let path = layer::graph_path(ctx);
     let graph = project::read_json(&path, json!({"nodes": [], "links": []}))?;
     let built = graph.get("built_at_commit").and_then(Value::as_str).filter(|b| !b.is_empty()).map(str::to_owned);
     let stale = match &built {

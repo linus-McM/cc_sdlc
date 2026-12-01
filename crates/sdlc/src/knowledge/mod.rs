@@ -11,16 +11,18 @@ mod okf;
 mod refresh;
 mod staleness;
 
+use crate::layer::bundle_name;
+pub use crate::layer::{cfg, enabled, exempt_paths, graph_path, skipped};
 pub use bootstrap::{OPTIONAL, bootstrap, brief, session_note};
 pub use concepts::{Concept, plugin_version};
 pub use frontmatter::{dump_frontmatter, parse_frontmatter, split_document};
 pub use hook::{hooks_dir, post_commit, remove_block, unhook};
 pub use okf::{as_actor, check, concept_files, concepts_for, publish};
 pub use refresh::{INDEX_DESCRIPTION, INDEX_ENTRIES, KNOWLEDGE_METRICS, brief_refresh, refresh, write_indexes};
-pub use staleness::{exempt_paths, graph_commit, status};
+pub use staleness::{graph_commit, status};
 
 use crate::graph;
-use crate::project::{self, Ctx, Res, Verdict, verdict};
+use crate::project::{self, Ctx, Res};
 use crate::pyjson::str_of as text_of;
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
@@ -29,22 +31,7 @@ pub const POINTER_START: &str = "<!-- sdlc-knowledge-start -->";
 pub const POINTER_END: &str = "<!-- sdlc-knowledge-end -->";
 pub const GRAPH_JSON: &str = graph::GRAPH_JSON;
 
-pub fn skipped() -> Verdict {
-    verdict(json!({"ok": true, "skipped": "knowledge disabled"}))
-}
-
-pub fn enabled(ctx: &Ctx) -> Res<bool> {
-    project::layer_on(ctx, "SDLC_KNOWLEDGE", &["knowledge", "enabled"])
-}
-
 // --- paths and small helpers ---
-
-/// The [knowledge] table; `bundle` is validated here because it becomes a path, a grep pattern and CLAUDE.md text.
-pub fn cfg(ctx: &Ctx) -> Res<Value> {
-    let conf = project::get(&*project::config(ctx)?, &["knowledge"]).cloned().unwrap_or_default();
-    project::relative_dir("[knowledge] bundle", &text_of(&conf["bundle"]))?;
-    Ok(conf)
-}
 
 /// `text` as one double-quoted POSIX shell word: backslash, double quote, dollar and backtick escaped.
 pub fn shell_word(text: &str) -> String {
@@ -59,16 +46,8 @@ pub fn shell_word(text: &str) -> String {
     out
 }
 
-fn bundle_name(conf: &Value) -> String {
-    text_of(&conf["bundle"])
-}
-
 pub fn bundle_dir(ctx: &Ctx) -> Res<PathBuf> {
     Ok(ctx.root.join(bundle_name(&cfg(ctx)?)))
-}
-
-pub fn graph_path(ctx: &Ctx) -> PathBuf {
-    ctx.root.join(GRAPH_JSON)
 }
 
 fn state_path(ctx: &Ctx) -> Res<PathBuf> {

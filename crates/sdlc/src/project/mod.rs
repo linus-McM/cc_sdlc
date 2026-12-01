@@ -423,6 +423,11 @@ pub fn regex(pattern: &str) -> regex::Regex {
     cache.entry(pattern.to_owned()).or_insert_with(|| regex::Regex::new(pattern).expect("a valid pattern")).clone()
 }
 
+/// A bytes regex, for the patterns matched over file contents that need not be UTF-8; compile it once in a `LazyLock`.
+pub fn bytes_regex(pattern: &str) -> regex::bytes::Regex {
+    regex::bytes::Regex::new(pattern).expect("a valid pattern")
+}
+
 /// Python's `shlex.quote`.
 pub fn shell_quote(s: &str) -> String {
     if s.is_empty() {

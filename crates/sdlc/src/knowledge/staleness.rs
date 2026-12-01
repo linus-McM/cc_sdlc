@@ -5,7 +5,7 @@ use crate::project::{self, Ctx, Res, verdict};
 use crate::pyjson::str_of as text_of;
 use crate::{docs, gortex, graph};
 use serde_json::{Map, Value, json};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub fn graph_commit(ctx: &Ctx) -> Option<String> {
     graph::built_at(&std::fs::read_to_string(graph_path(ctx)).ok()?)
@@ -57,31 +57,12 @@ pub(super) fn behind(ctx: &Ctx, since: Option<&str>, ignore: &[String]) -> Behin
     if out.code != 0 {
         return Behind::NotInHistory;
     }
-    out.stdout.trim().parse().map_or_else(|_| Behind::Unreadable(format!("`git rev-list --count {range}` printed {:?}", out.stdout.trim())), Behind::Commits)
+    count_since(&range, &out.stdout)
 }
 
-/// Paths whose commits never make the graph or the bundle stale, because sdlc writes them itself: the bundle, `.sdlc/`,
-/// the `[maintain] metrics` file, the SDLC home and `[checkpoint] paths`. Shared by `status` and the packs.
-pub fn exempt_paths(ctx: &Ctx) -> Res<Vec<String>> {
-    let conf = project::config(ctx)?;
-    let mut out = vec![format!("{}/", bundle_name(&cfg(ctx)?)), format!("{}/", graph::OUT_DIR)];
-    out.extend(in_repo(ctx, project::s(&conf, &["maintain", "metrics"])));
-    if let Some(home) = in_repo(ctx, &project::home(ctx).to_string_lossy()) {
-        out.push(format!("{}/", home.trim_end_matches('/')));
-    }
-    out.extend(project::strings(project::get(&conf, &["checkpoint", "paths"])).iter().filter_map(|p| in_repo(ctx, p)));
-    Ok(out)
-}
-
-/// `path` relative to the repository root, or None when it is empty or lies outside it (git refuses such a pathspec).
-pub(super) fn in_repo(ctx: &Ctx, path: &str) -> Option<String> {
-    let path = Path::new(path);
-    let rel = if path.is_absolute() { path.strip_prefix(&ctx.root).ok()? } else { path };
-    if rel.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-        return None;
-    }
-    let rel = rel.to_string_lossy().into_owned();
-    (!rel.is_empty()).then_some(rel)
+/// What `git rev-list --count <range>` printed, as a count; anything else is Unreadable, never 0 behind.
+pub(super) fn count_since(range: &str, stdout: &str) -> Behind {
+    stdout.trim().parse().map_or_else(|_| Behind::Unreadable(format!("`git rev-list --count {range}` printed {:?}", stdout.trim())), Behind::Commits)
 }
 
 /// The cheap part of status: how far each index is behind HEAD, and why a refresh or a clean rebuild is due.
@@ -207,4 +188,17 @@ pub fn status(ctx: &Ctx) -> Res {
         out.insert("reason".into(), reasons.join("; ").into());
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Behind, count_since};
+
+    #[test]
+    fn a_count_git_did_not_print_is_unreadable_not_zero_behind() {
+        assert_eq!(count_since("abc..HEAD", "7\n"), Behind::Commits(7));
+        let Behind::Unreadable(why) = count_since("abc..HEAD", "fatal: bad revision\n") else { panic!("parsed a count") };
+        assert!(why.contains("git rev-list --count abc..HEAD") && why.contains("fatal: bad revision"), "{why}");
+        assert_eq!(count_since("abc..HEAD", "").count(), None);
+    }
 }
