@@ -208,7 +208,7 @@ pub(super) fn append_log(ctx: &Ctx, entries: &[String]) -> Res<()> {
 }
 
 /// Concept files nothing generated any more: tombstone when every source is confirmed gone, else keep and report.
-pub(super) fn reconcile(ctx: &Ctx, home: &Path, concepts: &[Concept], run: &Run, log: &mut Vec<String>) -> Res<(usize, Vec<String>)> {
+pub(super) fn reconcile(ctx: &Ctx, home: &Path, concepts: &[Concept], run: &Run, off: &[&str], log: &mut Vec<String>) -> Res<(usize, Vec<String>)> {
     let generated: BTreeSet<&String> = concepts.iter().map(|c| &c.path).collect();
     let titles: HashMap<String, &Concept> = concepts.iter().map(|c| (c.title(), c)).collect();
     let (mut tombstoned, mut unresolved) = (0, vec![]);
@@ -236,7 +236,7 @@ pub(super) fn reconcile(ctx: &Ctx, home: &Path, concepts: &[Concept], run: &Run,
             .collect();
         let inside: Vec<&String> = sources.iter().filter(|s| !s.starts_with('/') && !s.split('/').any(|p| p == "..")).collect();
         let dir = path.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let derived = DERIVED.contains(&dir.as_str());
+        let derived = DERIVED.contains(&dir.as_str()) || off.contains(&dir.as_str());
         if !derived && (inside.is_empty() || inside.len() != sources.len() || inside.iter().any(|s| ctx.root.join(s).exists())) {
             unresolved.push(rel);
             continue;
@@ -288,7 +288,9 @@ pub fn refresh(ctx: &Ctx) -> Res {
         graph::write(ctx, &ignore_list(&conf))?;
     }
     let g = load_graph(ctx)?;
-    let comms = communities(&g, &conf);
+    // Module and Hub concepts are opt-in ([knowledge] modules, hubs); a kind that is off is tombstoned like a derived one.
+    let (with_modules, with_hubs) = (project::truthy(conf.get("modules")), project::truthy(conf.get("hubs")));
+    let comms = if with_modules { communities(&g, &conf) } else { vec![] };
     let mut plans: Plans = vec![];
     let mut titles: HashMap<PathBuf, String> = HashMap::new();
     for d in project::features(ctx) {
@@ -299,7 +301,9 @@ pub fn refresh(ctx: &Ctx) -> Res {
     let mut concepts = feature_concepts(ctx, &plans, &titles, &module_of)?;
     let module_paths: Vec<String> = modules.iter().map(|m| m.path.clone()).collect();
     concepts.extend(modules);
-    concepts.extend(hub_concepts(&g, &comms, &conf));
+    if with_hubs {
+        concepts.extend(hub_concepts(&g, &comms, &conf));
+    }
     concepts.extend(lesson_concepts(ctx)?);
     concepts.extend(band_concepts(ctx)?);
     let stamp = project::now_iso();
@@ -337,7 +341,8 @@ pub fn refresh(ctx: &Ctx) -> Res {
             };
         }
     }
-    let (tombstoned, unresolved) = reconcile(ctx, &home, &concepts, &run, &mut log)?;
+    let off: Vec<&str> = [("modules", with_modules), ("hubs", with_hubs)].into_iter().filter(|(_, on)| !on).map(|(d, _)| d).collect();
+    let (tombstoned, unresolved) = reconcile(ctx, &home, &concepts, &run, &off, &mut log)?;
     let indexes_changed = write_indexes(ctx, &home, &concepts)?;
     append_log(ctx, &log)?;
     let consumed = g.get("built_at_commit").cloned().unwrap_or(Value::Null);

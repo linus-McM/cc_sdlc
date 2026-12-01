@@ -19,7 +19,7 @@ fn config_defaults() {
     let conf = sdlc::project::config(&repo.ctx).unwrap()["gortex"].clone();
     assert_eq!(
         conf,
-        json!({"enabled": true, "hook_mode": "consult-unlock", "track": true, "install_dir": "~/.local/bin", "skill_overrides": {"graphify": "user-invocable-only"}})
+        json!({"enabled": false, "hook_mode": "consult-unlock", "track": true, "install_dir": "~/.local/bin", "skill_overrides": {"graphify": "user-invocable-only"}})
     );
 }
 
@@ -145,6 +145,7 @@ fn linked_worktree_is_never_tracked() {
     tools.install("gortex", FAKE_GORTEX);
     let wt = repo.tmp.path().join("wt");
     repo.git(&["worktree", "add", "-q", "--detach", wt.to_str().unwrap(), "HEAD"]);
+    std::fs::copy(repo.path(".sdlc.toml"), wt.join(".sdlc.toml")).unwrap();
     let ctx = sdlc::project::Ctx::new(wt.canonicalize().unwrap(), repo.ctx.env.clone());
     let out = Value::Object(sdlc::cli::main(&["knowledge", "bootstrap"], &ctx).unwrap());
     assert_eq!(step(&out, "gortex_track")["state"], "skipped", "{out}");
@@ -265,7 +266,7 @@ fn status_notes_committable_project_hooks() {
 fn session_start_sets_skill_overrides_once() {
     let mut repo = Repo::new();
     repo.gortex();
-    repo.write(".sdlc.toml", "");
+    repo.toml_config(&[]);
     let out = sdlc::hooks::session_start(&json!({"cwd": repo.root}), &repo.ctx).unwrap().unwrap();
     let text = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
     assert!(text.contains("skillOverrides") && text.contains("graphify"), "{text}");

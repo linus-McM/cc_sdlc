@@ -33,17 +33,6 @@ fn bundle_files(repo: &Repo) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
-/// Turn on a `[knowledge]` switch in .sdlc.toml, whether or not the table is there yet.
-fn knowledge_on(repo: &Repo, key: &str) {
-    let config = std::fs::read_to_string(repo.path(".sdlc.toml")).unwrap_or_default();
-    let text = if config.contains("[knowledge]\n") {
-        config.replacen("[knowledge]\n", &format!("[knowledge]\n{key} = true\n"), 1)
-    } else {
-        format!("{config}\n[knowledge]\n{key} = true\n")
-    };
-    repo.write(".sdlc.toml", &text);
-}
-
 /// A concept with only a title and description, for the index tests.
 fn bare(path: &str, title: &str, description: &str) -> k::Concept {
     let front = json!({"title": title, "description": description}).as_object().unwrap().clone();
@@ -78,7 +67,7 @@ fn defaults_and_disabled_verdicts() {
     let conf = sdlc::project::config(&repo.ctx).unwrap()["knowledge"].clone();
     assert_eq!(
         conf,
-        json!({"enabled": true, "auto_install": false, "bundle": "sdlc/knowledge", "claude_md_pointer": true, "clean_every": 5, "max_behind": 1, "stale_after_days": 14,
+        json!({"enabled": true, "auto_install": false, "bundle": "sdlc/knowledge", "claude_md_pointer": false, "modules": false, "hubs": false, "clean_every": 5, "max_behind": 1, "stale_after_days": 14,
                "pack_max_tokens": 60000, "pack_hops": 1, "pack_base": "main", "min_community_nodes": 3, "god_nodes": 10,
                "ignore": ["sdlc/*/references/", "sdlc/*/docs/", "sdlc/docs/", "sdlc/knowledge/", ".sdlc/", ".venv/"], "pack_stage_tokens": {"plan": 20000, "design": 30000}})
     );
@@ -702,6 +691,7 @@ fn feature_concept_lists_documents() {
     let humans: Vec<Value> =
         front(&repo, concept)["verified"].as_array().unwrap().iter().filter(|v| v["by"].as_str().unwrap().starts_with("human:")).cloned().collect();
     repo.on("SDLC_DOCS");
+    repo.enable("docs", "enabled");
     let tools = repo.sandbox();
     tools.install("node", common::FAKE_NODE);
     common::install_fake_archify(&tools.config_dir);
@@ -1064,7 +1054,6 @@ fn hub_slug_collisions_take_a_hash_of_the_node_id() {
     repo.accepted_plan();
     seed_sources(&repo);
     assert_eq!(repo.run(&["knowledge", "bootstrap"])["ok"], true);
-    knowledge_on(&repo, "hubs");
     let node = |id: &str, label: &str, file: &str| json!({"id": id, "label": label, "community": file, "community_name": file, "source_file": file, "source_location": "L1", "_origin": "ast", "file_type": "code"});
     let link = |s: &str, t: &str| json!({"source": s, "target": t, "relation": "calls", "confidence": "EXTRACTED"});
     let graph = json!({
@@ -1078,4 +1067,38 @@ fn hub_slug_collisions_take_a_hash_of_the_node_id() {
     let suffix: String = sdlc::docs::sha256(b"b_run").chars().take(6).collect();
     let hubs: Vec<String> = md_names(&repo).into_iter().filter(|n| n.starts_with("hubs/") && !n.ends_with("index.md")).collect();
     assert_eq!(hubs, [format!("hubs/run-{suffix}.md"), "hubs/run.md".to_owned(), "hubs/x.md".to_owned()]);
+}
+
+#[test]
+fn modules_hubs_documents_gortex_and_the_pointer_are_opt_in() {
+    let mut repo = Repo::new();
+    let conf = sdlc::project::config(&repo.ctx).unwrap();
+    assert_eq!((conf["knowledge"]["modules"].clone(), conf["knowledge"]["hubs"].clone()), (json!(false), json!(false)));
+    assert_eq!(conf["knowledge"]["claude_md_pointer"], false);
+    assert_eq!((conf["docs"]["enabled"].clone(), conf["gortex"]["enabled"].clone()), (json!(false), json!(false)));
+    repo.on("SDLC_KNOWLEDGE");
+    repo.on("SDLC_DOCS");
+    repo.on("SDLC_GORTEX");
+    repo.sandbox();
+    repo.accepted_plan();
+    seed_sources(&repo);
+    let boot = repo.run(&["knowledge", "bootstrap"]);
+    assert_eq!(boot["ok"], true, "{boot}");
+    for name in ["archify", "claude_md", "gortex", "gortex_setup", "gortex_track"] {
+        assert_eq!(step(&boot, name)["state"], "skipped", "{name}: {boot}");
+    }
+    assert!(!repo.path("CLAUDE.md").exists());
+    repo.place_graph();
+    let out = repo.run(&["knowledge", "refresh"]);
+    assert_eq!(out["ok"], true, "{out}");
+    let names = md_names(&repo);
+    assert!(names.iter().all(|n| !n.starts_with("modules/") && !n.starts_with("hubs/") || n.ends_with("index.md")), "{names:?}");
+    assert!(names.contains(&"features/feat.md".to_owned()), "{names:?}");
+    assert_eq!(repo.run(&["docs", "check", "plan"])["skipped"], "docs disabled");
+    // An explicit setting is respected.
+    repo.write(".sdlc.toml", "[knowledge]\nmodules = true\nhubs = true\n");
+    assert_eq!(repo.run(&["knowledge", "refresh"])["ok"], true);
+    let names = md_names(&repo);
+    assert!(names.iter().any(|n| n.starts_with("modules/") && !n.ends_with("index.md")), "{names:?}");
+    assert!(names.iter().any(|n| n.starts_with("hubs/") && !n.ends_with("index.md")), "{names:?}");
 }

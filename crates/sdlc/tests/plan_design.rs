@@ -61,6 +61,7 @@ fn passing_verdicts_print_compact() {
 fn messages_carry_no_python_literals() {
     let mut repo = Repo::new();
     repo.on("SDLC_DOCS");
+    repo.enable("docs", "enabled");
     for argv in [&["workflows", "gate"][..], &["knowledge", "facts"], &["docs", "check"]] {
         let reason = repo.run(argv)["reason"].as_str().unwrap_or("").to_owned();
         assert!(!reason.contains("None") && reason.contains("no stage given"), "{argv:?}: {reason}");

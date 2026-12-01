@@ -451,10 +451,11 @@ fn gortex_review_is_opt_in_and_required_only_while_gortex_is_on() {
     let review = "sdlc/feat/review.md";
     repo.write(review, &format!("{REVIEW_OK}\n## Built-in review\n- /code-review high: none\n- /security-review: none\n"));
     assert_eq!(repo.run(&["test", "review"])["ok"], true, "gortex off: not asked for");
+    // Gortex is opt-in since 1.3: the env switch alone leaves `[gortex] enabled = false`.
     repo.on("SDLC_GORTEX");
+    repo.enable("gortex", "enabled");
     assert_eq!(repo.run(&["test", "review"])["ok"], true, "gortex on, default list: still not asked for");
-    let conf = repo.read(".sdlc.toml");
-    repo.write(".sdlc.toml", &(conf + "\n[test]\nbuiltin_review = [\"code-review\", \"security-review\", \"gortex-pr-review\"]\n"));
+    repo.toml_config(&[("test", &[("builtin_review", json!(["code-review", "security-review", "gortex-pr-review"]))])]);
     let out = repo.run(&["test", "review"]);
     assert_eq!((out["ok"].clone(), out["missing"].clone()), (json!(false), json!(["/gortex-pr-review"])), "{out}");
     repo.write(review, &(repo.read(review) + "- /gortex-pr-review: skipped, gortex.ready was false\n"));
