@@ -56,6 +56,9 @@
 
 - **Faster tool hooks.** The PreToolUse and PostToolUse lines in hooks.json no longer run `sdlc --version` or `uname` on every Edit and Bash call; they only exec the installed `bin/sdlc` and skip the hook while it is missing. Session start still installs, verifies and updates the binary for the plugin's version. On macOS the pre-edit line went from 11.5 ms to 5.0 ms median, of which 4.0 ms is `sh` itself.
 - **`xtask bench-hooks` times the hooks.json line.** It reports each tool event through the generated line as `line:<event>` beside the bare binary, plus `sh-floor` (`sh -c 'exec true'`), and fails when `line:pre-edit` less that floor reaches 4 ms.
+- **Fewer Gortex probes.** One sdlc call asks `gortex version`, `gortex repos --json` and `gortex daemon status` at most once each; a stage entry used to ask two or three times (facts, readiness, bootstrap check).
+- **Cheaper context packs.** A pack already built at HEAD is found before Gortex is asked for impact files, so a reused pack makes no Gortex calls. Repomix runs at most twice per pack: the seeds-only rung of the budget ladder is cut from the compressed run using its per-file token counts (`--top-files-len`). Pack keys changed, so existing packs are rebuilt once.
+- **Less work per call.** The config is parsed once per file version and shared, plan.md is parsed once per call, the merge/rebase check reads `.git` without spawning git, and the code graph resolves Python and Go imports through an index.
 
 ## 1.2.0
 
