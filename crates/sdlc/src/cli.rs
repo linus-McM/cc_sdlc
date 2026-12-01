@@ -159,6 +159,10 @@ fn need(feature: Option<&Path>) -> &Path {
     feature.expect("a gated command has a feature")
 }
 
+fn stage_of(ns: &Args) -> Res<stages::Stage> {
+    stages::Stage::parse(&ns.stage).map_or_else(|| project::fail(format!("unknown stage {}", ns.stage)), Ok)
+}
+
 fn action_of(ns: &Args) -> &str {
     ns.action.as_deref().unwrap_or_default()
 }
@@ -172,9 +176,9 @@ fn route(stage: &str, action: Option<&str>) -> Option<Mechanic> {
         return Some(|c, _, ns| stages::status(c, ns.slug.as_deref()));
     }
     Some(match (stage, action?) {
-        ("plan" | "design" | "build", "new") => |c, _, ns| stages::new(&ns.stage, c, arg(ns), ns.slug.as_deref()),
-        ("plan" | "design" | "build", "check") => |c, _, ns| stages::check(&ns.stage, c, ns.slug.as_deref()),
-        ("plan" | "design" | "build", "accept") => |c, _, ns| stages::accept(&ns.stage, c, ns.slug.as_deref()),
+        ("plan" | "design" | "build", "new") => |c, _, ns| stages::new(stage_of(ns)?, c, arg(ns), ns.slug.as_deref()),
+        ("plan" | "design" | "build", "check") => |c, _, ns| stages::check(stage_of(ns)?, c, ns.slug.as_deref()),
+        ("plan" | "design" | "build", "accept") => |c, _, ns| stages::accept(stage_of(ns)?, c, ns.slug.as_deref()),
         ("workflows", "gate") => |c, _, ns| workflows::gate(c, arg(ns)),
         ("build", "red" | "green") => |c, f, ns| build::tdd(c, need(f), action_of(ns), arg(ns).unwrap_or("unnamed"), ns.only.as_deref()),
         ("build", "resume") => |c, f, _| build::resume(c, need(f)),

@@ -393,3 +393,20 @@ fn timeout_bounds_a_child_that_leaves_its_pipe_open() {
     assert!(start.elapsed() < std::time::Duration::from_secs(4), "returned after {:?}", start.elapsed());
     assert_eq!(out.code, 124, "{}", out.stderr);
 }
+
+#[test]
+fn stage_table_lookups_are_errors_not_panics() {
+    use sdlc::stages::{self, Stage};
+    assert_eq!(stages::artifact("design").unwrap(), "spec.md");
+    assert!(stages::artifact("test").is_err());
+    assert!(stages::artifact("nope").is_err());
+    assert_eq!(stages::next_command("deploy").unwrap(), "/sdlc:maintain");
+    let last = stages::next_command("maintain").unwrap_err();
+    assert!(last.verdict["reason"].as_str().unwrap().contains("maintain"), "{:?}", last.verdict);
+    assert!(stages::next_command("nope").is_err());
+    assert_eq!(Stage::parse("build"), Some(Stage::Build));
+    assert_eq!(Stage::Build.next(), Some(Stage::Test));
+    assert_eq!(Stage::Plan.artifact(), Some("intent.md"));
+    assert_eq!(Stage::Design.prerequisite(), Some("intent.md"));
+    assert_eq!(Stage::Plan.prerequisite(), None);
+}

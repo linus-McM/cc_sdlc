@@ -45,7 +45,7 @@ pub fn open_items(feature: &Path) -> Vec<String> {
 pub fn write(ctx: &Ctx, stage: &str, action: &str, verdict: &Verdict) -> Res<String> {
     let produced = PathBuf::from(verdict.get("path").and_then(|p| p.as_str()).unwrap_or(""));
     let feature = produced.parent().unwrap_or(&ctx.root).to_path_buf();
-    let next = verdict.get("next").and_then(|n| n.as_str()).filter(|n| !n.is_empty()).map_or_else(|| stages::next_command(stage).to_owned(), str::to_owned);
+    let next = verdict.get("next").and_then(|n| n.as_str()).filter(|n| !n.is_empty()).map_or_else(|| stages::next_command(stage), |n| Ok(n.to_owned()))?;
     write_for(ctx, &feature, stage, action, &produced, &next)
 }
 
