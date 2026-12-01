@@ -88,7 +88,7 @@ pub fn gated(deploy: &Value) -> Vec<String> {
 }
 
 pub fn check(ctx: &Ctx, feature: &Path, env: &str) -> Res {
-    let cfg = project::get(&project::config(ctx)?, &["deploy"]).cloned().unwrap_or_default();
+    let cfg = project::get(&*project::config(ctx)?, &["deploy"]).cloned().unwrap_or_default();
     let tier = cfg["environments"].get(env).and_then(Value::as_str).filter(|t| TIERS.contains(t));
     let Some(tier) = tier else {
         let mut known: Vec<&String> = cfg["environments"].as_object().map(|m| m.keys().collect()).unwrap_or_default();
@@ -127,7 +127,7 @@ fn scratch_dir() -> std::path::PathBuf {
 
 /// Run deploy.rollback in a throwaway detached worktree of HEAD; the checkout itself is never touched.
 pub fn rehearse(ctx: &Ctx, feature: &Path) -> Res {
-    let cmd = project::s(&project::config(ctx)?, &["deploy", "rollback"]).to_owned();
+    let cmd = project::s(&*project::config(ctx)?, &["deploy", "rollback"]).to_owned();
     if cmd.is_empty() {
         return fail("no rollback command in .sdlc.toml deploy.rollback");
     }

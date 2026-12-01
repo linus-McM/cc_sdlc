@@ -52,6 +52,14 @@
 - **Workflows.** The plan critic has no 6-issue cap and spends one skeptic per lens instead of one per issue. The review workflow and the PR body's Knowledge section diff against `[knowledge] pack_base` (the workflow falls back to `origin/HEAD`), never a hardcoded `main`.
 - **Shorter commands.** Each `/sdlc:<stage>` command is under half its 1.2.0 size: run the entry verdict, follow `next`, stop on `ok: false` and show `reason`.
 
+### Performance
+
+- **Faster tool hooks.** The PreToolUse and PostToolUse lines in hooks.json no longer run `sdlc --version` or `uname` on every Edit and Bash call; they only exec the installed `bin/sdlc` and skip the hook while it is missing. Session start still installs, verifies and updates the binary for the plugin's version. On macOS the pre-edit line went from 11.5 ms to 5.0 ms median, of which 4.0 ms is `sh` itself.
+- **`xtask bench-hooks` times the hooks.json line.** It reports each tool event through the generated line as `line:<event>` beside the bare binary, plus `verify-line:pre-edit` (the old install-or-verify line, with the saving printed under the table) and `sh-floor` (`sh -c 'exec true'`), and fails when `line:pre-edit` less that floor reaches 4 ms. The gate is on what the line adds to `sh`, not the line's absolute median: `sh -c` alone takes about 4 ms on macOS, so an absolute 4 ms target is not reachable there. A target miss prints as `over the target:`, a regression against `--baseline` as `slower than the baseline:`.
+- **Fewer Gortex probes.** One sdlc call asks `gortex version`, `gortex repos --json` and `gortex daemon status` at most once each; a stage entry used to ask two or three times (facts, readiness, bootstrap check).
+- **Cheaper context packs.** A pack already built at HEAD is found before Gortex is asked for impact files, so a reused pack makes no Gortex calls. Repomix runs at most twice per pack: the seeds-only rung of the budget ladder is cut from the compressed run using its per-file token counts (`--top-files-len`). Pack keys changed, so existing packs are rebuilt once. Impact files are no longer part of the key, so a pack built while Gortex was not ready is reused at the same HEAD after Gortex becomes ready, without the impact files; the next commit rebuilds it.
+- **Less work per call.** The config is parsed once per file version and shared, the `test run` gate parses plan.md once and shares it across its step, file and deviation checks, the merge/rebase check reads the nearest `.git` at or above the project root without spawning git, and the code graph resolves Python and Go imports through an index.
+
 ## 1.2.0
 
 - **Gortex facts for every stage.** `sdlc knowledge facts <stage>` asks Gortex a fixed set of questions about the stage's files and writes the answers to `.sdlc/facts/<slug>/<stage>.json`; each command runs it before its workflow step and passes the file as `facts`, and every workflow reads it as data before the code:

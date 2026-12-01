@@ -381,3 +381,17 @@ fn missing_archify_and_gortex_never_block_a_stage() {
     let out = repo.run(&["design", "new"]);
     assert!(out["ok"] == true && out["knowledge"]["reason"].as_str().unwrap().contains("archify"), "a new session hears it again: {out}");
 }
+
+/// A hook reads the config many times per call: every read of one file version shares one parsed value, and a changed
+/// file is parsed again.
+#[test]
+fn config_reads_share_one_parsed_value() {
+    let repo = Repo::new();
+    repo.write(".sdlc.toml", "[commands]\ntest = \"true\"\n");
+    let (first, second) = (project::config(&repo.ctx).unwrap(), project::config(&repo.ctx).unwrap());
+    assert!(std::sync::Arc::ptr_eq(&first, &second), "a cached config is shared, not cloned");
+    repo.write(".sdlc.toml", "[commands]\ntest = \"false\"\n");
+    let third = project::config(&repo.ctx).unwrap();
+    assert_eq!(project::s(&third, &["commands", "test"]), "false");
+    assert_eq!(project::s(&first, &["commands", "test"]), "true");
+}

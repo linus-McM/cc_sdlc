@@ -383,6 +383,7 @@ fn records_active(action: Option<&str>) -> bool {
 /// The one place a Blocked becomes a verdict; never prints.
 pub fn main(argv: &[&str], ctx: &Ctx) -> Result<Verdict, clap::Error> {
     let ns = parse(argv)?;
+    let _probes = gortex::remember();
     let action = ns.action.as_deref();
     let mut result = run(ctx, &ns).unwrap_or_else(|b| b.verdict);
     let ok = result.get("ok") == Some(&Value::Bool(true));

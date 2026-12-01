@@ -456,9 +456,9 @@ BIN=$(dirname "$0")
 if [ "$*" = "--version" ]; then echo 1.18.0; exit 0; fi
 echo "repomix $*" >> "$BIN/calls.log"
 echo "${SDLC_CALL_TIMEOUT:-none}" > "$BIN/repomix.timeout"
-OUT=""; CONFIG=""; COMPRESS=0; PREV=""
+OUT=""; CONFIG=""; COMPRESS=0; PREV=""; TOP=5
 for a in "$@"; do
-  case "$PREV" in --output) OUT=$a ;; --config) CONFIG=$a ;; esac
+  case "$PREV" in --output) OUT=$a ;; --config) CONFIG=$a ;; --top-files-len) TOP=$a ;; esac
   [ "$a" = "--compress" ] && COMPRESS=1
   PREV=$a
 done
@@ -471,7 +471,7 @@ fi
 cat | grep -v '^$' > "$BIN/.paths"
 cat "$BIN/.paths" >> "$BIN/stdin.log"
 esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&#x27;/g"; }
-TOKENS=0; NSUS=0; : > "$BIN/.sus"; : > "$BIN/.blocks"
+TOKENS=0; NSUS=0; : > "$BIN/.sus"; : > "$BIN/.blocks"; : > "$BIN/.counts"
 while IFS= read -r p; do
   base=$(basename "$p")
   if [ "$DEFAULTS" = 1 ]; then case "$base" in uv.lock|package-lock.json|yarn.lock|poetry.lock) continue ;; esac; fi
@@ -480,13 +480,13 @@ while IFS= read -r p; do
   header=$(printf '%s' "$p" | esc)
   if [ "$PARSABLE" = 1 ]; then body=$(esc < "$p"); else body=$(cat "$p"); fi
   printf '<file path="%s">\n%s\n</file>\n' "$header" "$body" >> "$BIN/.blocks"
-  TOKENS=$((TOKENS + $(wc -c < "$p" | tr -d ' ')))
+  T=$(wc -c < "$p" | tr -d ' '); [ "$COMPRESS" = 1 ] && T=$((T / 2))
+  TOKENS=$((TOKENS + T)); echo "$T $p" >> "$BIN/.counts"
   grep -q FAKE_EXTRA "$p" && printf '<file path="unrequested.txt">\nx\n</file>\n' >> "$BIN/.blocks"
 done < "$BIN/.paths"
-[ "$COMPRESS" = 1 ] && TOKENS=$((TOKENS / 2))
 { echo "<files>"; cat "$BIN/.blocks"; echo "</files>"; } > "$OUT"
-echo "Top 5 Files by Token Count:"
-i=0; while IFS= read -r p; do i=$((i + 1)); [ $i -le 5 ] && echo "$i.  $p (1 tokens, 1 chars, 1%)"; done < "$BIN/.paths"
+echo "Top $TOP Files by Token Count:"
+i=0; while read -r T p; do i=$((i + 1)); [ $i -le "$TOP" ] && echo "$i.  $p ($T tokens, $T chars, 1%)"; done < "$BIN/.counts"
 echo "Security Check:"
 if [ "$NSUS" -gt 0 ]; then
   echo "$NSUS suspicious file(s) detected and excluded from the output:"

@@ -89,13 +89,69 @@ pub fn completed(log: &[Value]) -> Vec<String> {
     done
 }
 
+thread_local! {
+    static PLAN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread read and parsed a plan.md since the last call, which resets the count. Tests use it to
+/// hold a gate to one parse per call.
+#[doc(hidden)]
+pub fn take_plan_reads() -> usize {
+    PLAN_READS.with(|n| n.replace(0))
+}
+
+/// plan.md parsed once: its "Files that change" paths and its numbered "Order of work" steps, both in document order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Plan {
+    pub files: Vec<String>,
+    pub steps: Vec<(u64, String)>,
+}
+
+impl Plan {
+    pub fn parse(text: &str) -> Self {
+        Self {
+            files: a::paths(&a::section(text, "Files that change").unwrap_or_default()),
+            steps: a::numbered(&a::section(text, "Order of work").unwrap_or_default()),
+        }
+    }
+
+    /// The feature's plan.md; empty when there is none.
+    pub fn load(feature: &Path) -> Res<Self> {
+        let path = feature.join("plan.md");
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        Self::read(feature)
+    }
+
+    /// The feature's plan.md; a missing file is an error.
+    pub fn read(feature: &Path) -> Res<Self> {
+        PLAN_READS.with(|n| n.set(n.get() + 1));
+        Ok(Self::parse(&project::read_text(&feature.join("plan.md"))?))
+    }
+
+    /// Step `n`'s text.
+    pub fn step(&self, n: &str) -> Option<&str> {
+        self.steps.iter().find(|(k, _)| k.to_string() == n).map(|(_, t)| t.as_str())
+    }
+
+    /// What an approval pins: `{"files": [...], "steps": {"<n>": "<text>"}}`.
+    pub fn state(&self) -> Value {
+        let steps: Map<String, Value> = self.steps.iter().map(|(n, t)| (n.to_string(), t.as_str().into())).collect();
+        json!({"files": self.files, "steps": steps})
+    }
+
+    /// Step numbers with no completed red->green cycle in `log`, in plan order. A log step belongs to the plan step whose
+    /// number it starts with.
+    pub fn missing(&self, log: &[Value]) -> Vec<String> {
+        let done: BTreeSet<String> = completed(log).iter().filter_map(|s| step_number(s)).collect();
+        self.steps.iter().map(|(n, _)| n.to_string()).filter(|n| !done.contains(n)).collect()
+    }
+}
+
 /// plan.md's numbered Order of work steps, in document order.
 pub fn plan_steps(feature: &Path) -> Res<Vec<(u64, String)>> {
-    let plan = feature.join("plan.md");
-    if !plan.exists() {
-        return Ok(vec![]);
-    }
-    Ok(a::numbered(&a::section(&project::read_text(&plan)?, "Order of work").unwrap_or_default()))
+    Ok(Plan::load(feature)?.steps)
 }
 
 /// Whether the log's last red or green for `key` is a red: the step's test is written and waits for its green.
@@ -109,9 +165,9 @@ fn open_red(log: &[Value], key: &str) -> bool {
 fn resolve_step(feature: &Path, step: &str) -> Res<String> {
     let Some(m) = STEP.captures(step.trim()) else { return Ok(step.to_owned()) };
     let n = m[1].to_owned();
-    let steps = plan_steps(feature)?;
-    let Some((_, text)) = steps.iter().find(|(k, _)| k.to_string() == n) else {
-        let have: Vec<String> = steps.iter().map(|(k, _)| k.to_string()).collect();
+    let plan = Plan::load(feature)?;
+    let Some(text) = plan.step(&n) else {
+        let have: Vec<String> = plan.steps.iter().map(|(k, _)| k.to_string()).collect();
         return fail_with(format!("step {n} is not in plan.md Order of work (steps {}); add it to plan.md first", have.join(", ")), json!({"steps": have}));
     };
     let label = step.trim()[m.get(0).expect("whole match").end()..].trim_start_matches([':', '.', ')', '-', ' ']).trim();
@@ -121,11 +177,11 @@ fn resolve_step(feature: &Path, step: &str) -> Res<String> {
 /// Where the build stands: the first plan step without a green (and whether its red is written), the steps done and
 /// remaining, and the one `next` instruction.
 pub fn position(ctx: &Ctx, feature: &Path, log: &[Value]) -> Res<Verdict> {
-    let steps = plan_steps(feature)?;
-    let missing = missing_steps(feature, log)?;
-    let done: Vec<String> = steps.iter().map(|(n, _)| n.to_string()).filter(|n| !missing.contains(n)).collect();
+    let plan = Plan::read(feature)?;
+    let missing = plan.missing(log);
+    let done: Vec<String> = plan.steps.iter().map(|(n, _)| n.to_string()).filter(|n| !missing.contains(n)).collect();
     let mut out = verdict(json!({"done": done, "remaining": missing}));
-    let Some((n, text)) = missing.first().and_then(|m| steps.iter().find(|(k, _)| k.to_string() == *m)) else {
+    let Some((n, text)) = missing.first().and_then(|m| plan.steps.iter().find(|(k, _)| k.to_string() == *m)) else {
         let next = if simplify_required(ctx)? && !simplified(log) {
             "every plan step is green: run /simplify over the branch diff, then `sdlc build simplify`"
         } else {
@@ -157,11 +213,7 @@ pub fn cycles(log: &[Value]) -> usize {
 
 /// What an approval pins: plan.md's files and its numbered steps.
 pub fn plan_state(feature: &Path) -> Res<Value> {
-    let text = project::read_text(&feature.join("plan.md"))?;
-    let files = a::paths(&a::section(&text, "Files that change").unwrap_or_default());
-    let steps: Map<String, Value> =
-        a::numbered(&a::section(&text, "Order of work").unwrap_or_default()).into_iter().map(|(n, t)| (n.to_string(), t.into())).collect();
-    Ok(json!({"files": files, "steps": steps}))
+    Ok(Plan::read(feature)?.state())
 }
 
 /// sha256 of an artifact with its `Status:` value masked: the binary's status changes never count as an edit.
@@ -244,8 +296,16 @@ fn strings(v: &Value) -> BTreeSet<String> {
 
 /// How plan.md differs now from the plan the user approved; empty when it does not, or when nothing was approved.
 pub fn deviations(feature: &Path) -> Res<Verdict> {
+    if approved(feature)?.is_none() {
+        return Ok(Verdict::new());
+    }
+    deviations_in(feature, &Plan::read(feature)?)
+}
+
+/// `deviations` against an already parsed `plan`.
+pub fn deviations_in(feature: &Path, plan: &Plan) -> Res<Verdict> {
     let Some(approved) = approved(feature)? else { return Ok(Verdict::new()) };
-    let now = plan_state(feature)?;
+    let now = plan.state();
     let (now_files, then_files) = (strings(&now["files"]), strings(&approved["files"]));
     let empty = Map::new();
     let (now_steps, then_steps) = (now["steps"].as_object().unwrap_or(&empty), approved["steps"].as_object().unwrap_or(&empty));
@@ -263,16 +323,22 @@ pub fn deviations(feature: &Path) -> Res<Verdict> {
     Ok(out)
 }
 
-/// Numbered plan.md steps with no completed red->green cycle. A log step belongs to the plan step whose number it starts with.
+/// Numbered plan.md steps with no completed red->green cycle (`Plan::missing`).
 pub fn missing_steps(feature: &Path, log: &[Value]) -> Res<Vec<String>> {
-    let done: BTreeSet<String> = completed(log).iter().filter_map(|s| step_number(s)).collect();
-    let state = plan_state(feature)?;
-    Ok(state["steps"].as_object().into_iter().flatten().map(|(n, _)| n.clone()).filter(|n| !done.contains(n)).collect())
+    Ok(Plan::read(feature)?.missing(log))
 }
 
 /// Planned files the build never changed since the approval's base commit; empty when there is no approval. A base git
 /// cannot diff against (a rebase dropped it) is a refusal: re-accepting pins HEAD as the new base.
 pub fn untouched(ctx: &Ctx, feature: &Path) -> Res<Vec<String>> {
+    if approved(feature)?.is_none() {
+        return Ok(vec![]);
+    }
+    untouched_in(ctx, feature, &Plan::load(feature)?)
+}
+
+/// `untouched` against an already parsed `plan`.
+pub fn untouched_in(ctx: &Ctx, feature: &Path, plan: &Plan) -> Res<Vec<String>> {
     let Some(approved) = approved(feature)? else { return Ok(vec![]) };
     let base = approved["base"].as_str().unwrap_or("");
     let diff = project::run_git(ctx, &["diff", "--name-only", "--relative", base, "--"]);
@@ -285,7 +351,7 @@ pub fn untouched(ctx: &Ctx, feature: &Path) -> Res<Vec<String>> {
     }
     let mut touched: BTreeSet<String> = diff.stdout.lines().map(str::to_owned).collect();
     touched.extend(project::changed_files(ctx, &[]));
-    Ok(planned_files(feature)?.into_iter().filter(|f| !touched.iter().any(|t| a::same_path(t, f))).collect())
+    Ok(plan.files.iter().filter(|f| !touched.iter().any(|t| a::same_path(t, f))).cloned().collect())
 }
 
 /// `[commands] test_one` rendered for `selector` (shell-quoted), or None when either is missing.
@@ -396,14 +462,14 @@ fn handover(ctx: &Ctx, feature: &Path, action: &str, out: &mut Verdict) {
 
 /// HANDOVER.md's `## Progress` block from plan.md and tdd.jsonl; None before plan.md has numbered steps.
 pub fn progress(feature: &Path) -> Res<Option<String>> {
-    let steps = plan_steps(feature)?;
-    if steps.is_empty() {
+    let plan = Plan::load(feature)?;
+    if plan.steps.is_empty() {
         return Ok(None);
     }
     let log = project::read_jsonl(&feature.join("tdd.jsonl"))?;
-    let missing = missing_steps(feature, &log)?;
+    let missing = plan.missing(&log);
     let remaining = if missing.is_empty() { "none".to_owned() } else { missing.join(", ") };
-    let mut lines = vec![format!("Steps green: {} of {}; remaining: {remaining}", steps.len() - missing.len(), steps.len())];
+    let mut lines = vec![format!("Steps green: {} of {}; remaining: {remaining}", plan.steps.len() - missing.len(), plan.steps.len())];
     for (phase, label) in [("red", "Last red"), ("green", "Last green")] {
         if let Some(e) = log.iter().rev().find(|e| field(e, "phase") == phase) {
             lines.push(format!("{label}: {} ({})", field(e, "step"), field(e, "ts")));
@@ -466,11 +532,7 @@ pub fn simplify(ctx: &Ctx, feature: &Path) -> Res {
 }
 
 pub fn planned_files(feature: &Path) -> Res<Vec<String>> {
-    let plan = feature.join("plan.md");
-    if !plan.exists() {
-        return Ok(vec![]);
-    }
-    Ok(a::paths(&a::section(&project::read_text(&plan)?, "Files that change").unwrap_or_default()))
+    Ok(Plan::load(feature)?.files)
 }
 
 /// Files the plan never lists: the SDLC home (wherever SDLC_HOME puts it) and the fixed SDLC_OWNED names.

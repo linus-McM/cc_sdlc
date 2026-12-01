@@ -25,7 +25,7 @@ pub fn gate(ctx: &Ctx, stage: Option<&str>) -> Res {
         return fail(format!("{shown}; expected one of {}", CATALOG.iter().map(|(s, _)| *s).collect::<Vec<_>>().join(", ")));
     };
     let on = enabled(ctx)?;
-    let wanted = project::truthy(project::get(&project::config(ctx)?, &["workflows", "run", stage]));
+    let wanted = project::truthy(project::get(&*project::config(ctx)?, &["workflows", "run", stage]));
     let why = if !on {
         "workflows are off".to_owned()
     } else if wanted {
@@ -57,7 +57,7 @@ pub fn catalog(ctx: &Ctx) -> Res {
 
 /// Merge `[workflows.env]` into the local settings; report which keys were written and which the user kept.
 pub fn env(ctx: &Ctx) -> Res {
-    let conf = project::get(&project::config(ctx)?, &["workflows"]).cloned().unwrap_or_default();
+    let conf = project::get(&*project::config(ctx)?, &["workflows"]).cloned().unwrap_or_default();
     if !(enabled(ctx)? && project::truthy(conf.get("auto_env")) && ctx.root.join(project::CONFIG_NAME).exists()) {
         return Ok(verdict(json!({"ok": true, "written": [], "kept": [], "reason": "workflow env is off (or this is not an sdlc project)"})));
     }

@@ -110,11 +110,11 @@ fn fix_locked(ctx: &Ctx) -> bool {
 }
 
 /// The config, else the defaults plus a warning: an unreadable .sdlc.toml never switches the built-in guards off.
-fn config_or_defaults(ctx: &Ctx) -> (Value, Option<String>) {
+fn config_or_defaults(ctx: &Ctx) -> (std::sync::Arc<Value>, Option<String>) {
     match project::config(ctx) {
         Ok(conf) => (conf, None),
         Err(b) => (
-            project::defaults(),
+            std::sync::Arc::new(project::defaults()),
             Some(format!("sdlc: {b}; the built-in guards still apply, but build.protected_paths and test_globs fall back to the defaults until it is fixed")),
         ),
     }
@@ -617,6 +617,7 @@ fn handle(event: &str, payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
 /// The hook for `event` on a parsed payload, at `session_root` moved to the worktree holding the edited file. A config or
 /// state problem is context; a pre-tool hook never denies on it.
 pub fn run(event: &str, input: &str, ctx: &Ctx) -> Option<String> {
+    let _probes = crate::gortex::remember();
     let payload: Value = if event == "post-commit" { json!({}) } else { serde_json::from_str(input).ok()? };
     let root = session_root(event, &payload, ctx);
     let here = Ctx::new(checkout(&payload, &root), ctx.env.clone());

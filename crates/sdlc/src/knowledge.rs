@@ -207,7 +207,7 @@ pub fn split_document(text: &str) -> (Map<String, Value>, String) {
 
 /// The [knowledge] table; `bundle` is validated here because it becomes a path, a grep pattern and CLAUDE.md text.
 pub fn cfg(ctx: &Ctx) -> Res<Value> {
-    let conf = project::get(&project::config(ctx)?, &["knowledge"]).cloned().unwrap_or_default();
+    let conf = project::get(&*project::config(ctx)?, &["knowledge"]).cloned().unwrap_or_default();
     project::relative_dir("[knowledge] bundle", &text_of(&conf["bundle"]))?;
     Ok(conf)
 }
@@ -714,7 +714,7 @@ pub fn status(ctx: &Ctx) -> Res {
         bundle.extend(counts);
     }
     let present = docs::installed(ctx);
-    let min_version = text_of(&project::get(&project::config(ctx)?, &["docs", "min_version"]).cloned().unwrap_or(json!("")));
+    let min_version = text_of(&project::get(&*project::config(ctx)?, &["docs", "min_version"]).cloned().unwrap_or(json!("")));
     let version = if present { docs::version(ctx) } else { None };
     let mut notes: Vec<String> = vec![];
     if present && docs::version_tuple(version.as_deref()) < docs::version_tuple(Some(&min_version)) {

@@ -420,3 +420,28 @@ fn compaction_and_clear_keep_what_the_process_started_with() {
     start("s2", "startup");
     assert_eq!(sdlc::gortex::readiness(&repo.ctx).unwrap(), json!({"ready": true}));
 }
+
+/// One sdlc call asks Gortex each probe (version, repos, daemon status) at most once: readiness, facts and the pack's
+/// impact closure share the answers. A tracking or wiring step forgets them, so its check sees the new state, and the
+/// next call probes afresh.
+#[test]
+fn probes_are_asked_once_per_call() {
+    let repo = tracked_with_plan();
+    sdlc::hooks::session_start(&json!({"cwd": repo.root, "session_id": "s2"}), &repo.ctx).unwrap();
+    let log = repo.ctx.home_dir().join("gortex.log");
+    let count = |what: &str| std::fs::read_to_string(&log).unwrap_or_default().lines().filter(|l| *l == what).count();
+    std::fs::write(&log, "").unwrap();
+    // A stage entry asks for facts, readiness and the bootstrap check, each of which probes Gortex.
+    let out = repo.run(&["plan", "new", "Other"]);
+    assert_eq!(out["gortex"], json!({"ready": true}), "{out}");
+    for probe in ["gortex daemon status", "gortex repos --json"] {
+        assert_eq!(count(probe), 1, "{probe} once per call:\n{}", repo.gortex_calls());
+    }
+    assert!(sdlc::gortex::readiness(&repo.ctx).is_some());
+    assert_eq!(count("gortex daemon status"), 2, "a new call probes afresh");
+    let mut fresh = Repo::new();
+    fresh.gortex();
+    std::fs::write(fresh.ctx.home_dir().join("gortex.log"), "").unwrap();
+    let out = fresh.run(&["knowledge", "bootstrap", "--install"]);
+    assert_eq!(out["ok"], true, "the track step's check sees the tracking it just did: {out}");
+}

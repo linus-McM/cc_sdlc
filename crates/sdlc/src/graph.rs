@@ -247,9 +247,28 @@ fn join(dir: &str, rel: &str) -> String {
 
 struct Files<'a> {
     paths: &'a BTreeSet<String>,
+    /// Every `/`-bounded tail of every path (`c.py`, `b/c.py`, `a/b/c.py`) to the first path in order that ends with it.
+    tails: HashMap<&'a str, &'a String>,
+    /// Each directory holding a `.go` file, with its `.go` files in order.
+    go_dirs: BTreeMap<&'a str, Vec<&'a String>>,
 }
 
-impl Files<'_> {
+impl<'a> Files<'a> {
+    fn new(paths: &'a BTreeSet<String>) -> Self {
+        let mut tails: HashMap<&'a str, &'a String> = HashMap::new();
+        let mut go_dirs: BTreeMap<&'a str, Vec<&'a String>> = BTreeMap::new();
+        for path in paths {
+            tails.entry(path.as_str()).or_insert(path);
+            for (i, _) in path.match_indices('/') {
+                tails.entry(&path[i + 1..]).or_insert(path);
+            }
+            if path.ends_with(".go") {
+                go_dirs.entry(parent(path)).or_default().push(path);
+            }
+        }
+        Self { paths, tails, go_dirs }
+    }
+
     fn first(&self, candidates: impl IntoIterator<Item = String>) -> Option<String> {
         candidates.into_iter().find(|c| self.paths.contains(c))
     }
@@ -261,7 +280,7 @@ impl Files<'_> {
         if let Some(base) = base {
             return self.first(forms.iter().map(|f| join(base, f)));
         }
-        forms.iter().find_map(|f| self.paths.iter().find(|p| *p == f || p.ends_with(&format!("/{f}"))).cloned())
+        forms.iter().find_map(|f| self.tails.get(f.as_str()).map(|p| (*p).clone()))
     }
 
     fn relative(&self, from: &str, spec: &str) -> Option<String> {
@@ -305,12 +324,10 @@ impl Files<'_> {
         self.rust_module(&dir, rest)
     }
 
+    /// The `.go` files of the longest Go directory `path` ends with (an import path names its package directory).
     fn go(&self, path: &str) -> Vec<String> {
-        let dirs: BTreeSet<&str> = self.paths.iter().filter(|p| p.ends_with(".go")).map(|p| parent(p)).collect();
-        let Some(dir) = dirs.into_iter().filter(|d| !d.is_empty() && (path == *d || path.ends_with(&format!("/{d}")))).max_by_key(|d| d.len()) else {
-            return vec![];
-        };
-        self.paths.iter().filter(|p| p.ends_with(".go") && parent(p) == dir).cloned().collect()
+        let tails = std::iter::once(path).chain(path.match_indices('/').map(|(i, _)| &path[i + 1..]));
+        tails.filter(|t| !t.is_empty()).find_map(|t| self.go_dirs.get(t)).map(|files| files.iter().map(|f| (*f).clone()).collect()).unwrap_or_default()
     }
 
     fn resolve(&self, from: &str, import: &Import) -> Vec<String> {
@@ -398,7 +415,7 @@ pub fn build(sources: &[(String, String)], commit: &str) -> Value {
     let files: Vec<String> = parsed.keys().cloned().collect();
     let index: HashMap<&str, usize> = files.iter().enumerate().map(|(i, f)| (f.as_str(), i)).collect();
     let paths: BTreeSet<String> = files.iter().cloned().collect();
-    let lookup = Files { paths: &paths };
+    let lookup = Files::new(&paths);
 
     let mut global: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
     for (fi, f) in parsed.values().enumerate() {

@@ -58,6 +58,8 @@ static LINE_SUFFIX: LazyLock<Regex> = LazyLock::new(|| re(r":\d+(-\d+)?$"));
 static SUSPICIOUS: LazyLock<Regex> = LazyLock::new(|| re(r"suspicious file\(s\) detected"));
 static LISTED: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*\d+\.\s+(\S.*?)\s*$"));
 static TOTAL: LazyLock<Regex> = LazyLock::new(|| re(r"Total Tokens:\s*([\d,]+)"));
+/// A `--top-files-len` line: `1.  src/a.py (1,234 tokens, 5,678 chars, 12.3%)`.
+static FILE_TOKENS: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\s*\d+\.\s+(\S.*?) \(([\d,]+) tokens"));
 static PACKED: LazyLock<Regex> = LazyLock::new(|| re(r#"<file path="([^"]+)">"#));
 
 /// Tracked paths, NUL-separated so git never quotes unusual names.
@@ -109,7 +111,7 @@ fn plan_seeds(feature: &Path) -> Vec<String> {
 
 /// Files the test pack seeds from and must cover: the branch diff against `[knowledge] pack_base`.
 pub fn review_changes(ctx: &Ctx) -> Res<Vec<String>> {
-    let base = project::s(&project::config(ctx)?, &["knowledge", "pack_base"]).to_owned();
+    let base = project::s(&*project::config(ctx)?, &["knowledge", "pack_base"]).to_owned();
     Ok(changed_since(ctx, &format!("{base}...HEAD")))
 }
 
@@ -187,7 +189,7 @@ pub fn admit(ctx: &Ctx, files: &[String], known: Option<&BTreeSet<String>>) -> (
 /// (path, seed|caller|callee|community): files `hops` `calls` links from a seed, plus each seed's community.
 pub fn expand(graph: &Value, seeds: &[String], hops: usize) -> Vec<(String, String)> {
     let mut files: Vec<(String, String)> = seeds.iter().map(|s| (s.clone(), "seed".into())).collect();
-    let has = |files: &[(String, String)], p: &str| files.iter().any(|(f, _)| f == p);
+    let mut have: BTreeSet<String> = seeds.iter().cloned().collect();
     let nodes = graph["nodes"].as_array().map_or(&[][..], Vec::as_slice);
     let mut node_file: BTreeMap<String, String> = BTreeMap::new();
     let mut by_file: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -223,7 +225,7 @@ pub fn expand(graph: &Value, seeds: &[String], hops: usize) -> Vec<(String, Stri
         frontier = BTreeSet::new();
         for (id, reason) in reached {
             if let Some(path) = node_file.get(&id) {
-                if !has(&files, path) {
+                if have.insert(path.clone()) {
                     files.push((path.clone(), reason.to_owned()));
                     frontier.insert(id);
                 }
@@ -238,7 +240,7 @@ pub fn expand(graph: &Value, seeds: &[String], hops: usize) -> Vec<(String, Stri
         .collect();
     for c in communities {
         for path in community_files.get(&c).into_iter().flatten() {
-            if !has(&files, path) {
+            if have.insert(path.clone()) {
                 files.push((path.clone(), "community".into()));
             }
         }
@@ -358,12 +360,14 @@ pub fn build(ctx: &Ctx, slug: Option<&str>, stage: Option<&str>, max_tokens: Opt
     }
     let conf = project::config(ctx)?;
     let hops = project::get(&conf, &["knowledge", "pack_hops"]).and_then(Value::as_u64).unwrap_or(1) as usize;
-    let selection = select(ctx, &feature, stage, &fresh_graph(ctx, &conf)?, hops)?;
+    let (mut selection, known) = select(ctx, &feature, stage, &fresh_graph(ctx, &conf)?, hops)?;
     let budget = max_tokens.unwrap_or_else(|| stage_budget(&conf["knowledge"], stage));
     let version = project::run_cmd(ctx, &["repomix", "--version"], Opts::default()).stdout.trim().to_owned();
     let head = project::head_commit(ctx);
+    // The key is known before Gortex is asked: a pack built at this HEAD from this graph selection is reused as is.
     let names: Vec<&String> = selection.files.iter().map(|(f, _)| f).collect();
-    let key = crate::docs::sha256(pyjson::dumps(&json!([head, names, budget, version])).as_bytes());
+    let gortex = crate::gortex::enabled(ctx)?;
+    let key = crate::docs::sha256(pyjson::dumps(&json!([head, names, budget, version, gortex])).as_bytes());
     let name = crate::stages::name(&feature);
     let out = store(ctx)?.join(&name);
     let manifest_path = out.join(format!("{stage}-{}.json", &key[..12]));
@@ -373,6 +377,7 @@ pub fn build(ctx: &Ctx, slug: Option<&str>, stage: Option<&str>, max_tokens: Opt
         v.insert("reused".into(), true.into());
         return Ok(with_ok(v));
     }
+    add_impact(ctx, &mut selection, &known)?;
     let admitted: Vec<String> = selection.files.iter().map(|(f, _)| f.clone()).collect();
     secrets::require_clean(ctx, &admitted)?;
     let identity = verdict(json!({"slug": name, "stage": stage, "head": head, "key": key, "repomix_version": version}));
@@ -393,18 +398,24 @@ struct Selection {
     excluded: Vec<Value>,
 }
 
-/// Refuses when an admitted file is dirty.
-fn select(ctx: &Ctx, feature: &Path, stage: &str, graph: &Value, hops: usize) -> Res<Selection> {
-    let known = tracked(ctx);
-    let (seed_files, unresolved) = seeds(ctx, feature, stage, Some(&known))?;
-    let mut selected = expand(graph, &seed_files, hops);
-    for file in crate::gortex::impact_files(ctx, &seed_files) {
-        if !selected.iter().any(|(f, _)| *f == file) {
-            selected.push((file, "gortex".into()));
-        }
-    }
+/// The graph selection (seeds and their hops), admitted, with the tracked files it was checked against. Refuses when an
+/// admitted file is dirty.
+fn select(ctx: &Ctx, feature: &Path, stage: &str, graph: &Value, hops: usize) -> Res<(Selection, BTreeSet<String>)> {
+    let tracked_files = tracked(ctx);
+    let (seed_files, unresolved) = seeds(ctx, feature, stage, Some(&tracked_files))?;
+    let known: BTreeSet<String> = tracked_files.into_iter().collect();
+    let selected = expand(graph, &seed_files, hops);
+    let (files, excluded) = admit_selected(ctx, &selected, &known)?;
+    Ok((Selection { files, seeds: seed_files, unresolved, excluded }, known))
+}
+
+/// Admitted files with why each was selected, and the exclusions.
+type Admitted = (Vec<(String, String)>, Vec<Value>);
+
+/// `selected` admitted (in path order, with why each was selected) and the exclusions; refuses a dirty admitted file.
+fn admit_selected(ctx: &Ctx, selected: &[(String, String)], known: &BTreeSet<String>) -> Res<Admitted> {
     let names: Vec<String> = selected.iter().map(|(f, _)| f.clone()).collect();
-    let (admitted, excluded) = admit(ctx, &names, Some(&known.into_iter().collect()));
+    let (admitted, excluded) = admit(ctx, &names, Some(known));
     if !admitted.is_empty() {
         let refs: Vec<&str> = admitted.iter().map(String::as_str).collect();
         let dirty = project::changed_files(ctx, &refs);
@@ -412,8 +423,27 @@ fn select(ctx: &Ctx, feature: &Path, stage: &str, graph: &Value, hops: usize) ->
             return fail_with("packed files have uncommitted changes; a pack is pinned to HEAD, so commit or stash them first", json!({"dirty": dirty}));
         }
     }
-    let files = admitted.iter().map(|f| (f.clone(), selected.iter().find(|(s, _)| s == f).map(|(_, r)| r.clone()).unwrap_or_default())).collect();
-    Ok(Selection { files, seeds: seed_files, unresolved, excluded })
+    let why: BTreeMap<&String, &String> = selected.iter().map(|(f, r)| (f, r)).collect();
+    let files = admitted.iter().map(|f| (f.clone(), why.get(f).map(|r| (*r).clone()).unwrap_or_default())).collect();
+    Ok((files, excluded))
+}
+
+/// Add the seeds' Gortex impact closure (tagged `gortex`) to a selection, admitted like the graph's files; asked only
+/// once no pack at this key exists.
+fn add_impact(ctx: &Ctx, sel: &mut Selection, known: &BTreeSet<String>) -> Res<()> {
+    let have: BTreeSet<String> =
+        sel.files.iter().map(|(f, _)| f.clone()).chain(sel.excluded.iter().filter_map(|e| e["path"].as_str().map(str::to_owned))).collect();
+    let extra: Vec<(String, String)> =
+        crate::gortex::impact_files(ctx, &sel.seeds).into_iter().filter(|f| !have.contains(f)).map(|f| (f, "gortex".to_owned())).collect();
+    if extra.is_empty() {
+        return Ok(());
+    }
+    let (files, excluded) = admit_selected(ctx, &extra, known)?;
+    sel.files.extend(files);
+    sel.files.sort();
+    sel.excluded.extend(excluded);
+    sel.excluded.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+    Ok(())
 }
 
 /// Walk the ladder into a temp file, then write the manifest and move the pack into place; older pairs pruned.
@@ -456,13 +486,22 @@ fn verdict_of(manifest: &Value) -> Verdict {
     v
 }
 
-/// Step down the ladder, recording every rung tried with its tokens and dropped files; seeds are never dropped.
+/// Step down the ladder, recording every rung tried with its tokens and dropped files; seeds are never dropped. A rung
+/// that only drops files from the run before it (same compression) is cut from that run's pack in Rust, by its per-file
+/// token counts, so Repomix runs at most once per compression setting.
 fn ladder(ctx: &Ctx, admitted: &[String], seed_set: &BTreeSet<&String>, budget: i64, out: &Path) -> Res<(Vec<String>, Vec<Value>)> {
     let mut steps = vec![];
     let mut files = admitted.to_vec();
+    let mut last: Option<(bool, Packed)> = None;
     for (rung, compress, seeds_only) in LADDER {
         files = if *seeds_only { admitted.iter().filter(|f| seed_set.contains(f)).cloned().collect() } else { admitted.to_vec() };
-        let tokens = run_repomix(ctx, &files, out, *compress)?;
+        let cut = last.as_ref().filter(|(c, _)| c == compress).and_then(|(_, run)| cut_pack(run, &files, out).transpose()).transpose()?;
+        let run = match cut {
+            Some(run) => run,
+            None => run_repomix(ctx, &files, out, *compress)?,
+        };
+        let tokens = run.total;
+        last = Some((*compress, run));
         let kept: BTreeSet<&String> = files.iter().collect();
         let dropped: Vec<&String> = admitted.iter().filter(|f| !kept.contains(f)).collect::<BTreeSet<_>>().into_iter().collect();
         steps.push(json!({"rung": rung, "tokens": tokens, "dropped": dropped}));
@@ -477,15 +516,66 @@ fn config_path(ctx: &Ctx) -> PathBuf {
     ctx.templates().join("knowledge").join("repomix.config.json")
 }
 
-/// Pack `files` into `out` with the plugin's config (secret check forced on); the token count, or a refusal.
+/// One pack written: the files it holds, its total tokens and each file's (as far as Repomix listed them).
+struct Packed {
+    files: Vec<String>,
+    total: i64,
+    per_file: BTreeMap<String, i64>,
+}
+
+fn count(text: &str) -> Option<i64> {
+    text.replace(',', "").parse().ok()
+}
+
+/// `xml` without the `<file path=...>...</file>` blocks of files not in `keep`; None when a block has no end. File
+/// contents are escaped (the config sets `parsableStyle`), so a literal `</file>` only ever closes a block.
+fn without_blocks(xml: &str, keep: &BTreeSet<&String>) -> Option<String> {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(m) = PACKED.captures(rest) {
+        let whole = m.get(0).expect("whole match");
+        let path = unescape(&m[1]);
+        out.push_str(&rest[..whole.start()]);
+        let end = whole.start() + rest[whole.start()..].find("</file>")? + "</file>".len();
+        if keep.contains(&path) {
+            out.push_str(&rest[whole.start()..end]);
+            rest = &rest[end..];
+        } else {
+            rest = rest[end..].strip_prefix('\n').unwrap_or(&rest[end..]);
+        }
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// The pack at `out` cut down to `keep` (a subset of what it holds), its tokens the total less the dropped files'. None
+/// when a file's count is unknown or the cut pack does not hold exactly `keep`: the caller runs Repomix instead.
+fn cut_pack(run: &Packed, keep: &[String], out: &Path) -> Res<Option<Packed>> {
+    let kept: BTreeSet<&String> = keep.iter().collect();
+    if run.files.iter().any(|f| !run.per_file.contains_key(f)) || keep.iter().any(|f| !run.files.contains(f)) {
+        return Ok(None);
+    }
+    let xml = std::fs::read_to_string(out).or_else(|e| fail(format!("cannot read {}: {e}", out.display())))?;
+    let Some(cut) = without_blocks(&xml, &kept) else { return Ok(None) };
+    if scan_output("", keep, &cut).is_err() {
+        return Ok(None);
+    }
+    project::write_text(out, &cut)?;
+    let total = run.total - run.files.iter().filter(|f| !kept.contains(f)).map(|f| run.per_file[f]).sum::<i64>();
+    let per_file = run.per_file.iter().filter(|(f, _)| kept.contains(f)).map(|(f, t)| (f.clone(), *t)).collect();
+    Ok(Some(Packed { files: keep.to_vec(), total, per_file }))
+}
+
+/// Pack `files` into `out` with the plugin's config (secret check forced on); the token counts, or a refusal.
 /// An empty selection writes an empty pack: repomix given no paths would pack the whole repository.
-fn run_repomix(ctx: &Ctx, files: &[String], out: &Path, compress: bool) -> Res<i64> {
+fn run_repomix(ctx: &Ctx, files: &[String], out: &Path, compress: bool) -> Res<Packed> {
     if files.is_empty() {
         project::write_text(out, "<files>\n</files>\n")?;
-        return Ok(0);
+        return Ok(Packed { files: vec![], total: 0, per_file: BTreeMap::new() });
     }
     let (config, output) = (config_path(ctx).to_string_lossy().into_owned(), out.to_string_lossy().into_owned());
-    let mut argv = vec!["repomix", "--stdin", "--config", config.as_str(), "--style", "xml", "--output", output.as_str()];
+    let top = files.len().to_string();
+    let mut argv = vec!["repomix", "--stdin", "--config", config.as_str(), "--style", "xml", "--output", output.as_str(), "--top-files-len", top.as_str()];
     if compress {
         argv.push("--compress");
     }
@@ -496,7 +586,11 @@ fn run_repomix(ctx: &Ctx, files: &[String], out: &Path, compress: bool) -> Res<i
         return fail_with(format!("repomix exited {}; no pack written", result.code), json!({"stderr": err}));
     }
     scan_output(&result.stdout, files, &std::fs::read_to_string(out).unwrap_or_default())?;
-    Ok(TOTAL.captures(&result.stdout).and_then(|m| m[1].replace(',', "").parse().ok()).unwrap_or(0))
+    let total = TOTAL.captures(&result.stdout).and_then(|m| count(&m[1])).unwrap_or(0);
+    let wanted: BTreeSet<&String> = files.iter().collect();
+    let per_file =
+        FILE_TOKENS.captures_iter(&result.stdout).filter_map(|c| Some((c[1].to_owned(), count(&c[2])?))).filter(|(f, _)| wanted.contains(f)).collect();
+    Ok(Packed { files: files.to_vec(), total, per_file })
 }
 
 /// Files Repomix's secret check flagged, read from its Security Check block only (the top-files list looks alike).

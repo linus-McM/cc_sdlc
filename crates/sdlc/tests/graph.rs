@@ -174,3 +174,27 @@ fn write_retires_only_the_old_graph_sdlc_wrote() {
     assert!(out.get("retired").is_none(), "{out:?}");
     assert!(repo.path("graphify-out/graph.json").exists() && repo.path("graphify-out/GRAPH_REPORT.md").exists());
 }
+
+/// A Go import path names its package directory: the longest directory it ends with wins, and every `.go` file there is
+/// imported. A Python module resolves at any depth (a `src/` layout), the first path in order when two match.
+#[test]
+fn go_and_python_imports_resolve_by_path_tail() {
+    let g = graph::build(
+        &src(&[
+            ("cmd/app/main.go", "package main\n\nimport \"example.com/m/pkg/util\"\n\nfunc main() {\n\tutil.Help()\n}\n"),
+            ("pkg/util/a.go", "package util\n\nfunc Help() {}\n"),
+            ("pkg/util/b.go", "package util\n\nfunc Other() {}\n"),
+            ("util/c.go", "package util\n\nfunc Help() {}\n"),
+            ("lib/x/mod.py", "def f():\n    return 1\n"),
+            ("src/x/mod.py", "def f():\n    return 1\n"),
+            ("app.py", "from x.mod import f\n\ndef g():\n    return f()\n"),
+        ]),
+        "abc1234",
+    );
+    let imports = links(&g, "imports");
+    assert!(imports.contains(&("cmd_app_main".into(), "pkg_util_a".into())), "{imports:?}");
+    assert!(imports.contains(&("cmd_app_main".into(), "pkg_util_b".into())), "{imports:?}");
+    assert!(!imports.iter().any(|(_, to)| to == "util_c"), "{imports:?}");
+    assert!(imports.contains(&("app".into(), "lib_x_mod".into())), "{imports:?}");
+    assert!(!imports.iter().any(|(_, to)| to == "src_x_mod"), "{imports:?}");
+}

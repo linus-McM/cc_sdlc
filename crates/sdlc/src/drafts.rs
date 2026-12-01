@@ -115,7 +115,7 @@ fn build(ctx: &Ctx, owner: &Path, digest: &str) -> Res<Value> {
 
 /// Lifecycle: one state per environment tier from `[deploy.environments]`, the approval gate, and the rehearsed rollback.
 fn deploy(ctx: &Ctx, owner: &Path, digest: &str) -> Res<Value> {
-    let conf = project::get(&project::config(ctx)?, &["deploy"]).cloned().unwrap_or_default();
+    let conf = project::get(&*project::config(ctx)?, &["deploy"]).cloned().unwrap_or_default();
     let envs: Vec<(String, Value)> = conf["environments"].as_object().map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
     if !(1..=3).contains(&envs.len()) {
         return fail(format!("the deploy draft lays out one to three environments, not {}; author the document by the recipe", envs.len()));
