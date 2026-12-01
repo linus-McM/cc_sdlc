@@ -4,7 +4,7 @@
 //! needed); `dispatch` maps each to its mechanic.
 
 use crate::project::{self, Ctx, Env, Res, Verdict};
-use crate::{build, checkpoint, deploy, docs, evals, gortex, handover, knowledge, maintain, packs, pyjson, stages, testing, workflows};
+use crate::{build, checkpoint, deploy, docs, evals, findings, gortex, handover, knowledge, maintain, packs, pyjson, stages, testing, workflows};
 use clap::{Arg, ArgMatches, Command, value_parser};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -28,6 +28,7 @@ pub const COMMANDS: &[(&str, Option<&str>, Option<&str>)] = &[
     ("build", Some("fix"), Some("plan.md")),
     ("test", Some("run"), Some("plan.md")),
     ("test", Some("review"), Some("plan.md")),
+    ("test", Some("merge"), Some("plan.md")),
     ("test", Some("evals"), None),
     ("deploy", Some("check"), Some("plan.md")),
     ("deploy", Some("rehearse"), Some("plan.md")),
@@ -65,9 +66,10 @@ pub struct Args {
     pub only: Option<String>,
     pub max_tokens: Option<i64>,
     pub install: bool,
+    pub from: Option<String>,
 }
 
-fn common() -> [Arg; 5] {
+fn common() -> [Arg; 6] {
     [
         Arg::new("slug").long("slug").help("feature slug (default: most recent)"),
         Arg::new("value").long("value").allow_negative_numbers(true).value_parser(value_parser!(f64)).help("metric value (maintain ingest)"),
@@ -80,6 +82,7 @@ fn common() -> [Arg; 5] {
             .long("install")
             .action(clap::ArgAction::SetTrue)
             .help("knowledge bootstrap: also wire hooks and MCP servers (Gortex) from inside a Claude Code session"),
+        Arg::new("from").long("from").help("findings JSON for test review / test merge: - for stdin, else a file path"),
     ]
 }
 
@@ -114,6 +117,7 @@ fn args_of(stage: &str, m: &ArgMatches) -> Args {
         only: text("only"),
         max_tokens: m.get_one::<i64>("max-tokens").copied(),
         install: m.get_flag("install"),
+        from: text("from"),
     }
 }
 
@@ -158,7 +162,11 @@ fn route(stage: &str, action: Option<&str>) -> Option<Mechanic> {
         ("build", "simplify") => |c, f, _| build::simplify(c, need(f)),
         ("build", "fix") => |_, f, ns| build::fix(need(f), arg(ns).unwrap_or("on")),
         ("test", "run") => |c, f, _| testing::run(c, need(f)),
-        ("test", "review") => |c, f, _| testing::review(c, need(f)),
+        ("test", "review") => |c, f, ns| match ns.from.as_deref() {
+            Some(source) => findings::write_review(c, need(f), source),
+            None => testing::review(c, need(f)),
+        },
+        ("test", "merge") => |c, f, ns| findings::merge(c, need(f), arg(ns).unwrap_or(""), ns.from.as_deref().unwrap_or("-")),
         ("test", "evals") => |c, _, _| evals::run(c),
         ("deploy", "check") => |c, f, ns| deploy::check(c, need(f), arg(ns).unwrap_or("dev")),
         ("deploy", "rehearse") => |c, f, _| deploy::rehearse(c, need(f)),

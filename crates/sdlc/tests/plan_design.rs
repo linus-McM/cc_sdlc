@@ -254,6 +254,7 @@ fn every_python_command_is_dispatched() {
         &["build", "fix", "on"],
         &["test", "run"],
         &["test", "review"],
+        &["test", "merge", "code-review", "--from", "-"],
         &["test", "evals"],
         &["deploy", "check", "dev"],
         &["deploy", "rehearse"],

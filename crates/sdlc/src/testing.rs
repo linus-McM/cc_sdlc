@@ -222,17 +222,22 @@ pub fn builtin_missing(ctx: &Ctx, review_md: &str) -> Res<Vec<String>> {
     Ok(builtin_record(ctx, review_md)?.0)
 }
 
+/// The `[test] builtin_review` skills the gate asks for: a `gortex-*` one only while Gortex is on.
+pub fn builtin_names(ctx: &Ctx) -> Res<Vec<String>> {
+    let gortex = crate::gortex::enabled(ctx)?;
+    Ok(project::strings(project::get(&project::config(ctx)?, &["test", "builtin_review"]))
+        .into_iter()
+        .filter(|n| gortex || !n.starts_with("gortex-"))
+        .collect())
+}
+
 /// (missing, skipped): the skills `builtin_missing` reports, and those of them whose only line says `skipped`.
 fn builtin_record(ctx: &Ctx, review_md: &str) -> Res<(Vec<String>, Vec<String>)> {
     if ctx.env.off("SDLC_BUILTIN_REVIEW") {
         return Ok((vec![], vec![]));
     }
     let body = a::section(review_md, "Built-in review").unwrap_or_default();
-    let gortex = crate::gortex::enabled(ctx)?;
-    let names: Vec<String> = project::strings(project::get(&project::config(ctx)?, &["test", "builtin_review"]))
-        .into_iter()
-        .filter(|n| gortex || !n.starts_with("gortex-"))
-        .collect();
+    let names = builtin_names(ctx)?;
     let (mut missing, mut skipped) = (vec![], vec![]);
     for name in &names {
         let lines: Vec<String> =
