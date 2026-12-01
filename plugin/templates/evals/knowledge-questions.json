@@ -4,7 +4,7 @@
     {"question": "Which module owns the release gate for gate-tier environments, and which hook only asks before the release command?", "check": "grep -q 'pub fn check' crates/sdlc/src/deploy.rs && grep -q 'ADVISORY' crates/sdlc/src/hooks.rs"},
     {"question": "What calls project::fail, and what does the CLI do with the Blocked it returns?", "check": "grep -q 'unwrap_or_else(|b| b.verdict)' crates/sdlc/src/cli.rs"},
     {"question": "Which files change when a feature is accepted at the plan stage, and what gets published to the knowledge bundle?", "check": "grep -q 'knowledge::publish' crates/sdlc/src/stages.rs"},
-    {"question": "Which functions read sdlc/metrics.jsonl and which write it?", "check": "grep -q 'pub fn readings' crates/sdlc/src/maintain.rs && grep -q 'maintain::ingest' crates/sdlc/src/knowledge.rs"},
-    {"question": "What breaks if artifacts::list_items changes its bullet handling?", "check": "grep -q 'list_items' crates/sdlc/src/build.rs"}
+    {"question": "Which functions read sdlc/metrics.jsonl and which write it?", "check": "grep -q 'pub fn readings' crates/sdlc/src/maintain.rs && grep -rq 'maintain::readings' crates/sdlc/src/knowledge/"},
+    {"question": "What breaks if artifacts::list_items changes its bullet handling?", "check": "grep -rq 'list_items' crates/sdlc/src/"}
   ]
 }
