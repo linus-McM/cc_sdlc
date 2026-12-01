@@ -84,8 +84,8 @@ fn binary_reports_its_version() {
 #[test]
 fn missing_binary_is_fetched_verified_and_run() {
     let b = sandbox(&fake_sdlc(VERSION), None);
-    let (code, out) = run(&b, &launcher::hook(VERSION, "pre-edit"), "{}");
-    assert_eq!((code, out.trim()), (0, "ran hook pre-edit"));
+    let (code, out) = run(&b, &launcher::hook(VERSION, "session-start"), "{}");
+    assert_eq!((code, out.trim()), (0, "ran hook session-start"));
     assert_eq!(calls(&b), [format!("curl {}/v{VERSION}/{}", launcher::RELEASES, asset())]);
     assert!(b.plugin.join("bin/sdlc").exists() && !b.plugin.join("bin").join(asset()).exists());
 }
@@ -95,8 +95,8 @@ fn local_binary_skips_download() {
     let b = sandbox("unused", None);
     std::fs::write(b.plugin.join("bin/sdlc"), fake_sdlc(VERSION)).unwrap();
     chmod(&b.plugin.join("bin/sdlc"));
-    let (code, out) = run(&b, &launcher::hook(VERSION, "post-bash"), "{}");
-    assert_eq!((code, out.trim()), (0, "ran hook post-bash"));
+    let (code, out) = run(&b, &launcher::hook(VERSION, "session-start"), "{}");
+    assert_eq!((code, out.trim()), (0, "ran hook session-start"));
     assert!(calls(&b).is_empty());
 }
 
@@ -105,7 +105,7 @@ fn version_mismatch_refetches() {
     let b = sandbox(&fake_sdlc(VERSION), None);
     std::fs::write(b.plugin.join("bin/sdlc"), fake_sdlc("0.9.0")).unwrap();
     chmod(&b.plugin.join("bin/sdlc"));
-    let (code, _) = run(&b, &launcher::hook(VERSION, "pre-edit"), "{}");
+    let (code, _) = run(&b, &launcher::hook(VERSION, "session-start"), "{}");
     assert_eq!(code, 0);
     assert_eq!(calls(&b).len(), 1);
     let now = Command::new(b.plugin.join("bin/sdlc")).arg("--version").output().unwrap();
@@ -115,13 +115,35 @@ fn version_mismatch_refetches() {
 #[test]
 fn checksum_mismatch_refuses() {
     let b = sandbox(&fake_sdlc(VERSION), Some("deadbeef"));
-    let (code, out) = run(&b, &launcher::hook(VERSION, "pre-edit"), "{}");
-    assert_eq!((code, out.as_str()), (0, ""), "a hook never blocks the tool call");
+    let (code, out) = run(&b, &launcher::hook(VERSION, "session-start"), "{}");
+    assert_eq!(code, 0, "a hook never blocks the session");
+    assert!(out.contains("could not be installed"), "{out}");
     assert!(!b.plugin.join("bin/sdlc").exists() && !b.plugin.join("bin").join(asset()).exists(), "nothing unverified is left behind");
     let unlisted = sandbox(&fake_sdlc(VERSION), None);
     std::fs::write(unlisted.plugin.join("bin/SHA256SUMS"), "").unwrap();
-    run(&unlisted, &launcher::hook(VERSION, "pre-edit"), "{}");
+    run(&unlisted, &launcher::hook(VERSION, "session-start"), "{}");
     assert!(!unlisted.plugin.join("bin/sdlc").exists(), "an asset the sums file does not list is never installed");
+}
+
+/// The tool-use hooks run on every Edit and Bash call, so their line only execs an installed binary: no `--version` check,
+/// no `uname`, no download (SessionStart installs and verifies). A missing binary skips the hook with exit 0.
+#[test]
+fn tool_hooks_only_exec_the_installed_binary() {
+    for event in ["pre-edit", "pre-bash", "post-edit", "post-bash"] {
+        let line = launcher::hook(VERSION, event);
+        for word in ["--version", "uname", "curl", "$("] {
+            assert!(!line.contains(word), "{word:?} in the {event} line: {line}");
+        }
+        let b = sandbox(&fake_sdlc(VERSION), None);
+        let (code, out) = run(&b, &line, "{}");
+        assert_eq!((code, out.as_str()), (0, ""), "{event}: a missing binary skips the hook");
+        assert!(calls(&b).is_empty() && !b.plugin.join("bin/sdlc").exists(), "{event}: a tool hook never downloads");
+        std::fs::write(b.plugin.join("bin/sdlc"), fake_sdlc("0.9.0")).unwrap();
+        chmod(&b.plugin.join("bin/sdlc"));
+        let (code, out) = run(&b, &line, "{}");
+        assert_eq!((code, out.trim()), (0, format!("ran hook {event}").as_str()), "{event}: the installed binary runs as is");
+        assert!(calls(&b).is_empty());
+    }
 }
 
 #[test]
