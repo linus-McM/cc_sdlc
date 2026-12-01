@@ -429,6 +429,14 @@ pub struct Output {
     pub stderr: String,
 }
 
+impl Output {
+    /// What the command said: its stderr, or its stdout when stderr is empty, trimmed.
+    pub fn said(&self) -> &str {
+        let err = self.stderr.trim();
+        if err.is_empty() { self.stdout.trim() } else { err }
+    }
+}
+
 /// The bound on an external call unless the caller names another: a hung tool never holds a verdict.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Installs, downloads, pack builds, document renders and commits that run the project's own hooks.
@@ -894,6 +902,11 @@ pub fn git_dir(root: &Path) -> Option<PathBuf> {
 /// top level by a nested `.sdlc.toml` has none of its own), found without spawning git, like `git rev-parse --git-dir`.
 pub fn enclosing_git_dir(root: &Path) -> Option<PathBuf> {
     root.ancestors().find(|dir| dir.join(".git").exists()).and_then(git_dir)
+}
+
+/// Whether `root` is a linked worktree: its `.git` is a file naming the git dir, not the directory itself.
+pub fn is_linked_worktree(root: &Path) -> bool {
+    root.join(".git").is_file()
 }
 
 /// The git dir shared by every worktree of the repository checked out at `root`.

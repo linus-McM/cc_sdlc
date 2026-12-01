@@ -123,11 +123,11 @@ pub fn publish(ctx: &Ctx, feature: &Path, actor: &str) -> Res {
     if !enabled(ctx)? {
         return Ok(skipped());
     }
-    let rel = format!("features/{}.md", crate::stages::name(feature));
+    let rel = format!("features/{}.md", project::file_name(feature));
     let path = bundle_dir(ctx)?.join(&rel);
     refresh(ctx)?;
     if !path.exists() {
-        return fail_with(format!("no concept generated for {}; run `sdlc knowledge refresh`", crate::stages::name(feature)), json!({"concept": rel}));
+        return fail_with(format!("no concept generated for {}; run `sdlc knowledge refresh`", project::file_name(feature)), json!({"concept": rel}));
     }
     let (mut front, body) = split_document(&project::read_text(&path)?);
     let who = as_actor(actor);
@@ -137,7 +137,7 @@ pub fn publish(ctx: &Ctx, feature: &Path, actor: &str) -> Res {
     front.insert("status".into(), status.clone());
     front.insert("verified".into(), Value::Array(events));
     project::write_whole(&path, &(dump_frontmatter(&front) + "\n" + &body))?;
-    let title = front.get("title").map_or_else(|| crate::stages::name(feature), text_of);
+    let title = front.get("title").map_or_else(|| project::file_name(feature), text_of);
     append_log(ctx, &[format!("**Update**: [{title}](/{rel}) verified by {who}.")])?;
     Ok(verdict(json!({"ok": true, "concept": rel, "actor": who, "status": status})))
 }

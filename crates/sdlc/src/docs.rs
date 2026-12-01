@@ -144,7 +144,12 @@ pub fn sources(owner: &Path, stage: &str) -> Vec<PathBuf> {
 }
 
 pub fn sha256(data: &[u8]) -> String {
-    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    hex(&Sha256::digest(data))
+}
+
+/// Lowercase hex of a digest.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The bytes a document describes, minus what the pipeline itself rewrites after delivery: a missing source is empty,
@@ -171,7 +176,7 @@ pub fn digests(ctx: &Ctx, paths: &[PathBuf]) -> (Vec<Value>, String) {
         whole.update(format!("{rel}\n").as_bytes());
         whole.update(&data);
     }
-    (entries, whole.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    (entries, hex(&whole.finalize()))
 }
 
 /// The JSON object `deliver --json` prints (pretty-printed over many lines, after any progress text).
@@ -258,7 +263,7 @@ pub fn render(ctx: &Ctx, owner: &Path, stage: &str) -> Res {
     let out = project::run_cmd(ctx, &argv, Opts { env: NO_NETWORK, ..Opts::long() });
     let receipt = if out.code == 0 { receipt_of(&out.stdout) } else { None };
     let Some(receipt) = receipt else {
-        let text = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+        let text = out.said();
         let tail = project::tail(text, 400);
         let what = if out.code != 0 { format!("exited {}", out.code) } else { "printed no receipt (exit 0)".into() };
         return fail_with(

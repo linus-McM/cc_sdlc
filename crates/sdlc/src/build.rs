@@ -3,7 +3,6 @@
 use crate::artifacts as a;
 use crate::checkpoint;
 use crate::project::{self, Ctx, Opts, Res, Verdict, fail, fail_with, verdict};
-use crate::stages;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -57,10 +56,6 @@ fn run_configured(ctx: &Ctx, cmd: &str, group: bool) -> Verdict {
     verdict(json!({"cmd": cmd, "exit": out.code, "tail": tail}))
 }
 
-fn field<'a>(entry: &'a Value, key: &str) -> &'a str {
-    project::s(entry, &[key])
-}
-
 /// The plan step number a step name names: `3`, `step 3` and `3: parse` all name "3".
 pub fn step_number(step: &str) -> Option<String> {
     STEP.captures(step.trim()).map(|m| m[1].to_owned())
@@ -76,8 +71,8 @@ pub fn completed(log: &[Value]) -> Vec<String> {
     let mut done = vec![];
     let mut open: BTreeSet<String> = BTreeSet::new();
     for entry in log {
-        let step = field(entry, "step");
-        match field(entry, "phase") {
+        let step = project::s(entry, &["step"]);
+        match project::s(entry, &["phase"]) {
             "red" => {
                 open.insert(step_key(step));
             }
@@ -155,7 +150,11 @@ pub fn plan_steps(feature: &Path) -> Res<Vec<(u64, String)>> {
 
 /// Whether the log's last red or green for `key` is a red: the step's test is written and waits for its green.
 fn open_red(log: &[Value], key: &str) -> bool {
-    log.iter().rev().filter(|e| matches!(field(e, "phase"), "red" | "green") && step_key(field(e, "step")) == key).map(|e| field(e, "phase")).next()
+    log.iter()
+        .rev()
+        .filter(|e| matches!(project::s(e, &["phase"]), "red" | "green") && step_key(project::s(e, &["step"])) == key)
+        .map(|e| project::s(e, &["phase"]))
+        .next()
         == Some("red")
 }
 
@@ -201,7 +200,7 @@ pub fn position(ctx: &Ctx, feature: &Path, log: &[Value]) -> Res<Verdict> {
 /// `build resume`: the next unfinished plan step from plan.md and tdd.jsonl, and what to do about it.
 pub fn resume(ctx: &Ctx, feature: &Path) -> Res {
     let log = project::read_jsonl(&feature.join("tdd.jsonl"))?;
-    let mut out = verdict(json!({"ok": true, "slug": stages::name(feature)}));
+    let mut out = verdict(json!({"ok": true, "slug": project::file_name(feature)}));
     out.extend(position(ctx, feature, &log)?);
     Ok(out)
 }
@@ -386,7 +385,7 @@ pub fn tdd(ctx: &Ctx, feature: &Path, phase: &str, step: &str, selector: Option<
     let step = resolve_step(feature, given)?;
     let step = step.as_str();
     let key = step_key(step);
-    if phase == "green" && !log.iter().any(|e| field(e, "phase") == "red" && step_key(field(e, "step")) == key) {
+    if phase == "green" && !log.iter().any(|e| project::s(e, &["phase"]) == "red" && step_key(project::s(e, &["step"])) == key) {
         return fail(format!("no red run recorded for step '{given}'; run `build red {given}` first"));
     }
     let cmd = one.clone().unwrap_or_else(|| full.clone());
@@ -470,8 +469,8 @@ pub fn progress(feature: &Path) -> Res<Option<String>> {
     let remaining = if missing.is_empty() { "none".to_owned() } else { missing.join(", ") };
     let mut lines = vec![format!("Steps green: {} of {}; remaining: {remaining}", plan.steps.len() - missing.len(), plan.steps.len())];
     for (phase, label) in [("red", "Last red"), ("green", "Last green")] {
-        if let Some(e) = log.iter().rev().find(|e| field(e, "phase") == phase) {
-            lines.push(format!("{label}: {} ({})", field(e, "step"), field(e, "ts")));
+        if let Some(e) = log.iter().rev().find(|e| project::s(e, &["phase"]) == phase) {
+            lines.push(format!("{label}: {} ({})", project::s(e, &["step"]), project::s(e, &["ts"])));
         }
     }
     Ok(Some(format!("## Progress\n{}\n", lines.join("\n"))))
@@ -501,7 +500,7 @@ pub fn commit_step(ctx: &Ctx, feature: &Path, step: &str) -> Res {
     if files.is_empty() {
         return Ok(verdict(json!({"ok": true, "committed": false, "reason": "nothing to commit"})));
     }
-    let message = format!("build({}): {step}", stages::name(feature));
+    let message = format!("build({}): {step}", project::file_name(feature));
     checkpoint::commit_files(ctx, &files, &message, checkpoint::Commit { hooks: true, env: &[], stdout_fallback: true })?;
     Ok(verdict(json!({"ok": true, "committed": true, "message": message, "files": files.len()})))
 }
@@ -512,7 +511,7 @@ pub fn simplify_required(ctx: &Ctx) -> Res<bool> {
 
 /// A simplify pass is recorded and no step went green after it.
 pub fn simplified(log: &[Value]) -> bool {
-    log.iter().rev().map(|e| field(e, "phase")).find(|p| *p == "green" || *p == "simplify") == Some("simplify")
+    log.iter().rev().map(|e| project::s(e, &["phase"])).find(|p| *p == "green" || *p == "simplify") == Some("simplify")
 }
 
 /// Record the `/simplify` pass over the finished build: the test and lint commands pass, plan sync passes, and the

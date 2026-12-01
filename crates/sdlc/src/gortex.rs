@@ -196,9 +196,9 @@ fn paths(ctx: &Ctx, conf: &Value) -> Vec<PathBuf> {
     found
 }
 
-/// Every gortex this project can run, PATH first, then the install dir, with the version each reports.
-fn candidates(ctx: &Ctx, conf: &Value) -> Vec<(PathBuf, String)> {
-    paths(ctx, conf).into_iter().filter_map(|p| version_of(ctx, &p).map(|v| (p, v))).collect()
+/// Of `paths`, every gortex that runs, in order, with the version each reports.
+fn candidates(ctx: &Ctx, paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    paths.iter().filter_map(|p| version_of(ctx, p).map(|v| (p.clone(), v))).collect()
 }
 
 /// The gortex to run: the only one there is, or of several the first at the pinned version or newer, else the first that
@@ -209,7 +209,7 @@ pub fn binary(ctx: &Ctx) -> Option<PathBuf> {
     if paths.len() < 2 {
         return paths.pop();
     }
-    let found = candidates(ctx, &conf);
+    let found = candidates(ctx, &paths);
     let want = asset().and_then(|a| pinned(ctx, &a).ok()).map(|(v, _)| v);
     found.iter().find(|(_, v)| want.as_deref().is_none_or(|w| at_least(v, w))).or(found.first()).map(|(p, _)| p.clone())
 }
@@ -237,11 +237,12 @@ pub fn binary_present(ctx: &Ctx, _: &Value) -> Step<Presence> {
     let Some(asset) = asset() else { return Err(Stop::Skipped("Gortex publishes no release for this platform".into())) };
     let (want, _) = pinned(ctx, &asset)?;
     let conf = conf(ctx)?;
-    let found = candidates(ctx, &conf);
+    let paths = paths(ctx, &conf);
+    let found = candidates(ctx, &paths);
     if found.is_empty()
-        && let Some(stuck) = paths(ctx, &conf).into_iter().find(|p| hung(p))
+        && let Some(stuck) = paths.iter().find(|p| hung(p))
     {
-        return Err(Stop::Failed(format!("{}; not reinstalling it", hung_reason(&stuck))));
+        return Err(Stop::Failed(format!("{}; not reinstalling it", hung_reason(stuck))));
     }
     if let Some((path, v)) = found.iter().find(|(_, v)| at_least(v, &want)) {
         return Ok(Presence::Yes(Some(format!("gortex {v} at {}", path.display()))));
@@ -383,7 +384,7 @@ pub fn install_setup(ctx: &Ctx, _: &Value) -> Step<String> {
 /// The checkout Gortex tracks for this project: the primary one, also from a linked worktree.
 fn primary_root(ctx: &Ctx) -> PathBuf {
     let root = ctx.root.canonicalize().unwrap_or_else(|_| ctx.root.clone());
-    if !ctx.root.join(".git").is_file() {
+    if !project::is_linked_worktree(&ctx.root) {
         return root;
     }
     project::common_dir(&ctx.root).and_then(|d| d.parent().map(Path::to_path_buf)).unwrap_or(root)
@@ -407,7 +408,7 @@ pub fn track_present(ctx: &Ctx, _: &Value) -> Step<Presence> {
     if !project::truthy(conf(ctx)?.get("track")) {
         return Err(Stop::Skipped("[gortex] track = false".into()));
     }
-    let linked = ctx.root.join(".git").is_file();
+    let linked = project::is_linked_worktree(&ctx.root);
     Ok(match (tracked(ctx, &bin), linked) {
         (true, true) => Presence::Yes(Some(format!("tracked through the primary checkout {}", primary_root(ctx).display()))),
         (true, false) => Presence::Yes(None),
@@ -486,7 +487,7 @@ fn ask_raw(ctx: &Ctx, bin: &Path, args: &[&str]) -> Value {
         match serde_json::from_str::<Value>(&out.stdout) {
             Ok(v) if out.code == 0 => v,
             _ => {
-                let why = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+                let why = out.said();
                 json!({"error": project::tail(why, 300)})
             }
         }
@@ -589,7 +590,7 @@ pub fn facts(ctx: &Ctx, slug: Option<&str>, stage: Option<&str>) -> Res {
         .filter(|(_, v)| v.get("error").is_some() || v.as_array().is_some_and(|a| a.iter().any(|i| i.get("error").is_some())))
         .map(|(k, _)| k)
         .collect();
-    let name = crate::stages::name(&feature);
+    let name = project::file_name(&feature);
     let path = ctx.root.join(crate::graph::OUT_DIR).join("facts").join(&name).join(format!("{stage}.json"));
     project::private_dir(&ctx.root.join(crate::graph::OUT_DIR))?;
     let head = project::head_commit(ctx);
@@ -603,7 +604,7 @@ pub fn facts(ctx: &Ctx, slug: Option<&str>, stage: Option<&str>) -> Res {
 fn daemon_problem(ctx: &Ctx, bin: &Path) -> Option<String> {
     let out = call(ctx, bin, &["daemon", "status"], probe_for(ctx));
     (out.code != 0).then(|| {
-        let why = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+        let why = out.said();
         format!("`gortex daemon status` failed: {}", project::tail(why, 120))
     })
 }

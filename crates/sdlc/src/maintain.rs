@@ -116,7 +116,7 @@ pub fn last_released(ctx: &Ctx) -> Res<Option<String>> {
     for feature in project::features(ctx) {
         let Some(ts) = deploy::production(&feature).unwrap_or_default().iter().filter_map(|d| d["ts"].as_str().map(str::to_owned)).max() else { continue };
         if best.as_ref().is_none_or(|(t, _)| ts >= *t) {
-            best = Some((ts, stages::name(&feature)));
+            best = Some((ts, project::file_name(&feature)));
         }
     }
     Ok(best.map(|(_, slug)| slug))

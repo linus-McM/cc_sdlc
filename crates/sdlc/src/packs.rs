@@ -365,7 +365,7 @@ pub fn build(ctx: &Ctx, slug: Option<&str>, stage: Option<&str>, max_tokens: Opt
     let names: Vec<&String> = selection.files.iter().map(|(f, _)| f).collect();
     let gortex = crate::gortex::enabled(ctx)?;
     let key = crate::docs::sha256(pyjson::dumps(&json!([head, names, budget, version, gortex])).as_bytes());
-    let name = crate::stages::name(&feature);
+    let name = project::file_name(&feature);
     let out = store(ctx)?.join(&name);
     let manifest_path = out.join(format!("{stage}-{}.json", &key[..12]));
     let cached = project::read_json(&manifest_path, Value::Null)?;
@@ -650,7 +650,7 @@ pub fn require(ctx: &Ctx, feature: &Path, stage: &str) -> Res {
     if let Some(reason) = missing_repomix(ctx) {
         return fail(reason);
     }
-    let slug = crate::stages::name(feature);
+    let slug = project::file_name(feature);
     let command = format!("sdlc knowledge pack {stage} --slug {slug}");
     let head = project::head_commit(ctx);
     let at_head = |m: &Option<Value>| m.as_ref().is_some_and(|m| m["head"] == head.as_str());

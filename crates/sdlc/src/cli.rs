@@ -235,7 +235,7 @@ fn run(ctx: &Ctx, ns: &Args) -> Res {
         None => None,
     };
     if let Some(feature) = &feature {
-        project::record_active(ctx, &stages::name(feature));
+        project::record_active(ctx, &project::file_name(feature));
     }
     dispatch(ctx, feature.as_deref(), ns)
 }
@@ -286,7 +286,7 @@ fn entry_slug(ctx: &Ctx, stage: &str, ns: &Args, result: &Verdict) -> Option<Str
         Some(slug) => project::feature(ctx, Some(slug)).ok(),
         None => project::active(ctx).or_else(|| project::feature(ctx, None).ok()),
     };
-    feature.map(|f| stages::name(&f))
+    feature.map(|f| project::file_name(&f))
 }
 
 /// `workflow.args`, ready to pass: `slug`, `facts` (`knowledge facts <stage>`), `pack` (`knowledge pack <stage>`) and
@@ -300,7 +300,7 @@ pub fn workflow_args(ctx: &Ctx, stage: &str, slug: Option<&str>) -> Res<Verdict>
         (_, None) => project::active(ctx).or_else(|| project::feature(ctx, None).ok()),
     };
     if let Some(feature) = feature {
-        let name = stages::name(&feature);
+        let name = project::file_name(&feature);
         let path_of = |v: &Verdict| (v.get("ok") == Some(&Value::Bool(true)) && v.get("skipped").is_none()).then(|| v.get("path").cloned()).flatten();
         args.insert("slug".into(), name.clone().into());
         if let Some(path) = path_of(&project::attempt(|| gortex::facts(ctx, Some(&name), Some(stage)))) {

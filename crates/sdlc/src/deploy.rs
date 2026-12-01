@@ -2,7 +2,7 @@
 
 use crate::artifacts as a;
 use crate::project::{self, Ctx, Res, fail, fail_with, verdict};
-use crate::{build, checkpoint, docs, knowledge, pyjson, stages, testing};
+use crate::{build, checkpoint, docs, knowledge, pyjson, testing};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
@@ -233,7 +233,7 @@ pub fn pr_body(ctx: &Ctx, feature: &Path) -> Res {
         a::section(&intent, "Problem").unwrap_or_default(),
         String::new(),
         "### Artifacts".into(),
-        format!("- sdlc/{}/intent.md, spec.md, plan.md (accepted)", stages::name(feature)),
+        format!("- sdlc/{}/intent.md, spec.md, plan.md (accepted)", project::file_name(feature)),
         format!("- test-report: {passed}, tdd cycles: {cycles}"),
         format!("- review: Important: {important}, Nit: {nits}"),
         String::new(),

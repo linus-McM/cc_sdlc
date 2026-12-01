@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-/// The timed events: the four tool-use hooks and post-commit (a no-op since 1.3, kept for installs whose git hook still calls it).
-pub const EVENTS: &[&str] = &["pre-edit", "pre-bash", "post-edit", "post-bash", "post-commit"];
+/// The timed events, from `sdlc::hooks::EVENTS`: the four tool-use hooks and post-commit (a no-op since 1.3, kept for
+/// installs whose git hook still calls it); session start is not timed.
+pub static EVENTS: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| sdlc::hooks::EVENTS.iter().copied().filter(|e| *e != "session-start").collect());
 
 pub fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask sits in the workspace root").to_path_buf()
@@ -97,7 +99,7 @@ pub fn payload(root: &Path, event: &str) -> Value {
 }
 
 /// The tool-use events hooks.json starts through the launcher line (post-commit is a git hook, not a hooks.json entry).
-pub const LINE_EVENTS: &[&str] = &["pre-edit", "pre-bash", "post-edit", "post-bash"];
+pub static LINE_EVENTS: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| EVENTS.iter().copied().filter(|e| *e != "post-commit").collect());
 
 /// The median the hooks.json pre-edit line should stay under, in milliseconds, net of [`SH_FLOOR`].
 pub const LINE_TARGET_MS: f64 = 4.0;

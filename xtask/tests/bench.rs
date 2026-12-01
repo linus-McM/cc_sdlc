@@ -4,7 +4,7 @@ use xtask::{EVENTS, Report, Runner, bench, fixture, median, slower};
 #[test]
 fn median_of_50_per_event() {
     let dir = tempfile::tempdir().unwrap();
-    let report = bench(&Runner::Shell("cat >/dev/null".into()), 50, EVENTS, dir.path()).unwrap();
+    let report = bench(&Runner::Shell("cat >/dev/null".into()), 50, &EVENTS, dir.path()).unwrap();
     assert_eq!(report.runs, 50);
     assert_eq!(report.medians.keys().map(String::as_str).collect::<Vec<_>>(), {
         let mut e = EVENTS.to_vec();
@@ -40,7 +40,7 @@ fn graph_build_within_post_commit_budget() {
     assert!(built.success());
     let baseline = Report::from_json(&serde_json::from_str(&std::fs::read_to_string(root.join("xtask/bench-python.json")).unwrap()).unwrap()).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let report = bench(&Runner::Bin(xtask::release_bin(&root)), 5, EVENTS, dir.path()).unwrap();
+    let report = bench(&Runner::Bin(xtask::release_bin(&root)), 5, &EVENTS, dir.path()).unwrap();
     assert!(slower(&baseline, &report).is_empty(), "{:?}", slower(&baseline, &report));
     // Since 1.3 the post-commit hook refreshes nothing (the bundle refreshes at stage boundaries), so the graph build is
     // timed through the command that now runs it: a median of 5 cold refreshes (graph and bundle removed before each),

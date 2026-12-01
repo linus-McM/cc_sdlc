@@ -63,7 +63,7 @@ pub fn notes(text: &str) -> Option<&str> {
 /// Overwrite the feature's HANDOVER.md atomically: the generated summary, a `## Progress` block once plan.md has steps,
 /// and the earlier file's `## Notes` section kept verbatim.
 pub fn write_for(ctx: &Ctx, feature: &Path, stage: &str, action: &str, produced: &Path, next: &str) -> Res<String> {
-    let title = std::fs::read_to_string(feature.join("intent.md")).map_or_else(|_| stages::name(feature), |t| a::title(&t));
+    let title = std::fs::read_to_string(feature.join("intent.md")).map_or_else(|_| project::file_name(feature), |t| a::title(&t));
     let items = open_items(feature);
     let items = if items.is_empty() { "- none".to_owned() } else { items.join("\n") };
     let progress = build::progress(feature)?.map_or_else(String::new, |p| p + "\n");

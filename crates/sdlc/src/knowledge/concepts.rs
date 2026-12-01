@@ -211,7 +211,7 @@ pub(super) fn module_concepts(g: &Value, comms: &[Community], plans: &Plans, tit
         let backlinks: Vec<String> = plans
             .iter()
             .filter(|(_, f)| f.iter().any(|x| files.contains(x)))
-            .map(|(d, _)| format!("- [{}](/features/{}.md)", titles[d], crate::stages::name(d)))
+            .map(|(d, _)| format!("- [{}](/features/{}.md)", titles[d], project::file_name(d)))
             .collect();
         let body = section("Files", &c.files.iter().map(|f| format!("- `{f}`")).collect::<Vec<_>>(), "none")
             + &section(
@@ -285,7 +285,7 @@ pub(super) fn feature_concepts(ctx: &Ctx, plans: &Plans, titles: &HashMap<PathBu
         let title = &titles[d];
         let first = a::first_line(&get("Problem"));
         out.push(Concept::new(
-            format!("features/{}.md", crate::stages::name(d)),
+            format!("features/{}.md", project::file_name(d)),
             "Feature",
             title,
             if first.is_empty() { title } else { &first },

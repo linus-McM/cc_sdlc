@@ -4,7 +4,7 @@
 
 use crate::artifacts as a;
 use crate::project::{self, Ctx, Res, fail};
-use crate::{maintain, pyjson, stages};
+use crate::{maintain, pyjson};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -160,7 +160,8 @@ fn deploy(ctx: &Ctx, owner: &Path, digest: &str) -> Res<Value> {
     }
     let body = owner.join("pr-body.md");
     let text = std::fs::read_to_string(&body).unwrap_or_default();
-    let title = if text.trim().is_empty() { stages::name(owner) } else { text.lines().next().unwrap_or("").trim_start_matches(['#', ' ']).trim().to_owned() };
+    let title =
+        if text.trim().is_empty() { project::file_name(owner) } else { text.lines().next().unwrap_or("").trim_start_matches(['#', ' ']).trim().to_owned() };
     let rollback = project::s(&conf, &["rollback"]);
     let mut release = vec![clip(&title, 64), if rollback.is_empty() { "rollback: not configured".into() } else { format!("rollback: {}", clip(rollback, 50)) }];
     release.extend(envs.iter().filter(|(_, t)| tier(t) == "gate").map(|(e, _)| format!("{e} asks first, after a rehearsed rollback")));

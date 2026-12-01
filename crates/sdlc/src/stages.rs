@@ -81,20 +81,16 @@ fn refuse_existing(ctx: &Ctx, stage: &str, feature: &Path) -> Res<()> {
         let next = if stage == APPROVAL { "sdlc build resume".to_owned() } else { format!("continue with {}", next_command(stage)) };
         return fail_with(
             format!("{artifact} is accepted; `{stage} new` never overwrites an accepted artifact"),
-            json!({"slug": name(feature), "path": path, "next": next}),
+            json!({"slug": project::file_name(feature), "path": path, "next": next}),
         );
     }
     if !untouched(ctx, artifact, &text)? {
         return fail_with(
             format!("{} already exists", path.display()),
-            json!({"slug": name(feature), "path": path, "next": format!("edit {artifact}, then `{stage} check`; delete it first to start over")}),
+            json!({"slug": project::file_name(feature), "path": path, "next": format!("edit {artifact}, then `{stage} check`; delete it first to start over")}),
         );
     }
     Ok(())
-}
-
-pub fn name(feature: &Path) -> String {
-    project::file_name(feature)
 }
 
 pub fn new(stage: &str, ctx: &Ctx, title: Option<&str>, slug: Option<&str>) -> Res {
@@ -118,7 +114,9 @@ pub fn new(stage: &str, ctx: &Ctx, title: Option<&str>, slug: Option<&str>) -> R
     }
     let path = feature.join(artifact);
     project::write_text(&path, &a::render(&ctx.templates().join(artifact), &fields)?)?;
-    let mut out = verdict(json!({"ok": true, "slug": name(&feature), "path": path, "next": format!("fill every section of {artifact}, then `{stage} check`")}));
+    let mut out = verdict(
+        json!({"ok": true, "slug": project::file_name(&feature), "path": path, "next": format!("fill every section of {artifact}, then `{stage} check`")}),
+    );
     if let Some(note) = config_note {
         out.insert("config".into(), note);
     }
@@ -133,7 +131,7 @@ pub fn check(stage: &str, ctx: &Ctx, slug: Option<&str>) -> Res {
     let feature = gated(ctx, slug, prerequisite(stage))?;
     let path = feature.join(artifact);
     if !path.exists() {
-        return fail_with(format!("{artifact} missing; run `{stage} new`"), json!({"slug": name(&feature)}));
+        return fail_with(format!("{artifact} missing; run `{stage} new`"), json!({"slug": project::file_name(&feature)}));
     }
     let text = project::read_text(&path)?;
     let mut problems = a::validate(&text, a::required(artifact));
@@ -141,9 +139,9 @@ pub fn check(stage: &str, ctx: &Ctx, slug: Option<&str>) -> Res {
         problems = trace(stage, &feature, &text)?;
     }
     if !problems.is_empty() {
-        return fail_with(problems.join("; "), json!({"slug": name(&feature), "path": path, "problems": problems}));
+        return fail_with(problems.join("; "), json!({"slug": project::file_name(&feature), "path": path, "problems": problems}));
     }
-    let mut out = verdict(json!({"ok": true, "slug": name(&feature), "path": path, "problems": []}));
+    let mut out = verdict(json!({"ok": true, "slug": project::file_name(&feature), "path": path, "problems": []}));
     if stage == APPROVAL {
         out.insert("summary".into(), summary(&feature, &text)?);
     }
@@ -258,7 +256,7 @@ pub fn status(ctx: &Ctx, slug: Option<&str>) -> Res {
         state.insert(name.into(), if feature.join(name).exists() { "present" } else { "missing" }.into());
     }
     let next = next_for(ctx, &feature, &state)?;
-    let mut out = verdict(json!({"ok": true, "slug": name(&feature), "artifacts": state, "next": next}));
+    let mut out = verdict(json!({"ok": true, "slug": project::file_name(&feature), "artifacts": state, "next": next}));
     if next == COMPLETE {
         out.insert("optional".into(), if deploy::released(&feature)? { "/sdlc:maintain" } else { "/sdlc:deploy" }.into());
     }

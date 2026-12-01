@@ -135,7 +135,7 @@ pub fn commit_files(ctx: &Ctx, files: &[String], message: &str, how: Commit) -> 
     for argv in [[&["git", "add", "--"][..], &names].concat(), [&["git", "commit"][..], verify, &["-m", message, "--"], &names].concat()] {
         let out = project::run_cmd(ctx, &argv, Opts { env: how.env, ..Opts::long() });
         if out.code != 0 {
-            let text = if how.stdout_fallback && out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+            let text = if how.stdout_fallback { out.said() } else { out.stderr.trim() };
             let last = text.lines().last().unwrap_or("no output");
             return fail_with(format!("git {} failed: {last}", argv[1]), json!({"committed": false, "message": message}));
         }
