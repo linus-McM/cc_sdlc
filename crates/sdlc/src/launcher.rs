@@ -37,6 +37,12 @@ pub fn hook(version: &str, event: &str) -> String {
     format!(r#"{}exec "$D/sdlc" hook {event}"#, ensure(version, &otherwise))
 }
 
+/// The tool-use line as it was before the spawn-free one: install or verify `sdlc --version` on every call, then exec. Not
+/// written to hooks.json; `xtask bench-hooks` times it as `verify-line:<event>` to show what the spawn-free line saves.
+pub fn verifying_hook(version: &str, event: &str) -> String {
+    format!(r#"{}exec "$D/sdlc" hook {event}"#, ensure(version, "exit 0"))
+}
+
 /// The prefix a stage command puts before `<stage> <action> ...`: a failed install prints one refusal verdict and exits 1.
 pub fn command(version: &str) -> String {
     format!(r#"{}"$D/sdlc""#, ensure(version, &format!("printf '%s\\n' {}; exit 1", crate::project::shell_quote(COMMAND_REFUSAL))))

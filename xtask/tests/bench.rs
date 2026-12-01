@@ -99,3 +99,31 @@ fn line_runner_times_the_hooks_json_command() {
     let floor = bench(&Runner::Shell("exec true".into()), 3, &[xtask::SH_FLOOR], &dir.path().join("floor")).unwrap();
     assert!(floor.medians[xtask::SH_FLOOR] > 0.0);
 }
+
+/// The bench also times the tool-use line as it was before 1.3 (install or verify `sdlc --version` on every call, then
+/// exec), reported as `verify-line:<event>`, so the report shows what the spawn-free line saves.
+#[test]
+fn verifying_line_times_the_old_tool_use_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = dir.path().join("fake-sdlc");
+    let ran = dir.path().join("ran");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'sdlc {}'; exit 0; }}\n[ \"$1 $2\" = \"hook pre-edit\" ] || exit 3\ncat >/dev/null\ntouch '{}'\n",
+            env!("CARGO_PKG_VERSION"),
+            ran.display()
+        ),
+    )
+    .unwrap();
+    std::process::Command::new("chmod").args(["755", fake.to_str().unwrap()]).status().unwrap();
+    let old = sdlc::launcher::verifying_hook(env!("CARGO_PKG_VERSION"), "pre-edit");
+    assert!(old.contains("--version") && old.ends_with(r#"exec "$D/sdlc" hook pre-edit"#), "{old}");
+    let runner = Runner::verifying_line(&fake, &dir.path().join("scratch")).unwrap();
+    let report = bench(&runner, 3, &["pre-edit"], &dir.path().join("scratch")).unwrap();
+    assert_eq!(report.medians.keys().collect::<Vec<_>>(), ["verify-line:pre-edit"]);
+    assert!(ran.exists(), "the version matched, so the old line ran the hook without downloading");
+    let both = Report { runs: 3, medians: [("line:pre-edit".to_owned(), 5.0), ("verify-line:pre-edit".to_owned(), 11.5)].into() };
+    assert_eq!(xtask::saving(&both).as_deref(), Some("line:pre-edit 5.0 ms against verify-line:pre-edit 11.5 ms: 6.5 ms saved per tool call"));
+    assert_eq!(xtask::saving(&report), None);
+}

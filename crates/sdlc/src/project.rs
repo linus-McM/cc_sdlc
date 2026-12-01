@@ -890,6 +890,12 @@ pub fn git_dir(root: &Path) -> Option<PathBuf> {
     root.join(line.trim()).canonicalize().ok()
 }
 
+/// The git dir of the repository enclosing `root`: the nearest ancestor with a `.git` (a project rooted below the git
+/// top level by a nested `.sdlc.toml` has none of its own), found without spawning git, like `git rev-parse --git-dir`.
+pub fn enclosing_git_dir(root: &Path) -> Option<PathBuf> {
+    root.ancestors().find(|dir| dir.join(".git").exists()).and_then(git_dir)
+}
+
 /// The git dir shared by every worktree of the repository checked out at `root`.
 pub fn common_dir(root: &Path) -> Option<PathBuf> {
     let base = git_dir(root)?;

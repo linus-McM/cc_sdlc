@@ -63,9 +63,9 @@ pub fn code_since(ctx: &Ctx, since: &str) -> Res<Vec<String>> {
 }
 
 /// A merge, rebase, cherry-pick or revert is in progress (per worktree, so a linked worktree's rebase is seen). The git
-/// dir is read from `.git` (`project::git_dir`), without spawning git.
+/// dir is read from the nearest `.git` at or above the root (`project::enclosing_git_dir`), without spawning git.
 pub fn busy(ctx: &Ctx) -> bool {
-    project::git_dir(&ctx.root).is_some_and(|git_dir| IN_PROGRESS.iter().any(|m| git_dir.join(m).exists()))
+    project::enclosing_git_dir(&ctx.root).is_some_and(|git_dir| IN_PROGRESS.iter().any(|m| git_dir.join(m).exists()))
 }
 
 /// `<stage>(<slug>): <action> — <file>` for a feature's artifact, `<stage>: ...` for one directly under the home directory;

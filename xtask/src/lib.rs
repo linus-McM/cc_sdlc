@@ -114,39 +114,51 @@ pub enum Runner {
     /// A shell line with `{event}` substituted (tests).
     Shell(String),
     /// The hooks.json command line (`sdlc::launcher::hook`) with CLAUDE_PLUGIN_ROOT at `plugin`, whose bin/sdlc is the
-    /// binary under test; reported as `line:<event>`.
-    Line { plugin: PathBuf },
+    /// binary under test; reported as `line:<event>`. With `verify`, the old tool-use line that installs or verifies the
+    /// binary first (`sdlc::launcher::verifying_hook`), reported as `verify-line:<event>`.
+    Line { plugin: PathBuf, verify: bool },
 }
 
 impl Runner {
     /// A line runner for `bin`: a plugin dir under `scratch` whose bin/sdlc links to it.
     pub fn line(bin: &Path, scratch: &Path) -> io::Result<Self> {
+        Self::plugin(bin, scratch, false)
+    }
+
+    /// A runner for the old install-or-verify tool-use line, against the same kind of plugin dir as [`Runner::line`].
+    pub fn verifying_line(bin: &Path, scratch: &Path) -> io::Result<Self> {
+        Self::plugin(bin, scratch, true)
+    }
+
+    fn plugin(bin: &Path, scratch: &Path, verify: bool) -> io::Result<Self> {
         let plugin = scratch.join("line-plugin");
         fs::create_dir_all(plugin.join("bin"))?;
         let link = plugin.join("bin/sdlc");
         let _ = fs::remove_file(&link);
         std::os::unix::fs::symlink(fs::canonicalize(bin)?, &link)?;
-        Ok(Runner::Line { plugin })
+        Ok(Runner::Line { plugin, verify })
     }
 
     fn command(&self, event: &str) -> String {
         match self {
             Runner::Shell(line) => line.replace("{event}", event),
             Runner::Bin(bin) => format!("'{}' hook {event}", bin.display()),
-            Runner::Line { .. } => sdlc::launcher::hook(env!("CARGO_PKG_VERSION"), event),
+            Runner::Line { verify: false, .. } => sdlc::launcher::hook(env!("CARGO_PKG_VERSION"), event),
+            Runner::Line { verify: true, .. } => sdlc::launcher::verifying_hook(env!("CARGO_PKG_VERSION"), event),
         }
     }
 
     fn plugin_root(&self) -> PathBuf {
         match self {
-            Runner::Line { plugin } => plugin.clone(),
+            Runner::Line { plugin, .. } => plugin.clone(),
             _ => repo_root().join("plugin"),
         }
     }
 
     fn key(&self, event: &str) -> String {
         match self {
-            Runner::Line { .. } => format!("line:{event}"),
+            Runner::Line { verify: false, .. } => format!("line:{event}"),
+            Runner::Line { verify: true, .. } => format!("verify-line:{event}"),
             _ => event.to_owned(),
         }
     }
@@ -213,6 +225,13 @@ pub fn over_target(report: &Report) -> Option<String> {
     let floor = report.medians.get(SH_FLOOR).copied().unwrap_or(0.0);
     let ms = *report.medians.get("line:pre-edit")?;
     (ms - floor >= LINE_TARGET_MS).then(|| format!("line:pre-edit: {ms:.1} ms ({:.1} ms over the sh floor), target < {LINE_TARGET_MS:.1} ms", ms - floor))
+}
+
+/// What the spawn-free pre-edit line saves against the old install-or-verify line, when both were timed.
+pub fn saving(report: &Report) -> Option<String> {
+    let new = *report.medians.get("line:pre-edit")?;
+    let old = *report.medians.get("verify-line:pre-edit")?;
+    Some(format!("line:pre-edit {new:.1} ms against verify-line:pre-edit {old:.1} ms: {:.1} ms saved per tool call", old - new))
 }
 
 pub fn bench(runner: &Runner, runs: usize, events: &[&str], scratch: &Path) -> io::Result<Report> {
