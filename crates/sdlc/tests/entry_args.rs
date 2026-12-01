@@ -72,3 +72,31 @@ fn build_check_carries_the_plan_critic_and_its_args() {
     assert_eq!(out["workflow"]["args"], json!({"slug": "feat", "base": "main"}));
     assert!(repo.run(&["design", "check"]).get("workflow").is_none());
 }
+
+/// With Gortex (faked) tracking the repo, the build and test entries write the stage's facts and pass their path.
+#[test]
+fn entry_args_carry_the_facts_with_gortex() {
+    let mut repo = Repo::new();
+    repo.gortex();
+    repo.accepted_plan();
+    repo.commit_files("feat", &[("src/feat.py", "def f():\n    return 1\n")]);
+    assert_eq!(repo.run(&["knowledge", "bootstrap"])["ok"], true);
+    for stage in ["build", "test"] {
+        let args = sdlc::cli::workflow_args(&repo.ctx, stage, Some("feat")).unwrap();
+        assert!(args["facts"].as_str().is_some_and(|p| p.ends_with(&format!(".sdlc/facts/feat/{stage}.json"))), "{stage}: {args:?}");
+    }
+}
+
+/// One unreadable deploy.json does not stop maintain watch: the last released feature is best-effort metadata.
+#[test]
+fn maintain_watch_survives_a_malformed_deploy_json() {
+    let repo = Repo::new();
+    repo.write("sdlc/metrics.jsonl", "{\"metric\": \"m\", \"value\": 1}\n");
+    repo.write("sdlc/shipped/intent.md", "# Intent: shipped\n");
+    repo.write("sdlc/shipped/deploy.json", &json!({"deployments": [{"env": "production", "ts": "2026-11-01", "sha": "abc"}]}).to_string());
+    repo.write("sdlc/broken/intent.md", "# Intent: broken\n");
+    repo.write("sdlc/broken/deploy.json", "{not json");
+    let out = repo.run(&["maintain", "watch"]);
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(out["slug"], "shipped", "{out}");
+}

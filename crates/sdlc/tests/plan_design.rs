@@ -333,6 +333,11 @@ fn every_python_command_is_dispatched() {
     }
     assert_eq!(cli::parse(&["maintain", "ingest", "m", "--value", "-1.5"]).unwrap().value, Some(-1.5));
     assert!(cli::parse(&["plan", "nope"]).is_err());
+    // Stray words are refused, not dropped: only `plan files` takes more than one positional.
+    for argv in [&["plan", "new", "My", "idea"][..], &["build", "red", "3", "extra", "words"]] {
+        assert!(cli::parse(argv).is_err(), "{argv:?}");
+    }
+    assert_eq!(cli::parse(&["plan", "files", "add", "a.rs", "b.rs"]).unwrap().more, ["a.rs", "b.rs"]);
     let _ = SPEC_BODY;
 }
 

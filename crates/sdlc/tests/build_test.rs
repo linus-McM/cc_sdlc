@@ -475,4 +475,9 @@ fn a_skipped_claude_code_review_does_not_count() {
     assert!(out["reason"].as_str().unwrap().contains("`skipped` counts only for /gortex-pr-review"), "{out}");
     repo.write(review, &format!("{REVIEW_OK}\n## Built-in review\n- /code-review: skipped\n- /security-review: none\n"));
     assert_eq!(repo.run(&["test", "review"])["missing"], json!(["/code-review"]));
+    // Only `none` or `<n> findings` records a run, wherever a `skipped` sits on the line.
+    for line in ["- /code-review (skipped: no origin/HEAD)", "- /code-review skipped", "- /code-review: not run, ambiguous argument"] {
+        repo.write(review, &format!("{REVIEW_OK}\n## Built-in review\n{line}\n- /security-review: none\n"));
+        assert_eq!(repo.run(&["test", "review"])["missing"], json!(["/code-review"]), "{line}");
+    }
 }

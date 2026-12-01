@@ -139,7 +139,12 @@ fn args_of(stage: &str, m: &ArgMatches) -> Args {
 pub fn parse(argv: &[&str]) -> Result<Args, clap::Error> {
     let matches = parser().try_get_matches_from(std::iter::once("sdlc").chain(argv.iter().copied()))?;
     let (stage, sub) = matches.subcommand().expect("a stage is required");
-    Ok(args_of(stage, sub))
+    let ns = args_of(stage, sub);
+    // Only `plan files add <path>...` takes more than one positional; anywhere else a stray word is refused, not dropped.
+    if let Some(stray) = ns.more.first().filter(|_| (stage, ns.action.as_deref()) != ("plan", Some("files"))) {
+        return Err(parser().error(clap::error::ErrorKind::UnknownArgument, format!("unexpected argument '{stray}' found")));
+    }
+    Ok(ns)
 }
 
 fn gate_of(stage: &str, action: Option<&str>) -> Option<&'static str> {

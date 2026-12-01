@@ -110,10 +110,11 @@ fn next_for(action: &str, metric: &str) -> String {
 }
 
 /// The released feature whose production deploy is the latest (by date, then slug); None when nothing reached production.
+/// Best effort: a feature whose deploy.json cannot be read is passed over.
 pub fn last_released(ctx: &Ctx) -> Res<Option<String>> {
     let mut best: Option<(String, String)> = None;
     for feature in project::features(ctx) {
-        let Some(ts) = deploy::production(&feature)?.iter().filter_map(|d| d["ts"].as_str().map(str::to_owned)).max() else { continue };
+        let Some(ts) = deploy::production(&feature).unwrap_or_default().iter().filter_map(|d| d["ts"].as_str().map(str::to_owned)).max() else { continue };
         if best.as_ref().is_none_or(|(t, _)| ts >= *t) {
             best = Some((ts, stages::name(&feature)));
         }
