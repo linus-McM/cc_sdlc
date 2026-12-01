@@ -617,6 +617,7 @@ fn handle(event: &str, payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
 /// The hook for `event` on a parsed payload, at `session_root` moved to the worktree holding the edited file. A config or
 /// state problem is context; a pre-tool hook never denies on it.
 pub fn run(event: &str, input: &str, ctx: &Ctx) -> Option<String> {
+    let _probes = crate::gortex::remember();
     let payload: Value = if event == "post-commit" { json!({}) } else { serde_json::from_str(input).ok()? };
     let root = session_root(event, &payload, ctx);
     let here = Ctx::new(checkout(&payload, &root), ctx.env.clone());

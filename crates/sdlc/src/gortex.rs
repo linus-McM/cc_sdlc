@@ -52,10 +52,70 @@ fn hung_reason(bin: &Path) -> String {
     format!("{} did not answer in time earlier in this run", bin.display())
 }
 
-/// `gortex <args>` bounded by `opts`; a time-out marks the binary hung and a hung binary is not run again.
+/// The read-only questions whose answers one sdlc call shares (see `remember`).
+const PROBES: &[&[&str]] = &[&["version"], &["repos", "--json"], &["daemon", "status"]];
+
+/// A probe's answer is keyed by the binary's path, mtime and size (a reinstall asks again) and the probe.
+type ProbeKey = (PathBuf, Option<std::time::SystemTime>, u64, String);
+
+thread_local! {
+    /// Probe answers of the current call on this thread; None outside a `remember` scope.
+    static MEMO: std::cell::RefCell<Option<std::collections::HashMap<ProbeKey, project::Output>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// While alive, the Gortex probes (version, repos, daemon status) are asked once and their answers shared: one stage entry
+/// asks for facts, readiness and the bootstrap check, which would otherwise probe each two or three times. `cli::main` and
+/// the hooks hold one for the whole call, so in the binary it lasts the process; a nested scope reuses the outer one.
+pub struct Remembered {
+    outer: bool,
+}
+
+pub fn remember() -> Remembered {
+    let outer = MEMO.with(|m| {
+        let mut m = m.borrow_mut();
+        let outer = m.is_some();
+        if !outer {
+            *m = Some(std::collections::HashMap::new());
+        }
+        outer
+    });
+    Remembered { outer }
+}
+
+impl Drop for Remembered {
+    fn drop(&mut self) {
+        if !self.outer {
+            MEMO.with(|m| *m.borrow_mut() = None);
+        }
+    }
+}
+
+fn probe_key(bin: &Path, args: &[&str]) -> Option<ProbeKey> {
+    if !PROBES.contains(&args) {
+        return None;
+    }
+    let meta = std::fs::metadata(bin).ok();
+    Some((bin.to_path_buf(), meta.as_ref().and_then(|m| m.modified().ok()), meta.map_or(0, |m| m.len()), args.join(" ")))
+}
+
+/// Drop the remembered answers for `bin`: a step that changed Gortex's state (track, install) checks it afresh.
+fn forget(bin: &Path) {
+    MEMO.with(|m| {
+        if let Some(memo) = m.borrow_mut().as_mut() {
+            memo.retain(|(path, ..), _| path != bin);
+        }
+    });
+}
+
+/// `gortex <args>` bounded by `opts`; a time-out marks the binary hung and a hung binary is not run again. A probe is
+/// answered from the current call's memo when it was asked already.
 fn call(ctx: &Ctx, bin: &Path, args: &[&str], opts: Opts) -> project::Output {
     if hung(bin) {
         return project::Output { code: 124, stdout: String::new(), stderr: hung_reason(bin) };
+    }
+    let key = probe_key(bin, args);
+    if let Some(hit) = key.as_ref().and_then(|k| MEMO.with(|m| m.borrow().as_ref().and_then(|memo| memo.get(k).cloned()))) {
+        return hit;
     }
     let bin_s = bin.to_string_lossy();
     let argv: Vec<&str> = [&[bin_s.as_ref()][..], args].concat();
@@ -64,6 +124,13 @@ fn call(ctx: &Ctx, bin: &Path, args: &[&str], opts: Opts) -> project::Output {
         if let Ok(mut h) = HUNG.lock() {
             h.insert(bin.to_path_buf());
         }
+    }
+    if let Some(key) = key {
+        MEMO.with(|m| {
+            if let Some(memo) = m.borrow_mut().as_mut() {
+                memo.insert(key, out.clone());
+            }
+        });
     }
     out
 }
@@ -198,6 +265,7 @@ pub fn install_binary(ctx: &Ctx, _: &Value) -> Step<String> {
     let _ = std::fs::remove_file(&download);
     fetched?;
     let installed = dir.join("gortex");
+    forget(&installed);
     let got = version_of(ctx, &installed).ok_or_else(|| Stop::Failed(format!("{} does not run", installed.display())))?;
     let mut detail = format!("gortex {got} installed to {}", installed.display());
     match project::which(ctx, "gortex") {
@@ -303,7 +371,10 @@ pub fn install_setup(ctx: &Ctx, _: &Value) -> Step<String> {
     ]
     .map(str::to_owned);
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    crate::knowledge::ran(ctx, &argv, || hook_mode(ctx).is_some())?;
+    crate::knowledge::ran(ctx, &argv, || {
+        forget(&bin);
+        hook_mode(ctx).is_some()
+    })?;
     Ok(format!("Claude Code wired (hook mode {mode}): MCP server, hooks, skills, commands and agents"))
 }
 
@@ -348,7 +419,10 @@ pub fn track_present(ctx: &Ctx, _: &Value) -> Step<Presence> {
 pub fn install_track(ctx: &Ctx, _: &Value) -> Step<String> {
     let bin = need_binary(ctx)?;
     let root = primary_root(ctx).to_string_lossy().into_owned();
-    crate::knowledge::ran(ctx, &[&bin.to_string_lossy(), "track", &root], || tracked(ctx, &bin))?;
+    crate::knowledge::ran(ctx, &[&bin.to_string_lossy(), "track", &root], || {
+        forget(&bin);
+        tracked(ctx, &bin)
+    })?;
     Ok(format!("tracked {root}"))
 }
 
