@@ -26,12 +26,23 @@ const APPROVAL: &str =
 /// Substrings a Bash command must contain before pre-bash parses it: a release, a write, or the approval.
 const BASH_TRIGGERS: &[&str] = &["deploy", ">", "sed", "tee", "cp", "mv", "rm", "unlink", "truncate", "git", "sdlc"];
 
-fn decide(decision: &str, reason: &str) -> Value {
+/// A PreToolUse permission decision: refuse the tool call, or ask the user first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Permission {
+    Deny,
+    Ask,
+}
+
+fn decide(decision: Permission, reason: &str) -> Value {
+    let decision = match decision {
+        Permission::Deny => "deny",
+        Permission::Ask => "ask",
+    };
     json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason}})
 }
 
 fn deny(reason: &str) -> Value {
-    decide("deny", reason)
+    decide(Permission::Deny, reason)
 }
 
 fn context(text: &str, event: &str) -> Value {
@@ -486,11 +497,11 @@ pub fn pre_bash(payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
         }
     }
     if approval_hit(cmd) {
-        return Ok(Some(decide("ask", APPROVAL)));
+        return Ok(Some(decide(Permission::Ask, APPROVAL)));
     }
     let deploy = project::get(&conf, &["deploy"]).cloned().unwrap_or_default();
     if let Some(h) = release_hit(cmd, project::s(&deploy, &["command"]), &deploy::gated(&deploy)) {
-        return Ok(Some(decide("ask", &format!("`{h}` looks like a release to a gated environment; {ADVISORY}"))));
+        return Ok(Some(decide(Permission::Ask, &format!("`{h}` looks like a release to a gated environment; {ADVISORY}"))));
     }
     Ok(warning.map(|w| context(&w, "PreToolUse")))
 }

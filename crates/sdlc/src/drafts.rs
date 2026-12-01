@@ -3,6 +3,7 @@
 //! plan, design and test documents are a reading of prose and stay with the recipe.
 
 use crate::artifacts as a;
+use crate::deploy::Tier;
 use crate::project::{self, Ctx, Res, fail};
 use crate::{maintain, pyjson};
 use serde_json::{Value, json};
@@ -22,12 +23,11 @@ fn columns(n: usize) -> &'static [u64] {
 }
 const MAX_NODES: usize = 4;
 
-fn tier_state(tier: &str) -> Option<(&'static str, &'static str)> {
+fn tier_state(tier: Tier) -> (&'static str, &'static str) {
     match tier {
-        "free" => Some(("active", "record")),
-        "ask" => Some(("decision", "AskUserQuestion")),
-        "gate" => Some(("waiting", "rehearsed + asked")),
-        _ => None,
+        Tier::Free => ("active", "record"),
+        Tier::Ask => ("decision", "AskUserQuestion"),
+        Tier::Gate => ("waiting", "rehearsed + asked"),
     }
 }
 
@@ -116,28 +116,28 @@ fn build(ctx: &Ctx, owner: &Path, digest: &str) -> Res<Value> {
 /// Lifecycle: one state per environment tier from `[deploy.environments]`, the approval gate, and the rehearsed rollback.
 fn deploy(ctx: &Ctx, owner: &Path, digest: &str) -> Res<Value> {
     let conf = project::get(&*project::config(ctx)?, &["deploy"]).cloned().unwrap_or_default();
-    let envs: Vec<(String, Value)> = conf["environments"].as_object().map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
-    if !(1..=3).contains(&envs.len()) {
-        return fail(format!("the deploy draft lays out one to three environments, not {}; author the document by the recipe", envs.len()));
+    let given: Vec<(String, Value)> = conf["environments"].as_object().map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
+    if !(1..=3).contains(&given.len()) {
+        return fail(format!("the deploy draft lays out one to three environments, not {}; author the document by the recipe", given.len()));
     }
-    let unknown: Vec<String> = envs
+    let unknown: Vec<String> = given
         .iter()
-        .filter(|(_, t)| t.as_str().and_then(tier_state).is_none())
+        .filter(|(_, t)| t.as_str().and_then(Tier::parse).is_none())
         .map(|(e, t)| format!("{e} = {}", t.as_str().map_or_else(|| t.to_string(), pyjson::repr)))
         .collect();
     if !unknown.is_empty() {
         return fail(format!("unknown tier in [deploy.environments]: {}", unknown.join(", ")));
     }
-    let tier = |t: &Value| t.as_str().unwrap_or("").to_owned();
+    let envs: Vec<(String, Tier)> = given.into_iter().filter_map(|(e, t)| t.as_str().and_then(Tier::parse).map(|t| (e, t))).collect();
     let mut rail =
         vec![json!({"id": "pr", "type": "start", "label": "PR open", "sublabel": "review + CI", "lane": "main", "col": 0, "step": "01", "tag": "babysit"})];
     for (i, (env, t)) in envs.iter().enumerate() {
         let i = i + 1;
-        let (kind, tag) = tier_state(&tier(t)).expect("validated above");
-        rail.push(json!({"id": format!("env{i}"), "type": kind, "label": clip(env, 14), "sublabel": format!("tier {}", tier(t)), "lane": "main", "col": i, "step": format!("{:02}", i + 1), "tag": tag}));
+        let (kind, tag) = tier_state(*t);
+        rail.push(json!({"id": format!("env{i}"), "type": kind, "label": clip(env, 14), "sublabel": format!("tier {}", t.name()), "lane": "main", "col": i, "step": format!("{:02}", i + 1), "tag": tag}));
     }
     rail.push(json!({"id": "live", "type": "success", "label": "Live", "sublabel": "maintain watches", "lane": "main", "col": 4, "step": format!("{:02}", envs.len() + 2), "tag": "/sdlc:maintain"}));
-    let gates: Vec<usize> = envs.iter().enumerate().filter(|(_, (_, t))| tier(t) == "gate").map(|(i, _)| i + 1).collect();
+    let gates: Vec<usize> = envs.iter().enumerate().filter(|(_, (_, t))| *t == Tier::Gate).map(|(i, _)| i + 1).collect();
     if gates.first() == Some(&1) {
         return fail(format!("the deploy draft has no layout for a gate on the first environment ({}); author the document by the recipe", envs[0].0));
     }
@@ -164,9 +164,9 @@ fn deploy(ctx: &Ctx, owner: &Path, digest: &str) -> Res<Value> {
         if text.trim().is_empty() { project::file_name(owner) } else { text.lines().next().unwrap_or("").trim_start_matches(['#', ' ']).trim().to_owned() };
     let rollback = project::s(&conf, &["rollback"]);
     let mut release = vec![clip(&title, 64), if rollback.is_empty() { "rollback: not configured".into() } else { format!("rollback: {}", clip(rollback, 50)) }];
-    release.extend(envs.iter().filter(|(_, t)| tier(t) == "gate").map(|(e, _)| format!("{e} asks first, after a rehearsed rollback")));
+    release.extend(envs.iter().filter(|(_, t)| *t == Tier::Gate).map(|(e, _)| format!("{e} asks first, after a rehearsed rollback")));
     let focus: Vec<Value> = rail.iter().map(|s| s["id"].clone()).collect();
-    let note = envs.iter().map(|(e, t)| format!("{e} is {}", tier(t))).collect::<Vec<_>>().join("; ") + "; every deploy is recorded in deploy.json.";
+    let note = envs.iter().map(|(e, t)| format!("{e} is {}", t.name())).collect::<Vec<_>>().join("; ") + "; every deploy is recorded in deploy.json.";
     rail.extend(side);
     Ok(json!({
         "schema_version": 1,

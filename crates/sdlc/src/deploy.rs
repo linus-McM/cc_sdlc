@@ -6,7 +6,50 @@ use crate::{build, checkpoint, docs, knowledge, pyjson, testing};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
-pub const TIERS: &[&str] = &["free", "ask", "gate"];
+/// How an environment releases: `free` records, `ask` asks the user first, `gate` also needs a passing rollback rehearsal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    Free,
+    Ask,
+    Gate,
+}
+
+impl Tier {
+    pub fn name(self) -> &'static str {
+        match self {
+            Tier::Free => "free",
+            Tier::Ask => "ask",
+            Tier::Gate => "gate",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Tier> {
+        [Tier::Free, Tier::Ask, Tier::Gate].into_iter().find(|t| t.name() == name)
+    }
+
+    /// The decision `deploy check` reports once nothing blocks the release.
+    pub fn decision(self) -> Decision {
+        if self == Tier::Free { Decision::Allow } else { Decision::Ask }
+    }
+}
+
+/// What `deploy check` decides for an environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    Allow,
+    Ask,
+    Blocked,
+}
+
+impl Decision {
+    pub fn name(self) -> &'static str {
+        match self {
+            Decision::Allow => "allow",
+            Decision::Ask => "ask",
+            Decision::Blocked => "blocked",
+        }
+    }
+}
 
 pub fn state(feature: &Path) -> Res<Value> {
     project::read_json(&feature.join("deploy.json"), json!({"deployments": []}))
@@ -84,12 +127,18 @@ fn rehearsal(ctx: &Ctx, feature: &Path, cmd: &str) -> Res<(Vec<String>, Option<S
 
 /// Environments at the `gate` tier in a `[deploy]` config table.
 pub fn gated(deploy: &Value) -> Vec<String> {
-    deploy["environments"].as_object().into_iter().flatten().filter(|(_, t)| *t == "gate").map(|(e, _)| e.clone()).collect()
+    deploy["environments"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, t)| t.as_str().and_then(Tier::parse) == Some(Tier::Gate))
+        .map(|(e, _)| e.clone())
+        .collect()
 }
 
 pub fn check(ctx: &Ctx, feature: &Path, env: &str) -> Res {
     let cfg = project::get(&*project::config(ctx)?, &["deploy"]).cloned().unwrap_or_default();
-    let tier = cfg["environments"].get(env).and_then(Value::as_str).filter(|t| TIERS.contains(t));
+    let tier = cfg["environments"].get(env).and_then(Value::as_str).and_then(Tier::parse);
     let Some(tier) = tier else {
         let mut known: Vec<&String> = cfg["environments"].as_object().map(|m| m.keys().collect()).unwrap_or_default();
         known.sort();
@@ -97,7 +146,7 @@ pub fn check(ctx: &Ctx, feature: &Path, env: &str) -> Res {
     };
     let mut reasons = readiness(ctx, feature)?;
     let mut note = None;
-    if tier == "gate" {
+    if tier == Tier::Gate {
         let cmd = project::s(&cfg, &["rollback"]);
         if cmd.is_empty() {
             reasons.push("no rollback command in .sdlc.toml deploy.rollback".into());
@@ -108,9 +157,9 @@ pub fn check(ctx: &Ctx, feature: &Path, env: &str) -> Res {
         }
     }
     if !reasons.is_empty() {
-        return fail_with(reasons.join("; "), json!({"env": env, "tier": tier, "decision": "blocked", "reasons": reasons}));
+        return fail_with(reasons.join("; "), json!({"env": env, "tier": tier.name(), "decision": Decision::Blocked.name(), "reasons": reasons}));
     }
-    let mut out = verdict(json!({"ok": true, "env": env, "tier": tier, "decision": if tier == "free" { "allow" } else { "ask" }}));
+    let mut out = verdict(json!({"ok": true, "env": env, "tier": tier.name(), "decision": tier.decision().name()}));
     if let Some(note) = note {
         out.insert("note".into(), note.into());
     }
