@@ -288,12 +288,18 @@ fn skeptics_get_a_narrow_ground_without_the_pack() {
 fn stage_entry_verdicts_carry_the_workflow_gate() {
     let repo = on();
     let out = repo.run(&["plan", "new", "Some idea"]);
-    assert_eq!(out["workflow"], json!({"name": "sdlc:intent-scout", "run": false, "reason": "[workflows.run] plan is off: do the step inline"}));
+    assert_eq!(
+        out["workflow"],
+        json!({"name": "sdlc:intent-scout", "run": false, "reason": "[workflows.run] plan is off: do the step inline", "args": {"slug": "some-idea", "base": "main"}})
+    );
     assert!(repo.run(&["plan", "check"]).get("workflow").is_none());
     repo.fill("sdlc/some-idea/intent.md", INTENT_BODY);
     assert_eq!(repo.run(&["plan", "accept"])["ok"], true);
     repo.toml_config(&[("workflows.run", &[("design", json!(true))])]);
-    assert_eq!(repo.run(&["design", "new"])["workflow"], json!({"name": "sdlc:design-panel", "run": true, "reason": "[workflows.run] design is on"}));
+    assert_eq!(
+        repo.run(&["design", "new"])["workflow"],
+        json!({"name": "sdlc:design-panel", "run": true, "reason": "[workflows.run] design is on", "args": {"slug": "some-idea", "base": "main"}})
+    );
 }
 
 #[test]

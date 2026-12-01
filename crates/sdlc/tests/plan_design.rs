@@ -58,7 +58,10 @@ fn plan_new_creates_intent_from_template() {
     assert!(text.contains("Author: t. Status: draft."));
     assert!(repo.path(".sdlc.toml").exists());
     assert_eq!(out["knowledge"], json!({"ok": true, "skipped": "knowledge disabled"}));
-    assert_eq!(out["workflow"], json!({"name": "sdlc:intent-scout", "run": false, "reason": "workflows are off"}));
+    assert_eq!(
+        out["workflow"],
+        json!({"name": "sdlc:intent-scout", "run": false, "reason": "workflows are off", "args": {"slug": "claims-status-self-service", "base": "main"}})
+    );
 }
 
 #[test]

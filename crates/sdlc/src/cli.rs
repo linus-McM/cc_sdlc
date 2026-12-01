@@ -265,16 +265,71 @@ fn is(table: &[(&str, &str)], stage: &str, action: Option<&str>) -> bool {
     table.iter().any(|(s, a)| *s == stage && Some(*a) == action)
 }
 
-/// What a stage's first verdict adds: `workflow` (name, run, reason), `gortex` (ready, and why not) when Gortex is on, and,
-/// only when a tool is missing or broken, `knowledge`.
-fn entry_notes(ctx: &Ctx, stage: &str, result: &mut Verdict) {
+/// The feature a stage's workflow is about: the verdict's or the named slug, else the active (then the latest) feature;
+/// maintain has none of its own, only the last released feature its watch names.
+fn entry_slug(ctx: &Ctx, stage: &str, ns: &Args, result: &Verdict) -> Option<String> {
+    if let Some(slug) = result.get("slug").and_then(Value::as_str) {
+        return Some(slug.to_owned());
+    }
+    if stage == "maintain" {
+        return None;
+    }
+    let feature = match ns.slug.as_deref() {
+        Some(slug) => project::feature(ctx, Some(slug)).ok(),
+        None => project::active(ctx).or_else(|| project::feature(ctx, None).ok()),
+    };
+    feature.map(|f| stages::name(&f))
+}
+
+/// `workflow.args`, ready to pass: `slug`, `facts` (`knowledge facts <stage>`), `pack` (`knowledge pack <stage>`) and
+/// `base` (`[knowledge] pack_base`). Facts and pack are best effort: each is left out when its tool is off or missing, when
+/// it fails, or when the stage's seeds hold no code.
+pub fn workflow_args(ctx: &Ctx, stage: &str, slug: Option<&str>) -> Res<Verdict> {
+    let mut args = Verdict::new();
+    let feature = match (stage, slug) {
+        ("maintain", None) => None,
+        (_, Some(slug)) => project::feature(ctx, Some(slug)).ok(),
+        (_, None) => project::active(ctx).or_else(|| project::feature(ctx, None).ok()),
+    };
+    if let Some(feature) = feature {
+        let name = stages::name(&feature);
+        let path_of = |v: &Verdict| (v.get("ok") == Some(&Value::Bool(true)) && v.get("skipped").is_none()).then(|| v.get("path").cloned()).flatten();
+        args.insert("slug".into(), name.clone().into());
+        if let Some(path) = path_of(&project::attempt(|| gortex::facts(ctx, Some(&name), Some(stage)))) {
+            args.insert("facts".into(), path);
+        }
+        let has_seeds = packs::STAGES.contains(&stage) && packs::seeds(ctx, &feature, stage, None).is_ok_and(|(seeds, _)| !seeds.is_empty());
+        if has_seeds && packs::off(ctx)?.is_none() {
+            if let Some(path) = path_of(&project::attempt(|| packs::build(ctx, Some(&name), Some(stage), None))) {
+                args.insert("pack".into(), path);
+            }
+        }
+    }
+    args.insert("base".into(), testing::base(ctx)?.into());
+    Ok(args)
+}
+
+/// The stage's workflow gate as a verdict field, with `args`; None when the gate cannot be read.
+fn workflow_field(ctx: &Ctx, stage: &str, slug: Option<&str>) -> Option<Value> {
+    let gate = project::attempt(|| workflows::gate(ctx, Some(stage)));
+    if gate["ok"] != true {
+        return None;
+    }
+    let args = workflow_args(ctx, stage, slug).unwrap_or_default();
+    Some(json!({"name": gate["workflow"], "run": gate["run"], "reason": gate["reason"], "args": args}))
+}
+
+/// What a stage's first verdict adds: `workflow` (name, run, reason, args), `gortex` (ready, and why not) when Gortex is
+/// on, and, only when a tool is missing or broken, `knowledge`.
+fn entry_notes(ctx: &Ctx, ns: &Args, result: &mut Verdict) {
+    let stage = ns.stage.as_str();
     let warnings = project::config_warnings(ctx);
     if !warnings.is_empty() {
         result.insert("config_warnings".into(), json!(warnings));
     }
-    let gate = project::attempt(|| workflows::gate(ctx, Some(stage)));
-    if gate["ok"] == true {
-        result.insert("workflow".into(), json!({"name": gate["workflow"], "run": gate["run"], "reason": gate["reason"]}));
+    let slug = entry_slug(ctx, stage, ns, result);
+    if let Some(workflow) = workflow_field(ctx, stage, slug.as_deref()) {
+        result.insert("workflow".into(), workflow);
     }
     if let Some(ready) = gortex::readiness(ctx) {
         result.insert("gortex".into(), ready);
@@ -326,7 +381,14 @@ pub fn main(argv: &[&str], ctx: &Ctx) -> Result<Verdict, clap::Error> {
         project::record_active(ctx, slug);
     }
     if ok && is(ENTRY, &ns.stage, action) {
-        entry_notes(ctx, &ns.stage, &mut result);
+        entry_notes(ctx, &ns, &mut result);
+    }
+    // The plan critic reads the filled plan: a passing `build check` carries the build workflow when it runs.
+    if ok && (ns.stage.as_str(), action) == ("build", Some("check")) {
+        let slug = result.get("slug").and_then(Value::as_str).map(str::to_owned);
+        if let Some(workflow) = workflow_field(ctx, "build", slug.as_deref()).filter(|w| w["run"] == true) {
+            result.insert("workflow".into(), workflow);
+        }
     }
     let path = result.get("path").and_then(Value::as_str).map(PathBuf::from);
     if let (true, Some(path), Some(label)) = (ok, path, boundary(&ns.stage, action)) {
