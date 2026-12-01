@@ -123,6 +123,33 @@ fn review_from_keeps_the_builtin_review_section() {
     assert!(repo.read("sdlc/feat/review.md").ends_with("## Built-in review\n- /code-review: none\n"));
 }
 
+/// A re-run of the workflow keeps the merged built-in findings (and how each was resolved) with the record that names them,
+/// so the record never vouches for findings that are gone.
+#[test]
+fn review_from_keeps_merged_builtin_findings() {
+    let mut repo = Repo::new();
+    reviewed(&mut repo);
+    piped(
+        &mut repo,
+        &json!([
+            {"severity": "Important", "problem": "token logged", "path": "src/feat.py", "line": 9, "pass": "Security"},
+            {"severity": "Important", "problem": "race in cache", "path": "src/feat.py", "line": 5}
+        ]),
+    );
+    assert_eq!(repo.run(&["test", "merge", "code-review"])["ok"], true);
+    let review = "sdlc/feat/review.md";
+    repo.write(review, &repo.read(review).replace("race in cache (src/feat.py:5) (code-review)", "race in cache (src/feat.py:5) (code-review) fixed: abc123"));
+    piped(&mut repo, &workflow_output());
+    assert_eq!(repo.run(&["test", "review", "--from", "-"])["ok"], true);
+    let text = repo.read(review);
+    assert!(text.contains("## Security\n- Important: token logged (src/feat.py:9) (code-review)\n"), "{text}");
+    assert!(
+        text.contains("- Important: off by one in parse (src/feat.py:3)\n- Important: race in cache (src/feat.py:5) (code-review) fixed: abc123\n"),
+        "{text}"
+    );
+    assert!(text.ends_with("## Built-in review\n- /code-review: 2 findings, merged\n"), "{text}");
+}
+
 fn reviewed(repo: &mut Repo) {
     repo.accepted_plan();
     piped(repo, &workflow_output());

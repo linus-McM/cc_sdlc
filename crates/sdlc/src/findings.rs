@@ -61,7 +61,8 @@ fn findings_of<'a>(passes: &'a Value, pass: &str) -> Vec<&'a Value> {
 }
 
 /// `test review --from <source>`: review.md from the review workflow's findings (`passes` per pass, `requirements` from the
-/// Compliance pass, optional `omitted_nits`). A `## Built-in review` section already in review.md is kept.
+/// Compliance pass, optional `omitted_nits`). A `## Built-in review` section already in review.md is kept, and so is every
+/// finding line it vouches for: a bullet tagged `(<skill>)` for a recorded skill stays in its pass, `fixed:`/`wontfix:` too.
 pub fn write_review(ctx: &Ctx, feature: &Path, source: &str) -> Res {
     let input = parse(&ctx.input(source)?)?;
     let Some(passes) = input.get("passes").filter(|p| p.is_object()) else {
@@ -71,6 +72,9 @@ pub fn write_review(ctx: &Ctx, feature: &Path, source: &str) -> Res {
     };
     let spec = project::rel(ctx, &feature.join("spec.md"));
     let title = a::title(&project::read_text(&feature.join("intent.md"))?);
+    let path = feature.join("review.md");
+    let old = std::fs::read_to_string(&path).unwrap_or_default();
+    let kept = a::section(&old, BUILTIN).filter(|b| !b.is_empty());
     let mut sections = vec![];
     for pass in PASSES {
         let found = findings_of(passes, pass);
@@ -92,6 +96,11 @@ pub fn write_review(ctx: &Ctx, feature: &Path, source: &str) -> Res {
             }
         }
         bullets.extend(found.iter().map(|f| bullet(severity(f), f, None)));
+        for line in merged_lines(&old, pass, kept.as_deref().unwrap_or("")) {
+            if !bullets.contains(&line) {
+                bullets.push(line);
+            }
+        }
         if bullets.is_empty() {
             bullets.push("- none".into());
         }
@@ -101,8 +110,7 @@ pub fn write_review(ctx: &Ctx, feature: &Path, source: &str) -> Res {
     if let Some(n) = input["omitted_nits"].as_u64().filter(|n| *n > 0) {
         text.push_str(&format!("\n{n} more nit(s) not listed.\n"));
     }
-    let path = feature.join("review.md");
-    if let Some(kept) = std::fs::read_to_string(&path).ok().and_then(|old| a::section(&old, BUILTIN)).filter(|b| !b.is_empty()) {
+    if let Some(kept) = kept {
         text.push_str(&format!("\n## {BUILTIN}\n{kept}\n"));
     }
     project::write_text(&path, &text)?;
@@ -122,6 +130,18 @@ pub fn write_review(ctx: &Ctx, feature: &Path, source: &str) -> Res {
         "nits": testing::count(&text, "Nit"),
         "next": next
     })))
+}
+
+/// The `Important:`/`Nit:` lines of `pass` in the old review.md that `test merge` wrote for a skill the built-in record names.
+fn merged_lines(old: &str, pass: &str, record: &str) -> Vec<String> {
+    let skills: Vec<String> = project::regex(r"(?m)^\s*[-*]\s*/([A-Za-z0-9_-]+)").captures_iter(record).map(|c| c[1].to_owned()).collect();
+    let body = a::section(old, pass).unwrap_or_default();
+    body.lines()
+        .map(str::trim_end)
+        .filter(|l| project::regex(r"^\s*[-*]\s*(Important|Nit):").is_match(l))
+        .filter(|l| skills.iter().any(|s| l.contains(&format!(" ({s})"))))
+        .map(|l| l.trim_start().to_owned())
+        .collect()
 }
 
 fn parse(text: &str) -> Res<Value> {

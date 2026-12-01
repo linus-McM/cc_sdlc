@@ -13,9 +13,9 @@ static IMPORTANT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\s*[-*]\s
 /// Left as it is, with the reason.
 static WONTFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bwontfix:\s*\S").expect("valid"));
 static RESOLVED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bfixed:\s*\S|\bwontfix:\s*\S").expect("valid"));
-/// The rest of a `## Built-in review` line after `/<skill>` that records a run: `: none` or `: <count> findings, ...`. Any
-/// other line (`: skipped, <why>`, `skipped`, `(skipped: ...)`, `: not run`) records the skill as not run.
-static RAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^[^:]*:\s*(none|no findings|\d+\s+findings?)\b").expect("valid"));
+/// The rest of a `## Built-in review` line after `/<skill>` that records the skill as not run (`: skipped, <why>`,
+/// `skipped`, `(skipped: ...)`, `: not run`). Any other line (`: none`, `: <count> findings, ...`, `: clean`) records a run.
+static NOT_RAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bskipped\b|\bnot\s+run\b").expect("valid"));
 
 pub fn report(feature: &Path) -> Res<Option<Value>> {
     let rep = project::read_json(&feature.join("test-report.json"), Value::Null)?;
@@ -243,7 +243,7 @@ fn builtin_record(ctx: &Ctx, review_md: &str) -> Res<(Vec<String>, Vec<String>)>
     for name in &names {
         let lines: Vec<String> =
             project::regex(&format!(r"(?m)^\s*[-*]\s*/{}\b(.*)$", regex::escape(name))).captures_iter(&body).map(|c| c[1].to_owned()).collect();
-        let counted = lines.iter().any(|rest| name.starts_with("gortex-") || RAN.is_match(rest));
+        let counted = lines.iter().any(|rest| name.starts_with("gortex-") || !NOT_RAN.is_match(rest));
         if !counted {
             missing.push(format!("/{name}"));
             if !lines.is_empty() {

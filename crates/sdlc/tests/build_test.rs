@@ -480,4 +480,9 @@ fn a_skipped_claude_code_review_does_not_count() {
         repo.write(review, &format!("{REVIEW_OK}\n## Built-in review\n{line}\n- /security-review: none\n"));
         assert_eq!(repo.run(&["test", "review"])["missing"], json!(["/code-review"]), "{line}");
     }
+    // Hand-written lines from before `test merge` still record a run.
+    for line in ["- /code-review: 0 issues", "- /code-review: clean", "- /code-review: no issues found"] {
+        repo.write(review, &format!("{REVIEW_OK}\n## Built-in review\n{line}\n- /security-review: none\n"));
+        assert_eq!(repo.run(&["test", "review"])["ok"], true, "{line}");
+    }
 }

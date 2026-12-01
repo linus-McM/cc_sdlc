@@ -15,7 +15,7 @@ Arguments: $ARGUMENTS
 
 ## review
 1. The findings: run `sdlc:review` (inline: spawn the `sdlc:reviewer` agent with `args.base`) and pipe its JSON to `sdlc test review --from -`, which writes review.md.
-2. Without asking, run `Skill({skill: "code-review", args: "high <branch>"})` (never `--fix`, `--comment`, `max` or `ultra`), `Skill({skill: "security-review"})` and any other `[test] builtin_review` skill. Pipe each one's findings, as a JSON list of `{severity, problem, path, line}`, to `sdlc test merge <skill> --from -`: it writes their lines and the `## Built-in review` record.
+2. Without asking, run `Skill({skill: "code-review", args: "high <branch>"})` (never `--fix`, `--comment`, `max` or `ultra`), `Skill({skill: "security-review"})` and any other `[test] builtin_review` skill. Pipe each one's findings, as a JSON list of `{severity, problem, path, line}`, to `sdlc test merge <skill> --from -`: it writes their lines and the `## Built-in review` record. `/gortex-pr-review` runs only when listed (opt-in) and is advisory; when `gortex.ready` is false, pipe `{"skipped": "<why>"}` to `sdlc test merge gortex-pr-review --from -` instead. Rerunning step 1 keeps merged lines.
 3. Fix each Important line red→green, then end it `fixed: <commit>`. Only the user may leave one: end it `wontfix: <reason>` after asking (AskUserQuestion).
 4. `sdlc test review` closes the loop (`complete: true`). Report the requirement verdicts and counts; `/sdlc:deploy` and `/sdlc:maintain` run only on request.
 
