@@ -67,19 +67,24 @@ pub(super) struct Digests<'a> {
 }
 
 impl Digests<'_> {
-    fn get(&mut self, rel: &str) -> Option<String> {
-        let root = self.root;
-        self.seen
-            .entry(rel.to_owned())
-            .or_insert_with(|| {
-                let path = root.join(rel);
-                path.is_file().then(|| docs::sha256(&std::fs::read(&path).unwrap_or_default()).chars().take(16).collect())
-            })
-            .clone()
+    /// The digest of `rel`; None when it is not a file, an error when it is one that cannot be read.
+    fn get(&mut self, rel: &str) -> Res<Option<String>> {
+        if let Some(seen) = self.seen.get(rel) {
+            return Ok(seen.clone());
+        }
+        let path = self.root.join(rel);
+        let digest = if path.is_file() {
+            let data = std::fs::read(&path).or_else(|e| fail(format!("cannot read knowledge source {rel}: {e}")))?;
+            Some(docs::sha256(&data).chars().take(16).collect())
+        } else {
+            None
+        };
+        self.seen.insert(rel.to_owned(), digest.clone());
+        Ok(digest)
     }
 }
 
-pub(super) fn sources_changed(front: &Map<String, Value>, sources: &[String], digests: &mut Digests) -> bool {
+pub(super) fn sources_changed(front: &Map<String, Value>, sources: &[String], digests: &mut Digests) -> Res<bool> {
     let recorded: HashMap<String, Value> = front
         .get("sources")
         .and_then(Value::as_array)
@@ -88,7 +93,12 @@ pub(super) fn sources_changed(front: &Map<String, Value>, sources: &[String], di
         .filter(|s| s.is_object())
         .map(|s| (text_of(&s["resource"]), s["digest"].clone()))
         .collect();
-    sources.iter().any(|rel| recorded.get(rel).cloned().unwrap_or(Value::Null) != digests.get(rel).map_or(Value::Null, Value::String))
+    for rel in sources {
+        if recorded.get(rel).cloned().unwrap_or(Value::Null) != digests.get(rel)?.map_or(Value::Null, Value::String) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) struct Run {
@@ -100,22 +110,20 @@ pub(super) struct Run {
 }
 
 /// Frontmatter plus body; `reset` (a source changed) drops the concept back to draft, a body-only change keeps its status.
-pub(super) fn render_concept(c: &Concept, existing: Option<&Map<String, Value>>, run: &Run, digests: &mut Digests, reset: bool) -> String {
+pub(super) fn render_concept(c: &Concept, existing: Option<&Map<String, Value>>, run: &Run, digests: &mut Digests, reset: bool) -> Res<String> {
     let status = if reset || existing.is_none() { json!("draft") } else { existing.and_then(|e| e.get("status")).cloned().unwrap_or(json!("draft")) };
     let mut overrides = vec![("status", status), ("generated", json!({"by": run.by, "at": run.stamp}))];
     if let Some(v) = existing.and_then(|e| e.get("verified")).filter(|v| project::truthy(Some(v))) {
         overrides.push(("verified", v.clone()));
     }
-    let sources: Vec<Value> = c
-        .sources
-        .iter()
-        .map(|src| {
-            let stem = Path::new(src).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            json!({"id": stem, "resource": src, "last_modified": run.modified.get(src).cloned().unwrap_or_default(), "digest": digests.get(src).unwrap_or_else(|| "missing".into())})
-        })
-        .collect();
+    let mut sources: Vec<Value> = vec![];
+    for src in &c.sources {
+        let stem = Path::new(src).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let digest = digests.get(src)?.unwrap_or_else(|| "missing".into());
+        sources.push(json!({"id": stem, "resource": src, "last_modified": run.modified.get(src).cloned().unwrap_or_default(), "digest": digest}));
+    }
     overrides.extend([("stale_after", json!(run.stale_after)), ("source_commit", json!(run.commit)), ("sources", Value::Array(sources))]);
-    dump_frontmatter(&head_first(&c.front, overrides)) + "\n" + &c.body
+    Ok(dump_frontmatter(&head_first(&c.front, overrides)) + "\n" + &c.body)
 }
 
 /// `text` cut to at most `limit` characters on a word boundary, with "…" appended when cut.
@@ -275,8 +283,8 @@ pub fn refresh(ctx: &Ctx) -> Res {
     let previous = read_state(ctx)?;
     let commit = project::head_commit(ctx);
     let st = staleness(ctx, &conf, &previous)?;
-    let clean = previous.get("commit").is_some_and(|c| !c.is_null()) && st["clean"].as_array().is_some_and(|r| !r.is_empty());
-    if st["graph_commit"].as_str() != Some(commit.as_str()) {
+    let clean = previous.commit.is_some() && !st.clean.is_empty();
+    if st.graph_commit.as_deref() != Some(commit.as_str()) {
         graph::write(ctx, &ignore_list(&conf))?;
     }
     let g = load_graph(ctx)?;
@@ -304,7 +312,10 @@ pub fn refresh(ctx: &Ctx) -> Res {
         let existing = std::fs::read_to_string(home.join(&c.path)).ok().map(|t| split_document(&t));
         let keys = content_keys(&c.front, existing.as_ref().map(|e| &e.0));
         let same = existing.as_ref().is_some_and(|(f, b)| !f.contains_key("_raw") && signature(f, b, &keys) == signature(&c.front, &c.body, &keys));
-        let changed = existing.as_ref().is_none_or(|(f, _)| sources_changed(f, &c.sources, &mut digests));
+        let changed = match &existing {
+            Some((f, _)) => sources_changed(f, &c.sources, &mut digests)?,
+            None => true,
+        };
         if !(same && !changed && !clean) {
             let noteworthy = existing.is_none() || changed || !same;
             todo.push(Todo { concept: c, existing: existing.map(|e| e.0), changed, noteworthy });
@@ -316,7 +327,7 @@ pub fn refresh(ctx: &Ctx) -> Res {
     }
     let (mut created, mut updated, mut log) = (0, 0, vec![]);
     for Todo { concept: c, existing, changed, noteworthy } in &todo {
-        put(&home.join(&c.path), &render_concept(c, existing.as_ref(), &run, &mut digests, *changed))?;
+        put(&home.join(&c.path), &render_concept(c, existing.as_ref(), &run, &mut digests, *changed)?)?;
         if *noteworthy {
             log.push(format!("**{}**: {}.", if existing.is_some() { "Update" } else { "Creation" }, c.link()));
             if existing.is_some() {
@@ -330,28 +341,28 @@ pub fn refresh(ctx: &Ctx) -> Res {
     let indexes_changed = write_indexes(ctx, &home, &concepts)?;
     append_log(ctx, &log)?;
     let consumed = g.get("built_at_commit").cloned().unwrap_or(Value::Null);
-    let fresh_graph = consumed != previous.get("graph_commit").cloned().unwrap_or(Value::Null);
+    let fresh_graph = consumed.as_str() != previous.graph_commit.as_deref();
     let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (c, path) in comms.iter().zip(&module_paths) {
         for rel in &c.files {
             files.entry(rel.clone()).or_default().push(path.clone());
         }
     }
-    let unrecorded = previous.contains_key("_error") || previous.get("commit").is_none_or(Value::is_null);
-    let changed = clean || unrecorded || !todo.is_empty() || tombstoned > 0 || indexes_changed || previous.get("files") != Some(&json!(files));
+    let unrecorded = !previous.recorded();
+    let changed = clean || unrecorded || !todo.is_empty() || tombstoned > 0 || indexes_changed || previous.files.as_ref() != Some(&json!(files));
     if changed {
-        let updates = if clean { 1 } else { previous.get("updates").and_then(Value::as_i64).unwrap_or(0) + i64::from(fresh_graph) };
+        let updates = if clean { 1 } else { previous.updates + i64::from(fresh_graph) };
         write_state(ctx, verdict(json!({"commit": commit, "graph_commit": consumed, "updates": updates, "ts": stamp, "files": files})))?;
-        let counts = bundle_counts(&concept_files(ctx)?, &stamp);
+        let counts = bundle_counts(&concept_files(ctx)?, &stamp)?;
         let communities_seen: BTreeSet<String> = nodes(&g).iter().filter_map(|n| n.get("community").filter(|c| !c.is_null()).map(|c| c.to_string())).collect();
-        let behind_now = st["bundle_behind"].as_i64().unwrap_or(-1);
+        let behind_now = st.bundle_behind.count().unwrap_or(-1);
         let metrics = ctx.root.join(KNOWLEDGE_METRICS);
         project::private_dir(&ctx.root.join(graph::OUT_DIR))?;
         for (name, value) in [
             ("knowledge_nodes", nodes(&g).len() as f64),
             ("knowledge_communities", communities_seen.len() as f64),
-            ("knowledge_stale", counts["stale"].as_f64().unwrap_or(0.0)),
-            ("knowledge_unverified", counts["unverified"].as_f64().unwrap_or(0.0)),
+            ("knowledge_stale", counts.stale as f64),
+            ("knowledge_unverified", counts.unverified as f64),
             ("knowledge_behind", behind_now as f64),
         ] {
             project::append_jsonl(&metrics, &json!({"metric": name, "value": value, "ts": project::today()}))?;

@@ -39,7 +39,7 @@ pub fn concepts_for(ctx: &Ctx, rel: &str) -> Res<Vec<String>> {
     }
     let bundle = bundle_name(&cfg(ctx)?);
     let state = read_state(ctx)?;
-    Ok(state.get("files").and_then(|f| f.get(rel)).and_then(Value::as_array).into_iter().flatten().map(|c| format!("{bundle}/{}", text_of(c))).collect())
+    Ok(state.files.as_ref().and_then(|f| f.get(rel)).and_then(Value::as_array).into_iter().flatten().map(|c| format!("{bundle}/{}", text_of(c))).collect())
 }
 
 /// Three separate lists: official OKF v0.2 conformance (the only one that fails), organisational policy, trust tiers.

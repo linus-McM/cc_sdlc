@@ -81,32 +81,69 @@ fn checked_path(ctx: &Ctx) -> PathBuf {
     ctx.root.join(graph::OUT_DIR).join("knowledge-checked.json")
 }
 
-/// `.state.json`, or `{"_error": reason}` when it exists but cannot be read: never a failure in a hook. A later no-op
+/// `.state.json` as the last refresh that changed something wrote it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct State {
+    /// HEAD when the bundle was written; None before the first refresh.
+    pub commit: Option<String>,
+    /// The graph's `built_at_commit` the bundle was built from.
+    pub graph_commit: Option<String>,
+    /// Refreshes that consumed a new graph since the last clean rebuild.
+    pub updates: i64,
+    /// Repo-relative source path -> the module concepts that describe it.
+    pub files: Option<Value>,
+    /// Why the file exists but cannot be read; every other field is then empty.
+    pub error: Option<String>,
+}
+
+impl State {
+    fn from_json(data: &Value) -> Self {
+        let text = |key: &str| data.get(key).and_then(Value::as_str).map(str::to_owned);
+        Self {
+            commit: text("commit"),
+            graph_commit: text("graph_commit"),
+            updates: data.get("updates").and_then(Value::as_i64).unwrap_or(0),
+            files: data.get("files").cloned(),
+            error: None,
+        }
+    }
+
+    /// Whether a refresh recorded a commit here.
+    pub fn recorded(&self) -> bool {
+        self.error.is_none() && self.commit.is_some()
+    }
+}
+
+/// `.state.json`, with `error` set when it exists but cannot be read: never a failure in a hook. A later no-op
 /// refresh's `commit` and `graph_commit` (see `checked_path`) override the recorded ones.
-fn read_state(ctx: &Ctx) -> Res<Map<String, Value>> {
-    let path = state_path(ctx)?;
-    let mut state = match project::read_json(&path, json!({})) {
-        Ok(Value::Object(m)) => m,
-        Ok(_) => Map::new(),
-        Err(b) => return Ok(project::verdict(json!({"_error": b.verdict["reason"]}))),
+fn read_state(ctx: &Ctx) -> Res<State> {
+    let mut state = match project::read_json(&state_path(ctx)?, json!({})) {
+        Ok(data) => State::from_json(&data),
+        Err(b) => return Ok(State { error: Some(text_of(&b.verdict["reason"])), ..State::default() }),
     };
     if let Ok(Value::Object(checked)) = project::read_json(&checked_path(ctx), json!({})) {
-        if state.get("commit").is_some_and(|c| !c.is_null()) && checked.get("state_commit") == state.get("commit") {
-            for key in ["commit", "graph_commit"] {
-                if let Some(v) = checked.get(key) {
-                    state.insert(key.into(), v.clone());
-                }
+        if state.commit.is_some() && checked.get("state_commit").and_then(Value::as_str) == state.commit.as_deref() {
+            if let Some(v) = checked.get("commit") {
+                state.commit = v.as_str().map(str::to_owned);
+            }
+            if let Some(v) = checked.get("graph_commit") {
+                state.graph_commit = v.as_str().map(str::to_owned);
             }
         }
     }
     Ok(state)
 }
 
+/// Rewrite `.state.json` with this refresh's fields, keeping any key an older or newer version wrote.
 fn write_state(ctx: &Ctx, fields: Map<String, Value>) -> Res<()> {
-    let mut state = read_state(ctx)?;
+    let path = state_path(ctx)?;
+    let mut state = match project::read_json(&path, json!({})) {
+        Ok(Value::Object(m)) => m,
+        _ => Map::new(),
+    };
     state.remove("_error");
     state.extend(fields);
-    project::write_json(&state_path(ctx)?, &Value::Object(state))
+    project::write_json(&path, &Value::Object(state))
 }
 
 pub(super) fn conf_i64(conf: &Value, key: &str) -> i64 {

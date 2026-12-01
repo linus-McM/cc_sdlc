@@ -1012,3 +1012,29 @@ fn bootstrap_survives_an_unwritable_hook_with_an_old_block() {
     assert_eq!(out["removed_post_commit"], false, "{out}");
     assert!(out["notes"].to_string().contains("post-commit"), "{out}");
 }
+
+#[test]
+fn status_names_an_unreadable_concept_instead_of_counting_it() {
+    let (repo, _tools) = refreshed();
+    let bad = repo.path("sdlc/knowledge/lessons/broken.md");
+    std::fs::write(&bad, [0xff, 0xfe, 0x00, 0x80]).unwrap();
+    let out = repo.run(&["knowledge", "status"]);
+    assert_eq!(out["ok"], false, "{out}");
+    assert!(out["reason"].as_str().unwrap().contains("broken.md"), "{out}");
+}
+
+#[test]
+fn refresh_refuses_a_source_it_cannot_read_instead_of_hashing_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let (repo, _tools) = refreshed();
+    let src = repo.path("src/app/core.py");
+    std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&src).is_ok() {
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o644)).unwrap();
+        return; // running as root: nothing is unreadable
+    }
+    let out = repo.run(&["knowledge", "refresh"]);
+    std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(out["ok"], false, "{out}");
+    assert!(out["reason"].as_str().unwrap().contains("src/app/core.py"), "{out}");
+}

@@ -23,9 +23,29 @@ pub(super) fn is_stale(front: &Map<String, Value>, now: &str) -> bool {
     front.get("stale_after").map_or_else(|| "9".to_owned(), text_of).as_str() < now
 }
 
-/// Commits from `since` to HEAD, leaving out those that touch only `ignore` paths; None when git cannot resolve `since`.
-pub(super) fn behind(ctx: &Ctx, since: Option<&str>, ignore: &[String]) -> Option<i64> {
-    let Some(since) = since.filter(|s| !s.is_empty()) else { return Some(0) };
+/// How far a recorded commit is behind HEAD.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Behind {
+    /// Commits since, leaving out those that touch only exempt paths.
+    Commits(i64),
+    /// Git cannot resolve the commit: a shallow clone, a rebase, or a file from another history.
+    NotInHistory,
+    /// Git answered something that is not a count.
+    Unreadable(String),
+}
+
+impl Behind {
+    pub fn count(&self) -> Option<i64> {
+        match self {
+            Behind::Commits(n) => Some(*n),
+            _ => None,
+        }
+    }
+}
+
+/// Commits from `since` to HEAD, leaving out those that touch only `ignore` paths; nothing recorded is 0 behind.
+pub(super) fn behind(ctx: &Ctx, since: Option<&str>, ignore: &[String]) -> Behind {
+    let Some(since) = since.filter(|s| !s.is_empty()) else { return Behind::Commits(0) };
     let range = format!("{since}..HEAD");
     let excludes: Vec<String> = ignore.iter().map(|p| format!(":(exclude){p}")).collect();
     let mut args = vec!["rev-list", "--count", range.as_str()];
@@ -34,7 +54,10 @@ pub(super) fn behind(ctx: &Ctx, since: Option<&str>, ignore: &[String]) -> Optio
         args.extend(excludes.iter().map(String::as_str));
     }
     let out = project::run_git(ctx, &args);
-    (out.code == 0).then(|| out.stdout.trim().parse().unwrap_or(0))
+    if out.code != 0 {
+        return Behind::NotInHistory;
+    }
+    out.stdout.trim().parse().map_or_else(|_| Behind::Unreadable(format!("`git rev-list --count {range}` printed {:?}", out.stdout.trim())), Behind::Commits)
 }
 
 /// Paths whose commits never make the graph or the bundle stale, because sdlc writes them itself: the bundle, `.sdlc/`,
@@ -61,16 +84,30 @@ pub(super) fn in_repo(ctx: &Ctx, path: &str) -> Option<String> {
     (!rel.is_empty()).then_some(rel)
 }
 
-/// The cheap part of status: how far each index is behind HEAD (commits touching only `exempt_paths` left out), and,
-/// apart from that, why a clean rebuild is due (`clean`: unknown history, unreadable state, the clean_every cadence).
-/// Being behind is the normal state between stage boundaries, so it never forces a clean rebuild.
-pub(super) fn staleness(ctx: &Ctx, conf: &Value, state: &Map<String, Value>) -> Res<Map<String, Value>> {
+/// The cheap part of status: how far each index is behind HEAD, and why a refresh or a clean rebuild is due.
+#[derive(Debug, Clone)]
+pub(super) struct Staleness {
+    pub graph_commit: Option<String>,
+    pub graph_behind: Behind,
+    pub bundle_commit: Option<String>,
+    pub bundle_behind: Behind,
+    pub updates: i64,
+    /// Every reason status is not ok, the `clean` ones included.
+    pub reasons: Vec<String>,
+    /// Why the next refresh rewrites every concept.
+    pub clean: Vec<String>,
+}
+
+/// How far each index is behind HEAD (commits touching only `exempt_paths` left out), and, apart from that, why a clean
+/// rebuild is due (`clean`: unknown history, unreadable state, the clean_every cadence). Being behind is the normal
+/// state between stage boundaries, so it never forces a clean rebuild.
+pub(super) fn staleness(ctx: &Ctx, conf: &Value, state: &State) -> Res<Staleness> {
     let gcommit = graph_commit(ctx);
     let exempt = exempt_paths(ctx)?;
-    let bundle_commit = state.get("commit").and_then(Value::as_str).map(str::to_owned);
+    let bundle_commit = state.commit.clone();
     let graph_behind = behind(ctx, gcommit.as_deref(), &exempt);
     let bundle_behind = behind(ctx, bundle_commit.as_deref(), &exempt);
-    let updates = state.get("updates").and_then(Value::as_i64).unwrap_or(0);
+    let updates = state.updates;
     let (max_behind, clean_every) = (conf_i64(conf, "max_behind"), conf_i64(conf, "clean_every"));
     let bundle = bundle_name(conf);
     let unknown = |commit: &str, what: &str, fix: &str| {
@@ -80,21 +117,23 @@ pub(super) fn staleness(ctx: &Ctx, conf: &Value, state: &Map<String, Value>) -> 
         )
     };
     let (mut reasons, mut clean): (Vec<String>, Vec<String>) = (vec![], vec![]);
-    match (&gcommit, graph_behind) {
+    match (&gcommit, &graph_behind) {
         (None, _) => reasons.push(format!("{GRAPH_JSON} missing or without built_at_commit; run `sdlc knowledge bootstrap`")),
-        (Some(c), None) => reasons.push(unknown(c, "graph", "sdlc knowledge refresh")),
-        (Some(_), Some(n)) if n > max_behind => {
+        (Some(c), Behind::NotInHistory) => reasons.push(unknown(c, "graph", "sdlc knowledge refresh")),
+        (Some(_), Behind::Unreadable(why)) => reasons.push(format!("cannot tell how far the graph is behind HEAD: {why}")),
+        (Some(_), Behind::Commits(n)) if *n > max_behind => {
             reasons.push(format!("graph is {n} commits behind HEAD (max_behind {max_behind}); run `sdlc knowledge refresh` to rebuild {GRAPH_JSON}"))
         }
         _ => {}
     }
-    if let Some(err) = state.get("_error") {
-        clean.push(format!("{bundle}/.state.json unreadable ({}); run `sdlc knowledge refresh` to rewrite it", text_of(err)));
+    if let Some(err) = &state.error {
+        clean.push(format!("{bundle}/.state.json unreadable ({err}); run `sdlc knowledge refresh` to rewrite it"));
     } else {
-        match (&bundle_commit, bundle_behind) {
+        match (&bundle_commit, &bundle_behind) {
             (None, _) => reasons.push(format!("{bundle} has no .state.json; run `sdlc knowledge refresh`")),
-            (Some(c), None) => clean.push(unknown(c, "bundle", "sdlc knowledge refresh")),
-            (Some(_), Some(n)) if n > max_behind => {
+            (Some(c), Behind::NotInHistory) => clean.push(unknown(c, "bundle", "sdlc knowledge refresh")),
+            (Some(_), Behind::Unreadable(why)) => reasons.push(format!("cannot tell how far the bundle is behind HEAD: {why}")),
+            (Some(_), Behind::Commits(n)) if *n > max_behind => {
                 reasons.push(format!("bundle is {n} commits behind HEAD (max_behind {max_behind}); run `sdlc knowledge refresh`"))
             }
             _ => {}
@@ -104,22 +143,29 @@ pub(super) fn staleness(ctx: &Ctx, conf: &Value, state: &Map<String, Value>) -> 
         clean.push(format!("{updates} refreshes since the last clean rebuild (clean_every {clean_every}); the next refresh rewrites every concept"));
     }
     reasons.extend(clean.iter().cloned());
-    Ok(verdict(json!({
-        "graph_commit": gcommit, "graph_behind": graph_behind, "bundle_commit": bundle_commit, "bundle_behind": bundle_behind,
-        "updates": updates, "reasons": reasons, "clean": clean,
-    })))
+    Ok(Staleness { graph_commit: gcommit, graph_behind, bundle_commit, bundle_behind, updates, reasons, clean })
 }
 
-pub(super) fn bundle_counts(files: &[PathBuf], now: &str) -> Value {
-    let (mut concepts, mut stale, mut unverified, mut draft) = (0, 0, 0, 0);
+/// Concepts in the bundle, and how many are past `stale_after`, never verified, and draft.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Counts {
+    pub concepts: usize,
+    pub stale: usize,
+    pub unverified: usize,
+    pub draft: usize,
+}
+
+/// Count `files`; a concept file that cannot be read is an error naming it, never a concept with no frontmatter.
+pub(super) fn bundle_counts(files: &[PathBuf], now: &str) -> Res<Counts> {
+    let mut counts = Counts::default();
     for path in files {
-        let (front, _) = split_document(&std::fs::read_to_string(path).unwrap_or_default());
-        concepts += 1;
-        stale += usize::from(is_stale(&front, now));
-        unverified += usize::from(verified_events(&front).is_empty());
-        draft += usize::from(front.get("status") == Some(&json!("draft")));
+        let (front, _) = split_document(&project::read_text(path)?);
+        counts.concepts += 1;
+        counts.stale += usize::from(is_stale(&front, now));
+        counts.unverified += usize::from(verified_events(&front).is_empty());
+        counts.draft += usize::from(front.get("status") == Some(&json!("draft")));
     }
-    json!({"concepts": concepts, "stale": stale, "unverified": unverified, "draft": draft})
+    Ok(counts)
 }
 
 pub fn status(ctx: &Ctx) -> Res {
@@ -128,11 +174,12 @@ pub fn status(ctx: &Ctx) -> Res {
     }
     let conf = cfg(ctx)?;
     let st = staleness(ctx, &conf, &read_state(ctx)?)?;
-    let reasons: Vec<Value> = st["reasons"].as_array().cloned().unwrap_or_default();
-    let mut bundle = verdict(json!({"commit": st["bundle_commit"], "behind": st["bundle_behind"], "updates": st["updates"]}));
-    if let Value::Object(counts) = bundle_counts(&concept_files(ctx)?, &project::now_iso()) {
-        bundle.extend(counts);
-    }
+    let reasons = &st.reasons;
+    let counts = bundle_counts(&concept_files(ctx)?, &project::now_iso())?;
+    let bundle = json!({
+        "commit": st.bundle_commit, "behind": st.bundle_behind.count(), "updates": st.updates,
+        "concepts": counts.concepts, "stale": counts.stale, "unverified": counts.unverified, "draft": counts.draft,
+    });
     let present = docs::installed(ctx);
     let min_version = text_of(&project::get(&*project::config(ctx)?, &["docs", "min_version"]).cloned().unwrap_or(json!("")));
     let version = if present { docs::version(ctx) } else { None };
@@ -146,10 +193,10 @@ pub fn status(ctx: &Ctx) -> Res {
     }
     let mut out = verdict(json!({
         "ok": reasons.is_empty(),
-        "graph": {"commit": st["graph_commit"], "behind": st["graph_behind"]},
+        "graph": {"commit": st.graph_commit, "behind": st.graph_behind.count()},
         "bundle": bundle,
         "archify": {"installed": present, "version": version, "min_version": min_version},
-        "rebuild": if st["clean"].as_array().is_none_or(Vec::is_empty) { "incremental" } else { "clean" },
+        "rebuild": if st.clean.is_empty() { "incremental" } else { "clean" },
         "reasons": reasons,
         "notes": notes,
     }));
@@ -157,7 +204,7 @@ pub fn status(ctx: &Ctx) -> Res {
         out.insert("gortex".into(), state);
     }
     if !reasons.is_empty() {
-        out.insert("reason".into(), reasons.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ").into());
+        out.insert("reason".into(), reasons.join("; ").into());
     }
     Ok(out)
 }

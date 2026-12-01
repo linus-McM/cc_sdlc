@@ -21,7 +21,7 @@ pub(super) fn build_graph(ctx: &Ctx, conf: &Value) -> Step<String> {
 /// Built when the index exists and was made from the current graph or an earlier one in its history: a pack rebuilds the
 /// graph at HEAD on demand, which leaves the bundle behind (refreshed at the next boundary), not missing.
 pub(super) fn bundle_present(ctx: &Ctx, _: &Value) -> Step<Presence> {
-    let consumed = read_state(ctx)?.get("graph_commit").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_owned);
+    let consumed = read_state(ctx)?.graph_commit.filter(|c| !c.is_empty());
     let from_this_graph = match (consumed, graph_commit(ctx)) {
         (Some(consumed), Some(graph)) => consumed == graph || project::run_git(ctx, &["merge-base", "--is-ancestor", &consumed, &graph]).code == 0,
         _ => false,
@@ -80,7 +80,7 @@ pub(super) struct StepDef {
     name: &'static str,
     present: Probe,
     install: Install,
-    done: &'static str,
+    done: StepState,
     detail: &'static str,
     update: Option<Install>,
     /// Installs hooks or an MCP server, which Claude Code loads only at session start: deferred unless `wire`.
@@ -92,28 +92,36 @@ pub(super) const STEPS: &[StepDef] = &[
         name: "archify",
         present: docs::archify_present,
         install: docs::install_archify,
-        done: "installed",
+        done: StepState::Installed,
         detail: "Archify skill; install: npx -y skills add tt-a1i/archify --skill archify --agent claude-code --global --copy --yes",
         update: None,
         wiring: false,
     },
-    StepDef { name: "graph", present: graph_present, install: build_graph, done: "built", detail: GRAPH_JSON, update: None, wiring: false },
+    StepDef { name: "graph", present: graph_present, install: build_graph, done: StepState::Built, detail: GRAPH_JSON, update: None, wiring: false },
     StepDef {
         name: "repomix",
         present: packs::repomix_present,
         install: packs::install_repomix,
-        done: "installed",
+        done: StepState::Installed,
         detail: "repomix on PATH",
         update: Some(packs::update_repomix),
         wiring: false,
     },
-    StepDef { name: "bundle", present: bundle_present, install: build_bundle, done: "built", detail: "OKF bundle", update: None, wiring: false },
-    StepDef { name: "claude_md", present: pointer_present, install: write_pointer, done: "built", detail: "CLAUDE.md pointer", update: None, wiring: false },
+    StepDef { name: "bundle", present: bundle_present, install: build_bundle, done: StepState::Built, detail: "OKF bundle", update: None, wiring: false },
+    StepDef {
+        name: "claude_md",
+        present: pointer_present,
+        install: write_pointer,
+        done: StepState::Built,
+        detail: "CLAUDE.md pointer",
+        update: None,
+        wiring: false,
+    },
     StepDef {
         name: "gortex",
         present: gortex::binary_present,
         install: gortex::install_binary,
-        done: "installed",
+        done: StepState::Installed,
         detail: "pinned gortex binary",
         update: None,
         wiring: false,
@@ -122,7 +130,7 @@ pub(super) const STEPS: &[StepDef] = &[
         name: "gortex_setup",
         present: gortex::setup_present,
         install: gortex::install_setup,
-        done: "installed",
+        done: StepState::Installed,
         detail: "Gortex wired into Claude Code (gortex install)",
         update: None,
         wiring: true,
@@ -131,12 +139,45 @@ pub(super) const STEPS: &[StepDef] = &[
         name: "gortex_track",
         present: gortex::track_present,
         install: gortex::install_track,
-        done: "installed",
+        done: StepState::Installed,
         detail: "project tracked by Gortex",
         update: None,
         wiring: false,
     },
 ];
+/// What a bootstrap step reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepState {
+    Present,
+    Missing,
+    Built,
+    Installed,
+    Updated,
+    Deferred,
+    Skipped,
+    Failed,
+}
+
+impl StepState {
+    pub fn name(self) -> &'static str {
+        match self {
+            StepState::Present => "present",
+            StepState::Missing => "missing",
+            StepState::Built => "built",
+            StepState::Installed => "installed",
+            StepState::Updated => "updated",
+            StepState::Deferred => "deferred",
+            StepState::Skipped => "skipped",
+            StepState::Failed => "failed",
+        }
+    }
+
+    /// Nothing to act on: in place, or not applicable here.
+    pub fn quiet(name: &str) -> bool {
+        name == StepState::Present.name() || name == StepState::Skipped.name()
+    }
+}
+
 /// Documents, packs and Gortex are layers on top; the graph and bundle never wait for them.
 pub const OPTIONAL: &[&str] = &["archify", "repomix", "gortex", "gortex_setup", "gortex_track"];
 
@@ -148,41 +189,44 @@ pub fn bootstrap(ctx: &Ctx, check: bool, update: bool, wire: bool) -> Res {
         return Ok(skipped());
     }
     let conf = cfg(ctx)?;
-    let mut steps: Vec<Value> = vec![];
+    let mut steps: Vec<(&str, StepState, String)> = vec![];
     let mut failed = false;
     let mut deferred = false;
     for StepDef { name, present, install, done: done_state, detail: default, update: refresh_tool, wiring } in STEPS {
         if failed {
-            steps.push(json!({"name": name, "state": "skipped", "detail": "earlier step failed"}));
+            steps.push((name, StepState::Skipped, "earlier step failed".into()));
             continue;
         }
-        let outcome: Step<(String, String)> = (|| {
-            Ok(match present(ctx, &conf)? {
-                Presence::Yes(_) if update && !check && refresh_tool.is_some() => ("updated".into(), refresh_tool.expect("checked")(ctx, &conf)?),
-                Presence::Yes(detail) => ("present".into(), detail.unwrap_or_else(|| (*default).to_owned())),
-                Presence::No | Presence::Stale(_) if check => ("missing".into(), (*default).to_owned()),
-                Presence::No | Presence::Stale(_) if *wiring && !wire => {
+        let outcome: Step<(StepState, String)> = (|| {
+            Ok(match (present(ctx, &conf)?, refresh_tool) {
+                (Presence::Yes(_), Some(tool)) if update && !check => (StepState::Updated, tool(ctx, &conf)?),
+                (Presence::Yes(detail), _) => (StepState::Present, detail.unwrap_or_else(|| (*default).to_owned())),
+                (Presence::No | Presence::Stale(_), _) if check => (StepState::Missing, (*default).to_owned()),
+                (Presence::No | Presence::Stale(_), _) if *wiring && !wire => {
                     deferred = true;
-                    ("deferred".into(), "not wired mid-session: Claude Code loads hooks and MCP servers only when a session starts".to_owned())
+                    (StepState::Deferred, "not wired mid-session: Claude Code loads hooks and MCP servers only when a session starts".to_owned())
                 }
-                Presence::Stale(_) => ("updated".into(), install(ctx, &conf)?),
-                Presence::No => ((*done_state).to_owned(), install(ctx, &conf)?),
+                (Presence::Stale(_), _) => (StepState::Updated, install(ctx, &conf)?),
+                (Presence::No, _) => (*done_state, install(ctx, &conf)?),
             })
         })();
         let (state, detail) = match outcome {
             Ok(pair) => pair,
-            Err(Stop::Skipped(why)) => ("skipped".into(), why),
+            Err(Stop::Skipped(why)) => (StepState::Skipped, why),
             Err(Stop::Failed(why)) => {
                 failed = failed || !OPTIONAL.contains(name);
-                ("failed".into(), why)
+                (StepState::Failed, why)
             }
             Err(Stop::Blocked(b)) => return Err(b),
         };
-        steps.push(json!({"name": name, "state": state, "detail": detail}));
+        steps.push((name, state, detail));
     }
-    let names = |state: &str| steps.iter().filter(|s| s["state"] == state).map(|s| s["name"].as_str().unwrap_or("").to_owned()).collect::<Vec<_>>();
-    let (missing, broken) = (names("missing"), names("failed"));
-    let mut out = verdict(json!({"ok": missing.is_empty() && broken.is_empty(), "mode": if check { "check" } else { "install" }, "steps": steps}));
+    let names = |state: StepState| steps.iter().filter(|s| s.1 == state).map(|s| s.0.to_owned()).collect::<Vec<_>>();
+    let (missing, broken) = (names(StepState::Missing), names(StepState::Failed));
+    let reasons: Vec<String> =
+        steps.iter().filter(|s| s.1 == StepState::Failed).map(|(name, _, detail)| format!("bootstrap step {name} failed: {detail}")).collect();
+    let rows: Vec<Value> = steps.iter().map(|(name, state, detail)| json!({"name": name, "state": state.name(), "detail": detail})).collect();
+    let mut out = verdict(json!({"ok": missing.is_empty() && broken.is_empty(), "mode": if check { "check" } else { "install" }, "steps": rows}));
     if deferred {
         out.insert("restart_needed".into(), true.into());
         out.insert("restart_command".into(), gortex::install_command(ctx).into());
@@ -203,12 +247,7 @@ pub fn bootstrap(ctx: &Ctx, check: bool, update: bool, wire: bool) -> Res {
         out.insert("notes".into(), json!(notes));
     }
     if !broken.is_empty() {
-        let lines: Vec<String> = steps
-            .iter()
-            .filter(|s| s["state"] == "failed")
-            .map(|s| format!("bootstrap step {} failed: {}", s["name"].as_str().unwrap_or(""), s["detail"].as_str().unwrap_or("")))
-            .collect();
-        out.insert("reason".into(), lines.join("; ").into());
+        out.insert("reason".into(), reasons.join("; ").into());
     } else if !missing.is_empty() {
         out.insert("reason".into(), format!("missing: {} (run `sdlc knowledge bootstrap` to install)", missing.join(", ")).into());
     }
@@ -220,7 +259,7 @@ pub fn brief(mut v: Verdict) -> Verdict {
     let quiet = v
         .get("steps")
         .and_then(Value::as_array)
-        .is_some_and(|steps| !steps.is_empty() && steps.iter().all(|s| s["state"] == "present" || s["state"] == "skipped"));
+        .is_some_and(|steps| !steps.is_empty() && steps.iter().all(|s| StepState::quiet(s["state"].as_str().unwrap_or(""))));
     if quiet {
         v.insert("steps".into(), "all present".into());
     }
@@ -237,7 +276,7 @@ pub fn session_note(ctx: &Ctx) -> Res<Option<String>> {
     let v = bootstrap(ctx, !project::truthy(conf.get("auto_install")), false, false)?;
     let steps: Vec<Value> = v["steps"].as_array().cloned().unwrap_or_default();
     let bundle = bundle_name(&conf);
-    let quiet = steps.iter().all(|s| s["state"] == "present" || s["state"] == "skipped");
+    let quiet = steps.iter().all(|s| StepState::quiet(s["state"].as_str().unwrap_or("")));
     let mut text = if quiet {
         format!("sdlc knowledge: all present; read {bundle}/index.md first.")
     } else {
@@ -245,7 +284,7 @@ pub fn session_note(ctx: &Ctx) -> Res<Option<String>> {
             .iter()
             .map(|s| {
                 let (name, state, detail) = (text_of(&s["name"]), text_of(&s["state"]), text_of(&s["detail"]));
-                if state != "present" && state != "skipped" && !detail.is_empty() { format!("{name}: {state} ({detail})") } else { format!("{name}: {state}") }
+                if !StepState::quiet(&state) && !detail.is_empty() { format!("{name}: {state} ({detail})") } else { format!("{name}: {state}") }
             })
             .collect();
         let mut t = format!("sdlc knowledge bootstrap ({}): {}", text_of(&v["mode"]), lines.join("; "));
