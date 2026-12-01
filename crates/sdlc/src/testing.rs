@@ -107,7 +107,45 @@ pub fn run(ctx: &Ctx, feature: &Path) -> Res {
     if ensure_review_md(ctx)? {
         out.insert("review_md".into(), "REVIEW.md created from the plugin template".into());
     }
+    out.insert("base_ref".into(), ensure_base_ref(ctx)?.into());
     Ok(out)
+}
+
+/// The review base: `[knowledge] pack_base` (the branch the review diffs against).
+pub fn base(ctx: &Ctx) -> Res<String> {
+    Ok(project::s(&project::config(ctx)?, &["knowledge", "pack_base"]).to_owned())
+}
+
+fn resolves(ctx: &Ctx, rev: &str) -> bool {
+    project::run_git(ctx, &["rev-parse", "--verify", "-q", rev]).code == 0
+}
+
+/// Make `origin/HEAD` resolve, so Claude Code's built-in reviews (`git log origin/HEAD...`) can run: an `origin` remote
+/// without a HEAD gets `git remote set-head origin <base>` (local, no network); with no `origin` remote,
+/// refs/remotes/origin/HEAD points at the local base branch. Returns what it did.
+pub fn ensure_base_ref(ctx: &Ctx) -> Res<String> {
+    if resolves(ctx, "refs/remotes/origin/HEAD") {
+        return Ok("origin/HEAD resolves".into());
+    }
+    let base = base(ctx)?;
+    let remote = project::run_git(ctx, &["remote", "get-url", "origin"]).code == 0;
+    let tracking = format!("refs/remotes/origin/{base}");
+    let local = format!("refs/heads/{base}");
+    let (argv, done): (Vec<&str>, String) = if remote && resolves(ctx, &tracking) {
+        (vec!["remote", "set-head", "origin", &base], format!("set origin/HEAD to origin/{base} (git remote set-head origin {base})"))
+    } else if resolves(ctx, &local) {
+        let why = if remote { format!("origin has no {base} branch") } else { "no origin remote".to_owned() };
+        (vec!["symbolic-ref", "refs/remotes/origin/HEAD", &local], format!("{why}: pointed refs/remotes/origin/HEAD at {local}"))
+    } else {
+        return Ok(format!(
+            "origin/HEAD does not resolve and there is no branch {base}; set [knowledge] pack_base to the branch this work merges into, then rerun `sdlc test run`"
+        ));
+    };
+    let out = project::run_git(ctx, &argv);
+    if out.code != 0 || !resolves(ctx, "refs/remotes/origin/HEAD") {
+        return Ok(format!("could not make origin/HEAD resolve (git {}): {}", argv.join(" "), out.stderr.trim()));
+    }
+    Ok(done)
 }
 
 /// Copy the template REVIEW.md to the project root when there is none; true when it was created.
