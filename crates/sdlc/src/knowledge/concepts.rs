@@ -46,11 +46,6 @@ impl Concept {
         Self { path, front, sources, body }
     }
 
-    /// A concept with only a title and description, for index tests.
-    pub fn bare(path: &str, title: &str, description: &str) -> Self {
-        Self { path: path.into(), front: verdict(json!({"title": title, "description": description})), sources: vec![], body: String::new() }
-    }
-
     pub(super) fn title(&self) -> String {
         text_of(&self.front["title"])
     }
@@ -79,10 +74,7 @@ pub(super) fn links(g: &Value) -> &[Value] {
 
 /// Only code nodes make Module concepts and hubs.
 pub(super) fn is_code(node: &Value) -> bool {
-    match node.get("file_type") {
-        Some(t) => t == "code",
-        None => node.get("_origin") == Some(&json!("ast")),
-    }
+    node.get("file_type") == Some(&json!("code"))
 }
 
 pub(super) struct Community {
@@ -185,16 +177,11 @@ pub(super) type Plans = Vec<(PathBuf, BTreeSet<String>)>;
 pub(super) fn module_concepts(g: &Value, comms: &[Community], plans: &Plans, titles: &HashMap<PathBuf, String>) -> (Vec<Concept>, HashMap<String, String>) {
     let by_node: HashMap<String, usize> = comms.iter().enumerate().flat_map(|(i, c)| c.nodes.iter().map(move |n| (text_of(&n["id"]), i))).collect();
     let module_link: Vec<String> = comms.iter().map(|c| format!("[{}](/modules/{}.md)", c.name, c.slug)).collect();
-    let mut edges: Vec<(BTreeSet<usize>, BTreeSet<usize>)> = vec![(BTreeSet::new(), BTreeSet::new()); comms.len()];
+    let mut edges: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); comms.len()];
     for edge in links(g) {
         if let (Some(&s), Some(&d)) = (by_node.get(&text_of(&edge["source"])), by_node.get(&text_of(&edge["target"]))) {
             if s != d {
-                let extracted = edge.get("confidence").is_none_or(|c| c == "EXTRACTED");
-                if extracted {
-                    edges[s].0.insert(d)
-                } else {
-                    edges[s].1.insert(d)
-                };
+                edges[s].insert(d);
             }
         }
     }
@@ -219,8 +206,7 @@ pub(super) fn module_concepts(g: &Value, comms: &[Community], plans: &Plans, tit
                 &symbols.iter().map(|n| format!("- {} ({})", text_of(&n["label"]), location(&text_of(&n["source_file"]), n))).collect::<Vec<_>>(),
                 "none",
             )
-            + &section("Depends on", &sorted_links(&edges[i].0), "no EXTRACTED edges to other modules")
-            + &section("Inferred", &sorted_links(&edges[i].1), "no INFERRED edges; treat any that appear as hints")
+            + &section("Depends on", &sorted_links(&edges[i]), "no links to other modules")
             + &section("Features", &backlinks, "no feature plan names these files");
         out.push(Concept::new(
             format!("modules/{}.md", c.slug),

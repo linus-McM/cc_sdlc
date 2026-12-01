@@ -33,6 +33,12 @@ fn bundle_files(repo: &Repo) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
+/// A concept with only a title and description, for the index tests.
+fn bare(path: &str, title: &str, description: &str) -> k::Concept {
+    let front = json!({"title": title, "description": description}).as_object().unwrap().clone();
+    k::Concept { path: path.into(), front, sources: vec![], body: String::new() }
+}
+
 fn md_names(repo: &Repo) -> Vec<String> {
     bundle_files(repo).into_keys().filter(|n| n.ends_with(".md")).collect()
 }
@@ -294,8 +300,9 @@ fn refresh_builds_bundle_from_graph_and_artifacts() {
     let (m, body) = k::split_document(&repo.read("sdlc/knowledge/modules/api-py.md"));
     assert_eq!((m["type"].clone(), m["resource"].clone()), (json!("Module"), json!("src/web")));
     assert!(m["description"].as_str().unwrap().starts_with("Code community ") && !m["tags"].to_string().contains("graphify"));
-    assert!(body.split("# Depends on").nth(1).unwrap().split("# Inferred").next().unwrap().contains("[core.py](/modules/core-py.md)"));
-    assert!(body.split("# Inferred").nth(1).unwrap().split("# Features").next().unwrap().contains("[core.py](/modules/core-py.md)"));
+    // sdlc's graph writes only EXTRACTED links, so every link to another module is a dependency: no Inferred section.
+    assert!(body.split("# Depends on").nth(1).unwrap().split("# Features").next().unwrap().contains("[core.py](/modules/core-py.md)"));
+    assert!(!body.contains("# Inferred"), "{body}");
     assert!(body.contains("get() (src/web/api.py:L12)"));
     let (h, body) = k::split_document(&repo.read("sdlc/knowledge/hubs/run.md"));
     assert!(h["type"] == "Hub" && body.contains("[core.py](/modules/core-py.md)") && h["description"].as_str().unwrap().starts_with("God node with degree"));
@@ -338,7 +345,7 @@ fn top_index_shortens_descriptions_on_a_word_boundary() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = sdlc::project::Ctx::new(dir.path(), common::base_env());
     let long = format!("src/app/{}", (0..40).map(|i| format!("file{i}.py")).collect::<Vec<_>>().join(" "));
-    k::write_indexes(&ctx, dir.path(), &[k::Concept::bare("modules/app.md", "app", &long)]).unwrap();
+    k::write_indexes(&ctx, dir.path(), &[bare("modules/app.md", "app", &long)]).unwrap();
     let top = std::fs::read_to_string(dir.path().join("index.md")).unwrap();
     let line = top.lines().find(|x| x.starts_with("* [app]")).unwrap();
     let desc = line.split_once(" - ").unwrap().1;
@@ -351,7 +358,7 @@ fn top_index_shortens_descriptions_on_a_word_boundary() {
 fn top_index_caps_each_section_and_points_at_the_sub_index() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = sdlc::project::Ctx::new(dir.path(), common::base_env());
-    let concepts: Vec<k::Concept> = (0..18).map(|i| k::Concept::bare(&format!("modules/m{i:02}.md"), &format!("m{i:02}"), "short")).collect();
+    let concepts: Vec<k::Concept> = (0..18).map(|i| bare(&format!("modules/m{i:02}.md"), &format!("m{i:02}"), "short")).collect();
     k::write_indexes(&ctx, dir.path(), &concepts).unwrap();
     let top = std::fs::read_to_string(dir.path().join("index.md")).unwrap();
     let modules: Vec<&str> = top.split("# Modules\n").nth(1).unwrap().split("\n\n").next().unwrap().lines().collect();
