@@ -372,10 +372,11 @@ pub fn tdd(ctx: &Ctx, feature: &Path, phase: &str, step: &str, selector: Option<
     }
     let synced = project::attempt(|| sync(ctx, feature));
     let ok = synced["ok"] == true;
-    out.insert("sync".into(), Value::Object(synced));
     if !ok {
-        out.insert("next".into(), "list the unplanned files in plan.md 'Files that change' or revert them, then `build sync` and commit the step".into());
+        let unplanned: Vec<String> = project::strings(synced.get("unplanned")).iter().map(|p| project::shell_quote(p)).collect();
+        out.insert("next".into(), format!("`sdlc plan files add {}` (or revert them), then `sdlc build sync` and commit the step", unplanned.join(" ")).into());
     }
+    out.insert("sync".into(), Value::Object(synced));
     handover(ctx, feature, &format!("green {key}"), &mut out);
     if ok {
         out.insert("commit".into(), Value::Object(project::attempt(|| commit_step(ctx, feature, step))));
@@ -489,6 +490,90 @@ pub fn sync(ctx: &Ctx, feature: &Path) -> Res {
         return fail_with("changed files not listed in plan.md; add them in the same commit", json!({"unplanned": unplanned, "planned": planned}));
     }
     Ok(verdict(json!({"ok": true, "unplanned": []})))
+}
+
+/// plan.md of the feature, for a structured edit: the feature dir, the text, and the `next` after the edit (an accepted plan
+/// needs the user's approval again).
+fn plan_for_edit(ctx: &Ctx, slug: Option<&str>) -> Res<(std::path::PathBuf, String, &'static str)> {
+    let feature = project::feature(ctx, slug)?;
+    let path = feature.join("plan.md");
+    if !path.exists() {
+        return fail("plan.md missing; run `sdlc build new` first");
+    }
+    let text = project::read_text(&path)?;
+    let next = if a::status(&text).as_deref() == Some("accepted") {
+        "plan.md changed after approval: `sdlc build check`, then the user approves it again with `sdlc build accept`"
+    } else {
+        "sdlc build check"
+    };
+    Ok((feature, text, next))
+}
+
+/// A section body with only template placeholders counts as empty.
+fn filled(body: &str) -> Option<&str> {
+    let body = body.trim();
+    (!body.is_empty() && !body.lines().all(a::placeholder)).then_some(body)
+}
+
+/// `plan files add <path>...`: list paths under plan.md "Files that change", normalised, each once; malformed paths refuse the edit.
+pub fn files(ctx: &Ctx, slug: Option<&str>, op: Option<&str>, paths: &[String]) -> Res {
+    if op != Some("add") || paths.is_empty() {
+        return fail("usage: `sdlc plan files add <path>...` (repo-relative paths for plan.md \"Files that change\")");
+    }
+    let (feature, text, next) = plan_for_edit(ctx, slug)?;
+    let wanted: Vec<String> = paths.iter().map(|p| a::normalise_path(p)).collect();
+    let malformed: Vec<&String> = paths.iter().zip(&wanted).filter(|(_, p)| a::malformed(p)).map(|(given, _)| given).collect();
+    if !malformed.is_empty() {
+        return fail_with("refusing malformed paths: list repo-relative paths with no `..`, spaces or backslashes", json!({"malformed": malformed}));
+    }
+    let body = a::section(&text, "Files that change").unwrap_or_default();
+    let mut have = a::paths(filled(&body).unwrap_or(""));
+    let (mut added, mut already) = (vec![], vec![]);
+    for path in wanted {
+        if have.iter().any(|h| a::same_path(h, &path)) {
+            already.push(path);
+        } else {
+            have.push(path.clone());
+            added.push(path);
+        }
+    }
+    if !added.is_empty() {
+        let mut lines: Vec<String> = filled(&body).map(|b| b.lines().map(str::to_owned).collect()).unwrap_or_default();
+        lines.extend(added.iter().map(|p| format!("- {p}")));
+        project::write_text(&feature.join("plan.md"), &a::set_section(&text, "Files that change", &lines.join("\n")))?;
+    }
+    Ok(verdict(json!({"ok": true, "added": added, "already": already, "next": next})))
+}
+
+/// `build amend --step N --text "..."`: replace step N of plan.md "Order of work", or add it as the next step.
+pub fn amend(ctx: &Ctx, slug: Option<&str>, step: Option<u64>, text: Option<&str>) -> Res {
+    let (Some(n), Some(new)) = (step, text.map(str::trim).filter(|t| !t.is_empty())) else {
+        return fail("usage: `sdlc build amend --step <n> --text \"<the step, naming its failing test and the R<n> it delivers>\"`");
+    };
+    if new.contains('\n') {
+        return fail("a step is one line; split it into numbered steps");
+    }
+    let (feature, plan, next) = plan_for_edit(ctx, slug)?;
+    let body = a::section(&plan, "Order of work").unwrap_or_default();
+    let mut lines: Vec<String> = filled(&body).map(|b| b.lines().map(str::to_owned).collect()).unwrap_or_default();
+    let numbered = a::numbered(&lines.join("\n"));
+    let number = project::regex(r"^(\d+)[.)]\s+");
+    let at = lines.iter().position(|l| number.captures(l).is_some_and(|c| c[1].parse::<u64>().ok() == Some(n)));
+    let last = numbered.iter().map(|(k, _)| *k).max().unwrap_or(0);
+    let action = match at {
+        Some(i) => {
+            lines[i] = format!("{n}. {new}");
+            "replaced"
+        }
+        None if n == last + 1 => {
+            lines.push(format!("{n}. {new}"));
+            "added"
+        }
+        None if last == 0 => return fail("plan.md has no steps yet; add step 1"),
+        None => return fail(format!("plan.md has steps 1-{last}; amend one of them or add step {}", last + 1)),
+    };
+    project::write_text(&feature.join("plan.md"), &a::set_section(&plan, "Order of work", &lines.join("\n")))?;
+    Ok(verdict(json!({"ok": true, "step": n, "text": new, "action": action, "next": next})))
 }
 
 pub fn fix(feature: &Path, state: &str) -> Res {

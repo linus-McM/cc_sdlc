@@ -331,7 +331,7 @@ fn green_runs_plan_sync_and_reports_unplanned_files() {
     assert_eq!(out["sync"]["ok"], false);
     assert_eq!(out["sync"]["unplanned"], json!(["rogue.py"]));
     assert!(out.get("commit").is_none());
-    assert!(out["next"].as_str().unwrap().contains("plan.md"));
+    assert!(out["next"].as_str().unwrap().contains("sdlc plan files add"));
 }
 
 #[test]

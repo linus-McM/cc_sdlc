@@ -14,6 +14,7 @@ pub const COMMANDS: &[(&str, Option<&str>, Option<&str>)] = &[
     ("plan", Some("new"), None),
     ("plan", Some("check"), None),
     ("plan", Some("accept"), None),
+    ("plan", Some("files"), None),
     ("design", Some("new"), None),
     ("design", Some("check"), None),
     ("design", Some("accept"), None),
@@ -26,6 +27,7 @@ pub const COMMANDS: &[(&str, Option<&str>, Option<&str>)] = &[
     ("build", Some("sync"), Some("plan.md")),
     ("build", Some("simplify"), Some("plan.md")),
     ("build", Some("fix"), Some("plan.md")),
+    ("build", Some("amend"), None),
     ("test", Some("run"), Some("plan.md")),
     ("test", Some("review"), Some("plan.md")),
     ("test", Some("merge"), Some("plan.md")),
@@ -67,9 +69,13 @@ pub struct Args {
     pub max_tokens: Option<i64>,
     pub install: bool,
     pub from: Option<String>,
+    /// Positional words after `arg`: the paths of `plan files add <path>...`.
+    pub more: Vec<String>,
+    pub step: Option<u64>,
+    pub text: Option<String>,
 }
 
-fn common() -> [Arg; 6] {
+fn common() -> [Arg; 8] {
     [
         Arg::new("slug").long("slug").help("feature slug (default: most recent)"),
         Arg::new("value").long("value").allow_negative_numbers(true).value_parser(value_parser!(f64)).help("metric value (maintain ingest)"),
@@ -83,6 +89,8 @@ fn common() -> [Arg; 6] {
             .action(clap::ArgAction::SetTrue)
             .help("knowledge bootstrap: also wire hooks and MCP servers (Gortex) from inside a Claude Code session"),
         Arg::new("from").long("from").help("findings JSON for test review / test merge: - for stdin, else a file path"),
+        Arg::new("step").long("step").value_parser(value_parser!(u64)).help("plan.md step number (build amend)"),
+        Arg::new("text").long("text").allow_hyphen_values(true).help("the step's new text (build amend)"),
     ]
 }
 
@@ -99,7 +107,8 @@ pub fn parser() -> Command {
         if !actions.is_empty() {
             sub = sub
                 .arg(Arg::new("action").required(true).value_parser(actions))
-                .arg(Arg::new("arg").required(false).allow_hyphen_values(true).help("title | step | on/off | env | metric | text | check | stage"));
+                .arg(Arg::new("arg").required(false).allow_hyphen_values(true).help("title | step | on/off | env | metric | text | check | stage | add"))
+                .arg(Arg::new("more").required(false).num_args(0..).help("paths (plan files add <path>...)"));
         }
         ap = ap.subcommand(sub);
     }
@@ -118,6 +127,9 @@ fn args_of(stage: &str, m: &ArgMatches) -> Args {
         max_tokens: m.get_one::<i64>("max-tokens").copied(),
         install: m.get_flag("install"),
         from: text("from"),
+        more: m.try_get_many::<String>("more").ok().flatten().map(|v| v.cloned().collect()).unwrap_or_default(),
+        step: m.get_one::<u64>("step").copied(),
+        text: text("text"),
     }
 }
 
@@ -158,6 +170,8 @@ fn route(stage: &str, action: Option<&str>) -> Option<Mechanic> {
         ("workflows", "gate") => |c, _, ns| workflows::gate(c, arg(ns)),
         ("build", "red" | "green") => |c, f, ns| build::tdd(c, need(f), action_of(ns), arg(ns).unwrap_or("unnamed"), ns.only.as_deref()),
         ("build", "resume") => |c, f, _| build::resume(c, need(f)),
+        ("build", "amend") => |c, _, ns| build::amend(c, ns.slug.as_deref(), ns.step, ns.text.as_deref()),
+        ("plan", "files") => |c, _, ns| build::files(c, ns.slug.as_deref(), arg(ns), &ns.more),
         ("build", "sync") => |c, f, _| build::sync(c, need(f)),
         ("build", "simplify") => |c, f, _| build::simplify(c, need(f)),
         ("build", "fix") => |_, f, ns| build::fix(need(f), arg(ns).unwrap_or("on")),
