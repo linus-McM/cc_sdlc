@@ -165,7 +165,7 @@ pub fn knowledge_result(ctx: &Ctx) -> Res<Verdict> {
     let (conformance, policy) = (list("conformance"), list("policy"));
     let mut lines: Vec<String> = conformance.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect();
     lines.extend(policy.iter().filter_map(|x| x.as_str().map(|s| format!("policy: {s}"))));
-    let trust = v.get("trust").map_or_else(|| "None".to_owned(), crate::pyjson::str_of);
+    let trust = v.get("trust").map_or_else(|| "none".to_owned(), crate::pyjson::str_of);
     let mut tail = vec![format!("conformance: {} policy: {} trust: {trust}", conformance.len(), policy.len())];
     tail.extend(lines[lines.len().saturating_sub(19)..].iter().cloned());
     Ok(verdict(

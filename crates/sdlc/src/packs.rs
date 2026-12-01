@@ -345,7 +345,7 @@ pub fn build(ctx: &Ctx, slug: Option<&str>, stage: Option<&str>, max_tokens: Opt
     let Some(stage) = stage.filter(|s| STAGES.contains(s)) else {
         return fail(format!(
             "no context pack for stage {}: packs are built for {}; Deploy builds no pack (the PR body's knowledge diff is enough there)",
-            stage.map_or("None".into(), pyjson::repr),
+            stage.map_or("(no stage given)".into(), pyjson::repr),
             STAGES.join(", ")
         ));
     };

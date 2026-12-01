@@ -718,7 +718,7 @@ pub fn status(ctx: &Ctx) -> Res {
     let version = if present { docs::version(ctx) } else { None };
     let mut notes: Vec<String> = vec![];
     if present && docs::version_tuple(version.as_deref()) < docs::version_tuple(Some(&min_version)) {
-        notes.push(format!("archify {} is older than [docs] min_version {min_version}", version.clone().unwrap_or_else(|| "None".into())));
+        notes.push(format!("archify {} is older than [docs] min_version {min_version}", version.clone().unwrap_or_else(|| "of unknown version".into())));
     }
     let gortex_state = gortex::status(ctx)?;
     if let Some((_, extra)) = &gortex_state {
@@ -1603,7 +1603,7 @@ fn policy_findings(front: &Map<String, Value>, actors: &[String], now: &str) -> 
         out.push("draft concept carries a human: verified event; only an accept may write one (policy)".into());
     }
     if status == "stable" && is_stale(front, now) {
-        out.push(format!("stable concept past stale_after {} (policy)", front.get("stale_after").map_or_else(|| "None".into(), text_of)));
+        out.push(format!("stable concept past stale_after {} (policy)", front.get("stale_after").map_or_else(|| "(unset)".into(), text_of)));
     }
     for actor in actors {
         if !ACTOR.is_match(actor) {

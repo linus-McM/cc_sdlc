@@ -73,9 +73,10 @@ pub struct Args {
     pub more: Vec<String>,
     pub step: Option<u64>,
     pub text: Option<String>,
+    pub verbose: bool,
 }
 
-fn common() -> [Arg; 8] {
+fn common() -> [Arg; 9] {
     [
         Arg::new("slug").long("slug").help("feature slug (default: most recent)"),
         Arg::new("value").long("value").allow_negative_numbers(true).value_parser(value_parser!(f64)).help("metric value (maintain ingest)"),
@@ -91,6 +92,7 @@ fn common() -> [Arg; 8] {
         Arg::new("from").long("from").help("findings JSON for test review / test merge: - for stdin, else a file path"),
         Arg::new("step").long("step").value_parser(value_parser!(u64)).help("plan.md step number (build amend)"),
         Arg::new("text").long("text").allow_hyphen_values(true).help("the step's new text (build amend)"),
+        Arg::new("verbose").long("verbose").action(clap::ArgAction::SetTrue).help("print the whole verdict, command tails and file lists included"),
     ]
 }
 
@@ -130,6 +132,7 @@ fn args_of(stage: &str, m: &ArgMatches) -> Args {
         more: m.try_get_many::<String>("more").ok().flatten().map(|v| v.cloned().collect()).unwrap_or_default(),
         step: m.get_one::<u64>("step").copied(),
         text: text("text"),
+        verbose: m.get_flag("verbose"),
     }
 }
 
@@ -407,9 +410,29 @@ pub fn main(argv: &[&str], ctx: &Ctx) -> Result<Verdict, clap::Error> {
     Ok(result)
 }
 
-/// One line of JSON, as Python's `json.dumps` prints it: indentation is a fifth of every verdict's tokens.
-pub fn render(verdict: &Verdict) -> String {
-    pyjson::dumps(&serde_json::Value::Object(verdict.clone()))
+/// Keys a passing verdict prints without: command output tails and plan sync's file lists. `--verbose` or `ok: false` (on the
+/// verdict or on the nested object that holds them) keeps them.
+pub const BULKY: &[&str] = &["tail", "planned", "unplanned"];
+
+fn compact(value: &mut Value) {
+    match value {
+        Value::Object(map) if map.get("ok") != Some(&Value::Bool(false)) => {
+            map.retain(|k, _| !BULKY.contains(&k.as_str()));
+            map.values_mut().for_each(compact);
+        }
+        Value::Array(items) => items.iter_mut().for_each(compact),
+        _ => {}
+    }
+}
+
+/// One line of JSON with Python's separators and UTF-8 text: indentation is a fifth of every verdict's tokens. A passing
+/// verdict drops the BULKY keys unless `verbose`.
+pub fn render(verdict: &Verdict, verbose: bool) -> String {
+    let mut value = Value::Object(verdict.clone());
+    if !verbose {
+        compact(&mut value);
+    }
+    pyjson::dumps_utf8(&value)
 }
 
 pub fn entry() -> i32 {
@@ -421,7 +444,7 @@ pub fn entry() -> i32 {
     let ctx = Ctx::new(project::discover_root(&std::env::current_dir().unwrap_or_default()), Env::process());
     match main(&argv, &ctx) {
         Ok(result) => {
-            println!("{}", render(&result));
+            println!("{}", render(&result, argv.contains(&"--verbose")));
             i32::from(result.get("ok") != Some(&serde_json::Value::Bool(true)))
         }
         Err(e) => {

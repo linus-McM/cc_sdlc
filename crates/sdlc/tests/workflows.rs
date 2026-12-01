@@ -194,6 +194,15 @@ fn env_keeps_existing_settings_and_user_values() {
     assert_eq!(data["env"], json!({"CLAUDE_CODE_WORKFLOWS": "0", "CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS": "8"}));
 }
 
+/// A TOML boolean or number reaches the settings as TOML writes it (`true`, `8`), never as Python's `True`.
+#[test]
+fn env_writes_toml_scalars_as_toml_text() {
+    let repo = on();
+    repo.toml_config(&[("workflows.env", &[("CLAUDE_CODE_WORKFLOWS", json!(true)), ("CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS", json!(8))])]);
+    repo.run(&["workflows", "env"]);
+    assert_eq!(repo.json(SETTINGS)["env"], json!({"CLAUDE_CODE_WORKFLOWS": "true", "CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS": "8"}));
+}
+
 #[test]
 fn env_refuses_to_overwrite_unreadable_settings() {
     let repo = on();
