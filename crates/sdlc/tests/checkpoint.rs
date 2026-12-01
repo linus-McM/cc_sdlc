@@ -225,3 +225,24 @@ fn checkpoint_commits_get_the_long_timeout() {
     assert_eq!(subjects(&repo)[0], "plan(feat): accept — intent.md (+2 files)");
     assert_eq!(repo.read(".git/hook.timeout").trim(), "300");
 }
+
+/// `busy` reads the git dir from `.git` without spawning git (it runs before every checkpoint): it sees a merge with no
+/// git on PATH, and a rebase in a linked worktree's own git dir.
+#[test]
+fn busy_reads_the_git_dir_without_git() {
+    let mut repo = on();
+    repo.write(".git/MERGE_HEAD", &(repo.git(&["rev-parse", "HEAD"]) + "\n"));
+    let empty = repo.path("empty-bin");
+    std::fs::create_dir_all(&empty).unwrap();
+    repo.ctx.env.set("PATH", empty.to_string_lossy());
+    assert!(checkpoint::busy(&repo.ctx), "a merge in progress, found without git");
+    std::fs::remove_file(repo.path(".git/MERGE_HEAD")).unwrap();
+    assert!(!checkpoint::busy(&repo.ctx));
+    let linked = repo.path("linked");
+    repo.git(&["worktree", "add", "-q", linked.to_str().unwrap()]);
+    let ctx = project::Ctx::new(&linked, repo.ctx.env.clone());
+    assert!(!checkpoint::busy(&ctx));
+    std::fs::create_dir_all(project::git_dir(&linked).unwrap().join("rebase-merge")).unwrap();
+    assert!(checkpoint::busy(&ctx), "the linked worktree's rebase");
+    assert!(!checkpoint::busy(&repo.ctx), "the primary is not rebasing");
+}
