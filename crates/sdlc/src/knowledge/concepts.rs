@@ -11,14 +11,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-pub(super) fn re(p: &str) -> Regex {
-    Regex::new(p).expect("a valid pattern")
-}
-
 /// The recommended keys, written first.
 pub(super) const HEAD_KEYS: &[&str] = &["type", "title", "description", "resource", "tags"];
-pub(super) static LESSON_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^- (\d{4}-\d{2}-\d{2}): (.+)$"));
-pub(super) static SENTENCE: LazyLock<Regex> = LazyLock::new(|| re(r"[;.]\s|\s—\s"));
+pub(super) static LESSON_LINE: LazyLock<Regex> = LazyLock::new(|| project::regex(r"(?m)^- (\d{4}-\d{2}-\d{2}): (.+)$"));
+pub(super) static SENTENCE: LazyLock<Regex> = LazyLock::new(|| project::regex(r"[;.]\s|\s—\s"));
 
 /// One generated concept: its bundle path, frontmatter, the source files it describes and its body.
 #[derive(Debug, Clone)]

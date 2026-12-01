@@ -24,11 +24,11 @@ pub const SOURCES: &[(&str, &[&str])] = &[
     ("maintain", &["bands.toml"]),
 ];
 
-static VALIDATION_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+/\d+ [a-z]+, \d+ errors, \d+ warnings$").expect("valid"));
+static VALIDATION_LINE: LazyLock<Regex> = LazyLock::new(|| project::regex(r"^\d+/\d+ [a-z]+, \d+ errors, \d+ warnings$"));
 static STATUS_LINE: LazyLock<BytesRegex> = LazyLock::new(|| BytesRegex::new(r"\bStatus:\s*[A-Za-z-]+").expect("valid"));
 static DOCUMENTS_SECTION: LazyLock<BytesRegex> = LazyLock::new(|| BytesRegex::new(r"(?s)\n### Documents\n.*").expect("valid"));
-static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+(?:\.\d+)*").expect("valid"));
-static NODE_MAJOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^v?(\d+)").expect("valid"));
+static VERSION: LazyLock<Regex> = LazyLock::new(|| project::regex(r"^\d+(?:\.\d+)*"));
+static NODE_MAJOR: LazyLock<Regex> = LazyLock::new(|| project::regex(r"^v?(\d+)"));
 
 pub fn install_cmd() -> String {
     INSTALL.join(" ")

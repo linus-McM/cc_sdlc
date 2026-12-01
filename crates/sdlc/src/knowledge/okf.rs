@@ -12,11 +12,7 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-pub(super) fn re(p: &str) -> Regex {
-    Regex::new(p).expect("a valid pattern")
-}
-
-pub(super) static ACTOR: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:(human|process):\S+|\S+/\S+)$"));
+pub(super) static ACTOR: LazyLock<Regex> = LazyLock::new(|| project::regex(r"^(?:(human|process):\S+|\S+/\S+)$"));
 
 pub fn concept_files(ctx: &Ctx) -> Res<Vec<PathBuf>> {
     let home = bundle_dir(ctx)?;

@@ -15,12 +15,12 @@ use std::sync::LazyLock;
 
 pub const EVENTS: &[&str] = &["pre-edit", "pre-bash", "post-edit", "post-bash", "session-start", "post-commit"];
 const ADVISORY: &str = "the hook only asks; `deploy.check` is the gate, so run `sdlc deploy check <env>` first";
-static HEREDOC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<<-?\s*(?:'(\w+)'|"(\w+)"|(\w+))"#).expect("valid"));
-static UNSAFE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^A-Za-z0-9_-]").expect("valid"));
+static HEREDOC: LazyLock<Regex> = LazyLock::new(|| project::regex(r#"<<-?\s*(?:'(\w+)'|"(\w+)"|(\w+))"#));
+static UNSAFE: LazyLock<Regex> = LazyLock::new(|| project::regex(r"[^A-Za-z0-9_-]"));
 /// `>`, `>>`, `2>`, `&>`, `>|`: the operator, with the target either attached (captured) or in the next token; an operator
 /// attached to a preceding word is split off first (`detach_redirects`).
-static REDIRECT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:\d+|&)?>[>|]?(.*)$").expect("valid"));
-static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*=").expect("valid"));
+static REDIRECT: LazyLock<Regex> = LazyLock::new(|| project::regex(r"^(?:\d+|&)?>[>|]?(.*)$"));
+static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| project::regex(r"^[A-Za-z_][A-Za-z0-9_]*="));
 const APPROVAL: &str =
     "`sdlc build accept` is the user's one approval of intent.md, spec.md and plan.md; only the user may give it, so confirm they approved the plan";
 /// Substrings a Bash command must contain before pre-bash parses it: a release, a write, or the approval.

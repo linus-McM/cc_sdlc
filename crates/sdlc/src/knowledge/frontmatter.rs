@@ -7,14 +7,10 @@ use std::sync::LazyLock;
 
 pub(super) const FENCE: &str = "---";
 
-pub(super) fn re(p: &str) -> Regex {
-    Regex::new(p).expect("a valid pattern")
-}
-
-pub(super) static BAD: LazyLock<Regex> = LazyLock::new(|| re(r#"[:#\[\]{}",']|^\s|\s$|^[-?&*!|>%@`]"#));
-pub(super) static NUMBERISH: LazyLock<Regex> = LazyLock::new(|| re(r"^[-+]?(\d[\d_]*\.?\d*([eE][-+]?\d+)?|\.\d+)$"));
-pub(super) static INT: LazyLock<Regex> = LazyLock::new(|| re(r"^[-+]?\d+$"));
-pub(super) static TYPE_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^type:\s*(.+)$"));
+pub(super) static BAD: LazyLock<Regex> = LazyLock::new(|| crate::project::regex(r#"[:#\[\]{}",']|^\s|\s$|^[-?&*!|>%@`]"#));
+pub(super) static NUMBERISH: LazyLock<Regex> = LazyLock::new(|| crate::project::regex(r"^[-+]?(\d[\d_]*\.?\d*([eE][-+]?\d+)?|\.\d+)$"));
+pub(super) static INT: LazyLock<Regex> = LazyLock::new(|| crate::project::regex(r"^[-+]?\d+$"));
+pub(super) static TYPE_LINE: LazyLock<Regex> = LazyLock::new(|| crate::project::regex(r"(?m)^type:\s*(.+)$"));
 
 pub(super) fn scalar(v: &Value) -> String {
     match v {

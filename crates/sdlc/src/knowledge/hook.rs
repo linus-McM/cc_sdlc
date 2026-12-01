@@ -14,11 +14,7 @@ pub(super) const BLOCK_START: &str = "# sdlc-knowledge-start";
 pub(super) const GORTEX_HOOK_MARKER: &str = "# gortex-managed:post-commit:begin";
 pub(super) const GORTEX_HOOK_NOTE: &str = "a `gortex githook` post-commit block runs on every sdlc checkpoint commit and the Gortex daemon keeps its graph current without it: run `gortex githook uninstall post-commit`";
 
-pub(super) fn re(p: &str) -> Regex {
-    Regex::new(p).expect("a valid pattern")
-}
-
-pub(super) static BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| re(r"(?s)\n?# sdlc-knowledge-start.*?# sdlc-knowledge-end\n"));
+pub(super) static BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| project::regex(r"(?s)\n?# sdlc-knowledge-start.*?# sdlc-knowledge-end\n"));
 
 /// Git's hooks directory as git resolves it (`git rev-parse --git-path hooks`: core.hooksPath from any config level, the
 /// common dir of a linked worktree); the common dir's `hooks` when git cannot say.

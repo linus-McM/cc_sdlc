@@ -21,11 +21,7 @@ pub const INDEX_DESCRIPTION: usize = 90;
 /// Concepts whose existence is a graph property, tombstoned as soon as the graph stops producing them.
 pub(super) const DERIVED: &[&str] = &["hubs"];
 
-pub(super) fn re(p: &str) -> Regex {
-    Regex::new(p).expect("a valid pattern")
-}
-
-pub(super) static ISO_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"^\d{4}-\d{2}-\d{2}T[\d:]+[+-Z][\d:]*$"));
+pub(super) static ISO_LINE: LazyLock<Regex> = LazyLock::new(|| project::regex(r"^\d{4}-\d{2}-\d{2}T[\d:]+[+-Z][\d:]*$"));
 
 /// Written by the run (the volatile frontmatter plus provenance), never part of a concept's content identity.
 pub(super) const RUN_KEYS: &[&str] = &["status", "generated", "verified", "stale_after", "source_commit", "sources", "_raw"];

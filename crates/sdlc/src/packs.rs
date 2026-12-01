@@ -50,18 +50,14 @@ const VERDICT_KEYS: &[&str] = &["path", "manifest", "files", "seeds", "unresolve
 /// (rung, --compress, seeds only): tried in order until the pack fits the budget; with no budget only `full` runs.
 const LADDER: &[(&str, bool, bool)] = &[("full", false, false), ("compress", true, false), ("seeds", true, true)];
 
-fn re(p: &str) -> Regex {
-    Regex::new(p).expect("a valid pattern")
-}
-
-static BACKTICK: LazyLock<Regex> = LazyLock::new(|| re(r"`([^`\s]+)`"));
-static LINE_SUFFIX: LazyLock<Regex> = LazyLock::new(|| re(r":\d+(-\d+)?$"));
-static SUSPICIOUS: LazyLock<Regex> = LazyLock::new(|| re(r"suspicious file\(s\) detected"));
-static LISTED: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*\d+\.\s+(\S.*?)\s*$"));
-static TOTAL: LazyLock<Regex> = LazyLock::new(|| re(r"Total Tokens:\s*([\d,]+)"));
+static BACKTICK: LazyLock<Regex> = LazyLock::new(|| project::regex(r"`([^`\s]+)`"));
+static LINE_SUFFIX: LazyLock<Regex> = LazyLock::new(|| project::regex(r":\d+(-\d+)?$"));
+static SUSPICIOUS: LazyLock<Regex> = LazyLock::new(|| project::regex(r"suspicious file\(s\) detected"));
+static LISTED: LazyLock<Regex> = LazyLock::new(|| project::regex(r"^\s*\d+\.\s+(\S.*?)\s*$"));
+static TOTAL: LazyLock<Regex> = LazyLock::new(|| project::regex(r"Total Tokens:\s*([\d,]+)"));
 /// A `--top-files-len` line: `1.  src/a.py (1,234 tokens, 5,678 chars, 12.3%)`.
-static FILE_TOKENS: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\s*\d+\.\s+(\S.*?) \(([\d,]+) tokens"));
-static PACKED: LazyLock<Regex> = LazyLock::new(|| re(r#"<file path="([^"]+)">"#));
+static FILE_TOKENS: LazyLock<Regex> = LazyLock::new(|| project::regex(r"(?m)^\s*\d+\.\s+(\S.*?) \(([\d,]+) tokens"));
+static PACKED: LazyLock<Regex> = LazyLock::new(|| project::regex(r#"<file path="([^"]+)">"#));
 
 /// Tracked paths, NUL-separated so git never quotes unusual names.
 pub fn tracked(ctx: &Ctx) -> Vec<String> {

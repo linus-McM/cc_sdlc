@@ -19,17 +19,16 @@ pub const PINNED: &[&str] = &["intent.md", "spec.md", "plan.md"];
 /// What the user approved at `build accept`: the plan's files and steps, and the commit the build starts from.
 pub const APPROVED: &str = "approved.json";
 /// `2`, `2: parse`, `step 2`: the plan step a TDD log entry belongs to.
-static STEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:step[\s-]*)?(\d+)\b").expect("valid"));
+static STEP: LazyLock<Regex> = LazyLock::new(|| project::regex(r"(?i)^(?:step[\s-]*)?(\d+)\b"));
 /// Output that says no test ran, or the runner itself is broken: a red for the wrong reason.
 static WRONG_RED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
+    project::regex(
         r"(?im)no test files found|no tests ran|no tests found|collected 0 items|timed out waiting .*webserver|executable doesn't exist|command not found",
     )
-    .expect("valid")
 });
 /// mocha's `0 passing` is a wrong-reason red only when no test failed either: `0 passing` with `1 failing` is a real red.
-static NONE_PASSING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?im)(?:^|\s)0 passing\b").expect("valid"));
-static SOME_FAILING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?im)(?:^|\s)[1-9]\d* failing\b").expect("valid"));
+static NONE_PASSING: LazyLock<Regex> = LazyLock::new(|| project::regex(r"(?im)(?:^|\s)0 passing\b"));
+static SOME_FAILING: LazyLock<Regex> = LazyLock::new(|| project::regex(r"(?im)(?:^|\s)[1-9]\d* failing\b"));
 /// Exit codes of a shell that never ran the tests: timeout, not executable, not found.
 const WRONG_EXITS: &[(i64, &str)] = &[(124, "timed out"), (126, "not executable"), (127, "command not found")];
 

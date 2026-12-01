@@ -38,8 +38,8 @@ pub fn gate(ctx: &Ctx, stage: Option<&str>) -> Res {
 
 pub const SETTINGS: &str = ".claude/settings.local.json";
 /// A checked-in .sdlc.toml must not reach PATH, NODE_OPTIONS or the shell.
-static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^CLAUDE_CODE_WORKFLOW[A-Z0-9_]*$").expect("valid"));
-static META: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?ms)^export const meta = (\{.*?^\})").expect("valid"));
+static KEY: LazyLock<Regex> = LazyLock::new(|| project::regex(r"^CLAUDE_CODE_WORKFLOW[A-Z0-9_]*$"));
+static META: LazyLock<Regex> = LazyLock::new(|| project::regex(r"(?ms)^export const meta = (\{.*?^\})"));
 
 /// The script's `export const meta` literal (written as JSON so the runtime can read it); phases as titles.
 pub fn meta(text: &str) -> Res<Value> {

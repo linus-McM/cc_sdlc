@@ -9,13 +9,13 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 pub const DONE: &str = "complete: the feature is built, tested and reviewed. /sdlc:deploy is optional";
-static IMPORTANT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\s*[-*]\s*Important:.*$").expect("valid"));
+static IMPORTANT: LazyLock<Regex> = LazyLock::new(|| project::regex(r"(?m)^\s*[-*]\s*Important:.*$"));
 /// Left as it is, with the reason.
-static WONTFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bwontfix:\s*\S").expect("valid"));
-static RESOLVED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bfixed:\s*\S|\bwontfix:\s*\S").expect("valid"));
+static WONTFIX: LazyLock<Regex> = LazyLock::new(|| project::regex(r"\bwontfix:\s*\S"));
+static RESOLVED: LazyLock<Regex> = LazyLock::new(|| project::regex(r"\bfixed:\s*\S|\bwontfix:\s*\S"));
 /// The rest of a `## Built-in review` line after `/<skill>` that records the skill as not run (`: skipped, <why>`,
 /// `skipped`, `(skipped: ...)`, `: not run`). Any other line (`: none`, `: <count> findings, ...`, `: clean`) records a run.
-static NOT_RAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bskipped\b|\bnot\s+run\b").expect("valid"));
+static NOT_RAN: LazyLock<Regex> = LazyLock::new(|| project::regex(r"(?i)\bskipped\b|\bnot\s+run\b"));
 
 pub fn report(feature: &Path) -> Res<Option<Value>> {
     let rep = project::read_json(&feature.join("test-report.json"), Value::Null)?;

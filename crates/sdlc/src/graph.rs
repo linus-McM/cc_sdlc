@@ -471,7 +471,7 @@ pub fn build(sources: &[(String, String)], commit: &str) -> Value {
     json!({"directed": false, "multigraph": false, "graph": {}, "built_at_commit": commit, "nodes": nodes, "links": links})
 }
 
-static BUILT_AT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""built_at_commit"\s*:\s*"([0-9a-f]{7,40})""#).expect("valid"));
+static BUILT_AT: LazyLock<Regex> = LazyLock::new(|| project::regex(r#""built_at_commit"\s*:\s*"([0-9a-f]{7,40})""#));
 
 /// The commit a graph.json was built at, read with a regex so a large file is never parsed for it.
 pub fn built_at(text: &str) -> Option<String> {

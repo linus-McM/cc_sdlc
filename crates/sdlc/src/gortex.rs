@@ -21,9 +21,9 @@ const CURL_MAX_TIME: &str = "280";
 const NO_BINARY: &str = "gortex binary missing";
 const WORKTREE_TRACK: &str = "linked worktree: Gortex serves it through its primary checkout; run `sdlc knowledge bootstrap` there";
 
-static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"gortex v?(\d+\.\d+\.\d+)").expect("valid"));
-static PINNED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^# gortex (\d+\.\d+\.\d+)\s*$").expect("valid"));
-static HOOK_MODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"gortex hook(?: --mode=([a-z-]+))?").expect("valid"));
+static VERSION: LazyLock<Regex> = LazyLock::new(|| project::regex(r"gortex v?(\d+\.\d+\.\d+)"));
+static PINNED: LazyLock<Regex> = LazyLock::new(|| project::regex(r"(?m)^# gortex (\d+\.\d+\.\d+)\s*$"));
+static HOOK_MODE: LazyLock<Regex> = LazyLock::new(|| project::regex(r"gortex hook(?: --mode=([a-z-]+))?"));
 
 /// Seconds a Gortex probe (version, repos, daemon status) may take before Gortex counts as not ready.
 const PROBE_SECS: u64 = 10;
