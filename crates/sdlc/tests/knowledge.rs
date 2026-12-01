@@ -33,6 +33,12 @@ fn bundle_files(repo: &Repo) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
+/// A concept with only a title and description, for the index tests.
+fn bare(path: &str, title: &str, description: &str) -> k::Concept {
+    let front = json!({"title": title, "description": description}).as_object().unwrap().clone();
+    k::Concept { path: path.into(), front, sources: vec![], body: String::new() }
+}
+
 fn md_names(repo: &Repo) -> Vec<String> {
     bundle_files(repo).into_keys().filter(|n| n.ends_with(".md")).collect()
 }
@@ -61,7 +67,7 @@ fn defaults_and_disabled_verdicts() {
     let conf = sdlc::project::config(&repo.ctx).unwrap()["knowledge"].clone();
     assert_eq!(
         conf,
-        json!({"enabled": true, "auto_install": false, "bundle": "sdlc/knowledge", "claude_md_pointer": true, "clean_every": 5, "max_behind": 1, "stale_after_days": 14,
+        json!({"enabled": true, "auto_install": false, "bundle": "sdlc/knowledge", "claude_md_pointer": false, "modules": false, "hubs": false, "clean_every": 5, "max_behind": 1, "stale_after_days": 14,
                "pack_max_tokens": 60000, "pack_hops": 1, "pack_base": "main", "min_community_nodes": 3, "god_nodes": 10,
                "ignore": ["sdlc/*/references/", "sdlc/*/docs/", "sdlc/docs/", "sdlc/knowledge/", ".sdlc/", ".venv/"], "pack_stage_tokens": {"plan": 20000, "design": 30000}})
     );
@@ -294,8 +300,9 @@ fn refresh_builds_bundle_from_graph_and_artifacts() {
     let (m, body) = k::split_document(&repo.read("sdlc/knowledge/modules/api-py.md"));
     assert_eq!((m["type"].clone(), m["resource"].clone()), (json!("Module"), json!("src/web")));
     assert!(m["description"].as_str().unwrap().starts_with("Code community ") && !m["tags"].to_string().contains("graphify"));
-    assert!(body.split("# Depends on").nth(1).unwrap().split("# Inferred").next().unwrap().contains("[core.py](/modules/core-py.md)"));
-    assert!(body.split("# Inferred").nth(1).unwrap().split("# Features").next().unwrap().contains("[core.py](/modules/core-py.md)"));
+    // sdlc's graph writes only EXTRACTED links, so every link to another module is a dependency: no Inferred section.
+    assert!(body.split("# Depends on").nth(1).unwrap().split("# Features").next().unwrap().contains("[core.py](/modules/core-py.md)"));
+    assert!(!body.contains("# Inferred"), "{body}");
     assert!(body.contains("get() (src/web/api.py:L12)"));
     let (h, body) = k::split_document(&repo.read("sdlc/knowledge/hubs/run.md"));
     assert!(h["type"] == "Hub" && body.contains("[core.py](/modules/core-py.md)") && h["description"].as_str().unwrap().starts_with("God node with degree"));
@@ -338,7 +345,7 @@ fn top_index_shortens_descriptions_on_a_word_boundary() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = sdlc::project::Ctx::new(dir.path(), common::base_env());
     let long = format!("src/app/{}", (0..40).map(|i| format!("file{i}.py")).collect::<Vec<_>>().join(" "));
-    k::write_indexes(&ctx, dir.path(), &[k::Concept::bare("modules/app.md", "app", &long)]).unwrap();
+    k::write_indexes(&ctx, dir.path(), &[bare("modules/app.md", "app", &long)]).unwrap();
     let top = std::fs::read_to_string(dir.path().join("index.md")).unwrap();
     let line = top.lines().find(|x| x.starts_with("* [app]")).unwrap();
     let desc = line.split_once(" - ").unwrap().1;
@@ -351,7 +358,7 @@ fn top_index_shortens_descriptions_on_a_word_boundary() {
 fn top_index_caps_each_section_and_points_at_the_sub_index() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = sdlc::project::Ctx::new(dir.path(), common::base_env());
-    let concepts: Vec<k::Concept> = (0..18).map(|i| k::Concept::bare(&format!("modules/m{i:02}.md"), &format!("m{i:02}"), "short")).collect();
+    let concepts: Vec<k::Concept> = (0..18).map(|i| bare(&format!("modules/m{i:02}.md"), &format!("m{i:02}"), "short")).collect();
     k::write_indexes(&ctx, dir.path(), &concepts).unwrap();
     let top = std::fs::read_to_string(dir.path().join("index.md")).unwrap();
     let modules: Vec<&str> = top.split("# Modules\n").nth(1).unwrap().split("\n\n").next().unwrap().lines().collect();
@@ -684,6 +691,7 @@ fn feature_concept_lists_documents() {
     let humans: Vec<Value> =
         front(&repo, concept)["verified"].as_array().unwrap().iter().filter(|v| v["by"].as_str().unwrap().starts_with("human:")).cloned().collect();
     repo.on("SDLC_DOCS");
+    repo.enable("docs", "enabled");
     let tools = repo.sandbox();
     tools.install("node", common::FAKE_NODE);
     common::install_fake_archify(&tools.config_dir);
@@ -1011,4 +1019,118 @@ fn bootstrap_survives_an_unwritable_hook_with_an_old_block() {
     assert!(out["steps"].is_array(), "{out}");
     assert_eq!(out["removed_post_commit"], false, "{out}");
     assert!(out["notes"].to_string().contains("post-commit"), "{out}");
+}
+
+#[test]
+fn status_names_an_unreadable_concept_instead_of_counting_it() {
+    let (repo, _tools) = refreshed();
+    let bad = repo.path("sdlc/knowledge/lessons/broken.md");
+    std::fs::write(&bad, [0xff, 0xfe, 0x00, 0x80]).unwrap();
+    let out = repo.run(&["knowledge", "status"]);
+    assert_eq!(out["ok"], false, "{out}");
+    assert!(out["reason"].as_str().unwrap().contains("broken.md"), "{out}");
+}
+
+#[test]
+fn refresh_refuses_a_source_it_cannot_read_instead_of_hashing_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let (repo, _tools) = refreshed();
+    let src = repo.path("src/app/core.py");
+    std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&src).is_ok() {
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o644)).unwrap();
+        return; // running as root: nothing is unreadable
+    }
+    let out = repo.run(&["knowledge", "refresh"]);
+    std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(out["ok"], false, "{out}");
+    assert!(out["reason"].as_str().unwrap().contains("src/app/core.py"), "{out}");
+}
+
+#[test]
+fn hub_slug_collisions_take_a_hash_of_the_node_id() {
+    let mut repo = Repo::new();
+    let _tools = repo.knowledge();
+    repo.accepted_plan();
+    seed_sources(&repo);
+    assert_eq!(repo.run(&["knowledge", "bootstrap"])["ok"], true);
+    let node = |id: &str, label: &str, file: &str| json!({"id": id, "label": label, "community": file, "community_name": file, "source_file": file, "source_location": "L1", "_origin": "ast", "file_type": "code"});
+    let link = |s: &str, t: &str| json!({"source": s, "target": t, "relation": "calls", "confidence": "EXTRACTED"});
+    let graph = json!({
+        "directed": false, "multigraph": false, "graph": {}, "built_at_commit": repo.head(),
+        "nodes": [node("a_run", "run()", "src/app/core.py"), node("b_run", "run()", "src/app/util.py"), node("c_x", "x()", "src/web/api.py")],
+        "links": [link("c_x", "a_run"), link("b_run", "a_run"), link("c_x", "a_run"), link("c_x", "b_run")],
+    });
+    repo.write(".sdlc/graph.json", &graph.to_string());
+    let out = repo.run(&["knowledge", "refresh"]);
+    assert_eq!(out["ok"], true, "{out}");
+    let suffix: String = sdlc::docs::sha256(b"b_run").chars().take(6).collect();
+    let hubs: Vec<String> = md_names(&repo).into_iter().filter(|n| n.starts_with("hubs/") && !n.ends_with("index.md")).collect();
+    assert_eq!(hubs, [format!("hubs/run-{suffix}.md"), "hubs/run.md".to_owned(), "hubs/x.md".to_owned()]);
+}
+
+#[test]
+fn modules_hubs_documents_gortex_and_the_pointer_are_opt_in() {
+    let mut repo = Repo::new();
+    let conf = sdlc::project::config(&repo.ctx).unwrap();
+    assert_eq!((conf["knowledge"]["modules"].clone(), conf["knowledge"]["hubs"].clone()), (json!(false), json!(false)));
+    assert_eq!(conf["knowledge"]["claude_md_pointer"], false);
+    assert_eq!((conf["docs"]["enabled"].clone(), conf["gortex"]["enabled"].clone()), (json!(false), json!(false)));
+    repo.on("SDLC_KNOWLEDGE");
+    repo.on("SDLC_DOCS");
+    repo.on("SDLC_GORTEX");
+    repo.sandbox();
+    repo.accepted_plan();
+    seed_sources(&repo);
+    let boot = repo.run(&["knowledge", "bootstrap"]);
+    assert_eq!(boot["ok"], true, "{boot}");
+    for name in ["archify", "claude_md", "gortex", "gortex_setup", "gortex_track"] {
+        assert_eq!(step(&boot, name)["state"], "skipped", "{name}: {boot}");
+    }
+    assert!(!repo.path("CLAUDE.md").exists());
+    repo.place_graph();
+    let out = repo.run(&["knowledge", "refresh"]);
+    assert_eq!(out["ok"], true, "{out}");
+    let names = md_names(&repo);
+    assert!(names.iter().all(|n| !n.starts_with("modules/") && !n.starts_with("hubs/") || n.ends_with("index.md")), "{names:?}");
+    assert!(names.contains(&"features/feat.md".to_owned()), "{names:?}");
+    assert_eq!(repo.run(&["docs", "check", "plan"])["skipped"], "docs disabled");
+    // An explicit setting is respected.
+    repo.write(".sdlc.toml", "[knowledge]\nmodules = true\nhubs = true\n");
+    assert_eq!(repo.run(&["knowledge", "refresh"])["ok"], true);
+    let names = md_names(&repo);
+    assert!(names.iter().any(|n| n.starts_with("modules/") && !n.ends_with("index.md")), "{names:?}");
+    assert!(names.iter().any(|n| n.starts_with("hubs/") && !n.ends_with("index.md")), "{names:?}");
+}
+
+#[test]
+fn refresh_refuses_an_unreadable_lessons_md_instead_of_dropping_its_lessons() {
+    let (repo, _tools) = refreshed();
+    std::fs::write(repo.path("sdlc/lessons.md"), [0xff, 0xfe, 0x00, 0x80]).unwrap();
+    let out = repo.run(&["knowledge", "refresh"]);
+    assert_eq!(out["ok"], false, "{out}");
+    assert!(out["reason"].as_str().unwrap().contains("lessons.md"), "{out}");
+}
+
+/// The bootstrap step providers (and `step.rs`, their shared types) never import `knowledge`, which lists their steps:
+/// the knowledge layer's switch and paths they need live in the leaf module `layer.rs`.
+#[test]
+fn step_providers_never_import_knowledge() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![src.join("docs.rs"), src.join("step.rs"), src.join("layer.rs")];
+    for dir in ["gortex", "packs"] {
+        files.extend(std::fs::read_dir(src.join(dir)).unwrap().flatten().map(|e| e.path()));
+    }
+    let word = regex::Regex::new(r"\bknowledge\b").unwrap();
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        for (n, line) in text.lines().enumerate() {
+            let code = line.trim_start();
+            if code.starts_with("//") {
+                continue;
+            }
+            let imports = code.starts_with("use crate") && word.is_match(code);
+            assert!(!imports && !code.contains("knowledge::"), "{}:{} imports knowledge: {line}", file.display(), n + 1);
+        }
+    }
 }

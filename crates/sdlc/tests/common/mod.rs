@@ -43,6 +43,9 @@ pub struct Repo {
     pub tmp: TempDir,
     pub root: PathBuf,
     pub ctx: Ctx,
+    /// Default-off `[table] key` switches a helper turned on: `run` keeps them true in .sdlc.toml (written from the
+    /// defaults when missing) until a test sets the key itself with `toml_config`.
+    pub switches: std::cell::RefCell<Vec<(String, String)>>,
 }
 
 impl Repo {
@@ -58,12 +61,47 @@ impl Repo {
         sh(&root, &["git", "add", "-A"]);
         sh(&root, &["git", "commit", "-qm", "init"]);
         let ctx = Ctx::new(&root, base_env());
-        Self { tmp, root, ctx }
+        Self { tmp, root, ctx, switches: Default::default() }
     }
 
     /// Invoke the CLI in-process; the verdict as JSON.
     pub fn run(&self, argv: &[&str]) -> Value {
+        self.apply_switches();
         Value::Object(cli::main(argv, &self.ctx).unwrap_or_else(|e| panic!("bad argv {argv:?}: {e}")))
+    }
+
+    /// Turn a default-off `[table] key` on for every later `run`.
+    pub fn enable(&self, table: &str, key: &str) {
+        let mut switches = self.switches.borrow_mut();
+        if !switches.iter().any(|(t, k)| t == table && k == key) {
+            switches.push((table.to_owned(), key.to_owned()));
+        }
+        drop(switches);
+        self.apply_switches();
+    }
+
+    /// Write the switches into .sdlc.toml, from the default config when there is none yet; an unparseable file stays.
+    pub fn apply_switches(&self) {
+        let switches = self.switches.borrow();
+        if switches.is_empty() {
+            return;
+        }
+        let path = self.path(".sdlc.toml");
+        let text = fs::read_to_string(&path).unwrap_or_else(|_| sdlc::project::DEFAULT_CONFIG.to_owned());
+        let Ok(mut doc) = text.parse::<toml::Table>() else { return };
+        let mut changed = !path.exists();
+        for (table, key) in switches.iter() {
+            let entry = doc.entry(table.clone()).or_insert_with(|| toml::Value::Table(toml::Table::new()));
+            if let toml::Value::Table(t) = entry {
+                if t.get(key) != Some(&toml::Value::Boolean(true)) {
+                    t.insert(key.clone(), toml::Value::Boolean(true));
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            fs::write(&path, toml::to_string(&doc).unwrap()).unwrap();
+        }
     }
 
     pub fn on(&mut self, key: &str) -> &mut Self {
@@ -108,6 +146,16 @@ impl Repo {
             lines.push(format!("[{table}]"));
             for (k, v) in *values {
                 lines.push(format!("{k} = {v}"));
+                // The test sets this key itself: the switch no longer overrides it.
+                self.switches.borrow_mut().retain(|(t, key)| !(t == table && key == k));
+            }
+        }
+        let switches: Vec<(String, String)> = self.switches.borrow().clone();
+        for (table, key) in switches {
+            if let Some(i) = lines.iter().position(|l| *l == format!("[{table}]")) {
+                lines.insert(i + 1, format!("{key} = true"));
+            } else {
+                lines.extend([format!("[{table}]"), format!("{key} = true")]);
             }
         }
         self.write(".sdlc.toml", &(lines.join("\n") + "\n"));
@@ -299,6 +347,7 @@ impl Repo {
     /// Stage documents on, with fake `node` and `npx` in the sandbox and a fake Archify skill installed.
     pub fn docs_tools(&mut self) -> FakeTools {
         self.on("SDLC_DOCS");
+        self.enable("docs", "enabled");
         self.ctx.env.remove("CI");
         let tools = self.sandbox();
         tools.install("node", FAKE_NODE);
@@ -397,6 +446,7 @@ impl Repo {
     pub fn gortex(&mut self) -> FakeTools {
         let tools = self.knowledge();
         self.on("SDLC_GORTEX");
+        self.enable("gortex", "enabled");
         tools.install("curl", FAKE_CURL);
         let base = self.tmp.path();
         let release = base.join("gortex-release");
@@ -430,8 +480,12 @@ impl Repo {
     }
 
     /// The knowledge layer on, in a sandbox (no real tools on PATH).
+    /// Knowledge on, Module and Hub concepts and the CLAUDE.md pointer too, in the sandbox.
     pub fn knowledge(&mut self) -> FakeTools {
         self.on("SDLC_KNOWLEDGE");
+        for key in ["modules", "hubs", "claude_md_pointer"] {
+            self.enable("knowledge", key);
+        }
         self.sandbox()
     }
 

@@ -116,7 +116,7 @@ pub fn last_released(ctx: &Ctx) -> Res<Option<String>> {
     for feature in project::features(ctx) {
         let Some(ts) = deploy::production(&feature).unwrap_or_default().iter().filter_map(|d| d["ts"].as_str().map(str::to_owned)).max() else { continue };
         if best.as_ref().is_none_or(|(t, _)| ts >= *t) {
-            best = Some((ts, stages::name(&feature)));
+            best = Some((ts, project::file_name(&feature)));
         }
     }
     Ok(best.map(|(_, slug)| slug))
@@ -163,7 +163,7 @@ pub fn propose(ctx: &Ctx, metric: Option<&str>) -> Res {
     if rep["action"] != "propose" {
         return fail(format!("{name} is at tier {} ({}); propose needs the propose tier", rep["tier"], rep["action"].as_str().unwrap_or("")));
     }
-    let mut created = stages::new("plan", ctx, Some(&incident_title(ctx, &name)), None)?;
+    let mut created = stages::new(stages::Stage::Plan, ctx, Some(&incident_title(ctx, &name)), None)?;
     let path = PathBuf::from(created["path"].as_str().unwrap_or(""));
     let evidence = format!("Control band breach: {name} at tier {}, latest={} over n={} readings.", rep["tier"], pyjson::number(&rep["latest"]), rep["n"]);
     project::write_text(&path, &a::set_section(&project::read_text(&path)?, "Problem", &evidence))?;

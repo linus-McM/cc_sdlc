@@ -9,13 +9,13 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 pub const DONE: &str = "complete: the feature is built, tested and reviewed. /sdlc:deploy is optional";
-static IMPORTANT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\s*[-*]\s*Important:.*$").expect("valid"));
+static IMPORTANT: LazyLock<Regex> = LazyLock::new(|| project::regex(r"(?m)^\s*[-*]\s*Important:.*$"));
 /// Left as it is, with the reason.
-static WONTFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bwontfix:\s*\S").expect("valid"));
-static RESOLVED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bfixed:\s*\S|\bwontfix:\s*\S").expect("valid"));
+static WONTFIX: LazyLock<Regex> = LazyLock::new(|| project::regex(r"\bwontfix:\s*\S"));
+static RESOLVED: LazyLock<Regex> = LazyLock::new(|| project::regex(r"\bfixed:\s*\S|\bwontfix:\s*\S"));
 /// The rest of a `## Built-in review` line after `/<skill>` that records the skill as not run (`: skipped, <why>`,
 /// `skipped`, `(skipped: ...)`, `: not run`). Any other line (`: none`, `: <count> findings, ...`, `: clean`) records a run.
-static NOT_RAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bskipped\b|\bnot\s+run\b").expect("valid"));
+static NOT_RAN: LazyLock<Regex> = LazyLock::new(|| project::regex(r"(?i)\bskipped\b|\bnot\s+run\b"));
 
 pub fn report(feature: &Path) -> Res<Option<Value>> {
     let rep = project::read_json(&feature.join("test-report.json"), Value::Null)?;
@@ -23,15 +23,15 @@ pub fn report(feature: &Path) -> Res<Option<Value>> {
 }
 
 /// Why a recorded `head` no longer stands for the code: missing, or code committed since (SDLC-only commits do not count).
-fn moved(ctx: &Ctx, head: Option<&str>, what: &str, rerun: &str) -> Res<Option<String>> {
+fn moved(ctx: &Ctx, head: Option<&str>, what: &str, rerun: &str) -> Option<String> {
     let Some(head) = head.filter(|h| !h.is_empty()) else {
-        return Ok(Some(format!("{what} records no head; rerun {rerun}")));
+        return Some(format!("{what} records no head; rerun {rerun}"));
     };
-    Ok(match checkpoint::code_since(ctx, head) {
+    match checkpoint::code_since(ctx, head) {
         Ok(files) if files.is_empty() => None,
         Ok(files) => Some(format!("code changed since {what} ({}); rerun {rerun}", files.join(", "))),
         Err(b) => Some(format!("{what}: {b}; rerun {rerun}")),
-    })
+    }
 }
 
 /// Why test-report.json does not show a passing run of the current code; empty when it does.
@@ -39,7 +39,7 @@ pub fn report_problems(ctx: &Ctx, feature: &Path) -> Res<Vec<String>> {
     Ok(match report(feature)? {
         None => vec!["test-report.json missing; run `test run`".to_owned()],
         Some(rep) if !project::truthy(rep.get("passed")) => vec!["test-report.json shows failures".to_owned()],
-        Some(rep) => moved(ctx, rep.get("head").and_then(Value::as_str), "`test run`", "`test run` and `test review`")?.into_iter().collect(),
+        Some(rep) => moved(ctx, rep.get("head").and_then(Value::as_str), "`test run`", "`test run` and `test review`").into_iter().collect(),
     })
 }
 
@@ -48,7 +48,7 @@ pub fn review_problems(ctx: &Ctx, feature: &Path) -> Res<Vec<String>> {
     let rep = report(feature)?.unwrap_or_default();
     match rep.get("review") {
         None => Ok(vec!["the review was never recorded; run `test review`".to_owned()]),
-        Some(review) => Ok(moved(ctx, review.get("head").and_then(Value::as_str), "`test review`", "`test review`")?.into_iter().collect()),
+        Some(review) => Ok(moved(ctx, review.get("head").and_then(Value::as_str), "`test review`", "`test review`").into_iter().collect()),
     }
 }
 

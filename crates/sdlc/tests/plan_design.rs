@@ -61,6 +61,7 @@ fn passing_verdicts_print_compact() {
 fn messages_carry_no_python_literals() {
     let mut repo = Repo::new();
     repo.on("SDLC_DOCS");
+    repo.enable("docs", "enabled");
     for argv in [&["workflows", "gate"][..], &["knowledge", "facts"], &["docs", "check"]] {
         let reason = repo.run(argv)["reason"].as_str().unwrap_or("").to_owned();
         assert!(!reason.contains("None") && reason.contains("no stage given"), "{argv:?}: {reason}");
@@ -328,7 +329,7 @@ fn every_python_command_is_dispatched() {
     assert_eq!(pairs.len(), sdlc::cli::COMMANDS.len());
     for argv in pairs {
         let ns = cli::parse(argv).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
-        assert!(cli::COMMANDS.iter().any(|(s, a, _)| *s == ns.stage && *a == ns.action.as_deref()), "{argv:?}");
+        assert!(cli::COMMANDS.iter().any(|c| c.stage == ns.stage && c.action == ns.action.as_deref()), "{argv:?}");
         assert!(cli::handled(&ns.stage, ns.action.as_deref()), "{argv:?} has no mechanic");
     }
     assert_eq!(cli::parse(&["maintain", "ingest", "m", "--value", "-1.5"]).unwrap().value, Some(-1.5));
@@ -392,4 +393,21 @@ fn timeout_bounds_a_child_that_leaves_its_pipe_open() {
     let out = sdlc::project::run_cmd(&repo.ctx, &["sh", "-c", "sleep 6 & echo started"], opts);
     assert!(start.elapsed() < std::time::Duration::from_secs(4), "returned after {:?}", start.elapsed());
     assert_eq!(out.code, 124, "{}", out.stderr);
+}
+
+#[test]
+fn stage_table_lookups_are_errors_not_panics() {
+    use sdlc::stages::{self, Stage};
+    assert_eq!(stages::artifact("design").unwrap(), "spec.md");
+    assert!(stages::artifact("test").is_err());
+    assert!(stages::artifact("nope").is_err());
+    assert_eq!(stages::next_command("deploy").unwrap(), "/sdlc:maintain");
+    let last = stages::next_command("maintain").unwrap_err();
+    assert!(last.verdict["reason"].as_str().unwrap().contains("maintain"), "{:?}", last.verdict);
+    assert!(stages::next_command("nope").is_err());
+    assert_eq!(Stage::parse("build"), Some(Stage::Build));
+    assert_eq!(Stage::Build.next(), Some(Stage::Test));
+    assert_eq!(Stage::Plan.artifact(), Some("intent.md"));
+    assert_eq!(Stage::Design.prerequisite(), Some("intent.md"));
+    assert_eq!(Stage::Plan.prerequisite(), None);
 }

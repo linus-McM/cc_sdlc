@@ -24,9 +24,9 @@ fn bench_hooks(args: &[String]) -> Result<bool, String> {
     let runs = flag(args, "--runs").map_or(Ok(50), |r| r.parse().map_err(|e| format!("--runs: {e}")))?;
     let bin = flag(args, "--bin").map_or_else(release_bin, PathBuf::from);
     let dir = scratch().map_err(|e| e.to_string())?;
-    let mut report = bench(&Runner::Bin(bin.clone()), runs, EVENTS, &dir.join("bin")).map_err(|e| e.to_string())?;
+    let mut report = bench(&Runner::Bin(bin.clone()), runs, &EVENTS, &dir.join("bin")).map_err(|e| e.to_string())?;
     let line = Runner::line(&bin, &dir).map_err(|e| e.to_string())?;
-    report.merge(&bench(&line, runs, LINE_EVENTS, &dir.join("line")).map_err(|e| e.to_string())?);
+    report.merge(&bench(&line, runs, &LINE_EVENTS, &dir.join("line")).map_err(|e| e.to_string())?);
     let old = Runner::verifying_line(&bin, &dir.join("old")).map_err(|e| e.to_string())?;
     report.merge(&bench(&old, runs, &["pre-edit"], &dir.join("old")).map_err(|e| e.to_string())?);
     report.merge(&bench(&Runner::Shell("exec true".into()), runs, &[SH_FLOOR], &dir.join("floor")).map_err(|e| e.to_string())?);

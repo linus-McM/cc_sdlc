@@ -365,6 +365,9 @@ fn missing_archify_and_gortex_never_block_a_stage() {
     tools.install("node", common::FAKE_NODE);
     repo.on("SDLC_DOCS");
     repo.on("SDLC_GORTEX");
+    // Documents and Gortex are opt-in since 1.3.
+    repo.enable("docs", "enabled");
+    repo.enable("gortex", "enabled");
     repo.ctx.env.remove("CI");
     assert_eq!(repo.run(&["knowledge", "bootstrap"])["ok"], false, "archify and gortex are missing");
     let start = |id: &str| sdlc::hooks::session_start(&json!({"cwd": repo.root, "session_id": id}), &repo.ctx).unwrap();

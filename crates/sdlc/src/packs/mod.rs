@@ -8,12 +8,18 @@
 use crate::artifacts as a;
 use crate::build::{is_sdlc_owned, planned_files};
 use crate::project::{self, Ctx, Opts, Res, Verdict, fail, fail_with, verdict};
-use crate::{deploy, graph, knowledge, pyjson, secrets};
+use crate::step::{Presence, Step, Stop, ran};
+use crate::{deploy, graph, layer, pyjson, secrets};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+
+mod repomix;
+mod require;
+use repomix::*;
+pub use require::*;
 
 /// Stages whose exit builds and reports a pack at HEAD; a code constant, never config.
 pub const GATED: &[&str] = &["plan", "test"];
@@ -49,18 +55,14 @@ const VERDICT_KEYS: &[&str] = &["path", "manifest", "files", "seeds", "unresolve
 /// (rung, --compress, seeds only): tried in order until the pack fits the budget; with no budget only `full` runs.
 const LADDER: &[(&str, bool, bool)] = &[("full", false, false), ("compress", true, false), ("seeds", true, true)];
 
-fn re(p: &str) -> Regex {
-    Regex::new(p).expect("a valid pattern")
-}
-
-static BACKTICK: LazyLock<Regex> = LazyLock::new(|| re(r"`([^`\s]+)`"));
-static LINE_SUFFIX: LazyLock<Regex> = LazyLock::new(|| re(r":\d+(-\d+)?$"));
-static SUSPICIOUS: LazyLock<Regex> = LazyLock::new(|| re(r"suspicious file\(s\) detected"));
-static LISTED: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*\d+\.\s+(\S.*?)\s*$"));
-static TOTAL: LazyLock<Regex> = LazyLock::new(|| re(r"Total Tokens:\s*([\d,]+)"));
+static BACKTICK: LazyLock<Regex> = LazyLock::new(|| project::regex(r"`([^`\s]+)`"));
+static LINE_SUFFIX: LazyLock<Regex> = LazyLock::new(|| project::regex(r":\d+(-\d+)?$"));
+static SUSPICIOUS: LazyLock<Regex> = LazyLock::new(|| project::regex(r"suspicious file\(s\) detected"));
+static LISTED: LazyLock<Regex> = LazyLock::new(|| project::regex(r"^\s*\d+\.\s+(\S.*?)\s*$"));
+static TOTAL: LazyLock<Regex> = LazyLock::new(|| project::regex(r"Total Tokens:\s*([\d,]+)"));
 /// A `--top-files-len` line: `1.  src/a.py (1,234 tokens, 5,678 chars, 12.3%)`.
-static FILE_TOKENS: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\s*\d+\.\s+(\S.*?) \(([\d,]+) tokens"));
-static PACKED: LazyLock<Regex> = LazyLock::new(|| re(r#"<file path="([^"]+)">"#));
+static FILE_TOKENS: LazyLock<Regex> = LazyLock::new(|| project::regex(r"(?m)^\s*\d+\.\s+(\S.*?) \(([\d,]+) tokens"));
+static PACKED: LazyLock<Regex> = LazyLock::new(|| project::regex(r#"<file path="([^"]+)">"#));
 
 /// Tracked paths, NUL-separated so git never quotes unusual names.
 pub fn tracked(ctx: &Ctx) -> Vec<String> {
@@ -252,8 +254,8 @@ pub fn expand(graph: &Value, seeds: &[String], hops: usize) -> Vec<(String, Stri
 
 /// The visible skip verdict when packs do not apply: the knowledge layer is off, or SDLC_PACKS=off.
 pub fn off(ctx: &Ctx) -> Res<Option<Verdict>> {
-    if !knowledge::enabled(ctx)? {
-        return Ok(Some(knowledge::skipped()));
+    if !layer::enabled(ctx)? {
+        return Ok(Some(layer::skipped()));
     }
     Ok(ctx.env.off("SDLC_PACKS").then(|| verdict(json!({"ok": true, "skipped": "packs disabled (SDLC_PACKS=off)"}))))
 }
@@ -267,24 +269,24 @@ fn missing_repomix(ctx: &Ctx) -> Option<String> {
 }
 
 /// The knowledge bootstrap's `repomix` step.
-pub fn repomix_present(ctx: &Ctx, _: &Value) -> knowledge::Step<knowledge::Presence> {
+pub fn repomix_present(ctx: &Ctx, _: &Value) -> Step<Presence> {
     if ctx.env.off("SDLC_PACKS") {
-        return Err(knowledge::Stop::Skipped("packs disabled (SDLC_PACKS=off)".into()));
+        return Err(Stop::Skipped("packs disabled (SDLC_PACKS=off)".into()));
     }
-    Ok(if repomix_on_path(ctx) { knowledge::Presence::Yes(None) } else { knowledge::Presence::No })
+    Ok(if repomix_on_path(ctx) { Presence::Yes(None) } else { Presence::No })
 }
 
-pub fn install_repomix(ctx: &Ctx, _: &Value) -> knowledge::Step<String> {
-    knowledge::ran(ctx, REPOMIX_INSTALL, || repomix_on_path(ctx))
+pub fn install_repomix(ctx: &Ctx, _: &Value) -> Step<String> {
+    ran(ctx, REPOMIX_INSTALL, || repomix_on_path(ctx))
 }
 
-pub fn update_repomix(ctx: &Ctx, _: &Value) -> knowledge::Step<String> {
-    knowledge::ran(ctx, &["npm", "update", "-g", "repomix"], || repomix_on_path(ctx))
+pub fn update_repomix(ctx: &Ctx, _: &Value) -> Step<String> {
+    ran(ctx, &["npm", "update", "-g", "repomix"], || repomix_on_path(ctx))
 }
 
-/// Paths whose change never makes the graph stale: `knowledge::exempt_paths` plus [knowledge] ignore.
+/// Paths whose change never makes the graph stale: `layer::exempt_paths` plus [knowledge] ignore.
 fn exemptions(ctx: &Ctx, conf: &Value) -> Res<Vec<String>> {
-    let mut out = knowledge::exempt_paths(ctx)?;
+    let mut out = layer::exempt_paths(ctx)?;
     out.extend(project::strings(project::get(conf, &["knowledge", "ignore"])));
     Ok(out)
 }
@@ -292,7 +294,7 @@ fn exemptions(ctx: &Ctx, conf: &Value) -> Res<Vec<String>> {
 /// The graph, rebuilt at HEAD first when it is missing, names no commit, or a non-exempt file changed since it was built
 /// (`.sdlc/graph.json` is never committed, so rebuilding on demand is the only way it catches up).
 fn fresh_graph(ctx: &Ctx, conf: &Value) -> Res<Value> {
-    let path = knowledge::graph_path(ctx);
+    let path = layer::graph_path(ctx);
     let graph = project::read_json(&path, json!({"nodes": [], "links": []}))?;
     let built = graph.get("built_at_commit").and_then(Value::as_str).filter(|b| !b.is_empty()).map(str::to_owned);
     let stale = match &built {
@@ -368,7 +370,7 @@ pub fn build(ctx: &Ctx, slug: Option<&str>, stage: Option<&str>, max_tokens: Opt
     let names: Vec<&String> = selection.files.iter().map(|(f, _)| f).collect();
     let gortex = crate::gortex::enabled(ctx)?;
     let key = crate::docs::sha256(pyjson::dumps(&json!([head, names, budget, version, gortex])).as_bytes());
-    let name = crate::stages::name(&feature);
+    let name = project::file_name(&feature);
     let out = store(ctx)?.join(&name);
     let manifest_path = out.join(format!("{stage}-{}.json", &key[..12]));
     let cached = project::read_json(&manifest_path, Value::Null)?;
@@ -510,202 +512,4 @@ fn ladder(ctx: &Ctx, admitted: &[String], seed_set: &BTreeSet<&String>, budget: 
         }
     }
     Ok((files, steps))
-}
-
-fn config_path(ctx: &Ctx) -> PathBuf {
-    ctx.templates().join("knowledge").join("repomix.config.json")
-}
-
-/// One pack written: the files it holds, its total tokens and each file's (as far as Repomix listed them).
-struct Packed {
-    files: Vec<String>,
-    total: i64,
-    per_file: BTreeMap<String, i64>,
-}
-
-fn count(text: &str) -> Option<i64> {
-    text.replace(',', "").parse().ok()
-}
-
-/// `xml` without the `<file path=...>...</file>` blocks of files not in `keep`; None when a block has no end. File
-/// contents are escaped (the config sets `parsableStyle`), so a literal `</file>` only ever closes a block.
-fn without_blocks(xml: &str, keep: &BTreeSet<&String>) -> Option<String> {
-    let mut out = String::with_capacity(xml.len());
-    let mut rest = xml;
-    while let Some(m) = PACKED.captures(rest) {
-        let whole = m.get(0).expect("whole match");
-        let path = unescape(&m[1]);
-        out.push_str(&rest[..whole.start()]);
-        let end = whole.start() + rest[whole.start()..].find("</file>")? + "</file>".len();
-        if keep.contains(&path) {
-            out.push_str(&rest[whole.start()..end]);
-            rest = &rest[end..];
-        } else {
-            rest = rest[end..].strip_prefix('\n').unwrap_or(&rest[end..]);
-        }
-    }
-    out.push_str(rest);
-    Some(out)
-}
-
-/// The pack at `out` cut down to `keep` (a subset of what it holds), its tokens the total less the dropped files'. None
-/// when a file's count is unknown or the cut pack does not hold exactly `keep`: the caller runs Repomix instead.
-fn cut_pack(run: &Packed, keep: &[String], out: &Path) -> Res<Option<Packed>> {
-    let kept: BTreeSet<&String> = keep.iter().collect();
-    if run.files.iter().any(|f| !run.per_file.contains_key(f)) || keep.iter().any(|f| !run.files.contains(f)) {
-        return Ok(None);
-    }
-    let xml = std::fs::read_to_string(out).or_else(|e| fail(format!("cannot read {}: {e}", out.display())))?;
-    let Some(cut) = without_blocks(&xml, &kept) else { return Ok(None) };
-    if scan_output("", keep, &cut).is_err() {
-        return Ok(None);
-    }
-    project::write_text(out, &cut)?;
-    let total = run.total - run.files.iter().filter(|f| !kept.contains(f)).map(|f| run.per_file[f]).sum::<i64>();
-    let per_file = run.per_file.iter().filter(|(f, _)| kept.contains(f)).map(|(f, t)| (f.clone(), *t)).collect();
-    Ok(Some(Packed { files: keep.to_vec(), total, per_file }))
-}
-
-/// Pack `files` into `out` with the plugin's config (secret check forced on); the token counts, or a refusal.
-/// An empty selection writes an empty pack: repomix given no paths would pack the whole repository.
-fn run_repomix(ctx: &Ctx, files: &[String], out: &Path, compress: bool) -> Res<Packed> {
-    if files.is_empty() {
-        project::write_text(out, "<files>\n</files>\n")?;
-        return Ok(Packed { files: vec![], total: 0, per_file: BTreeMap::new() });
-    }
-    let (config, output) = (config_path(ctx).to_string_lossy().into_owned(), out.to_string_lossy().into_owned());
-    let top = files.len().to_string();
-    let mut argv = vec!["repomix", "--stdin", "--config", config.as_str(), "--style", "xml", "--output", output.as_str(), "--top-files-len", top.as_str()];
-    if compress {
-        argv.push("--compress");
-    }
-    let input = files.join("\n") + "\n";
-    let result = project::run_cmd(ctx, &argv, Opts { env: &[("NO_COLOR", "1")], input: Some(&input), ..Opts::long() });
-    if result.code != 0 {
-        let err = project::tail(result.stderr.trim(), 300);
-        return fail_with(format!("repomix exited {}; no pack written", result.code), json!({"stderr": err}));
-    }
-    scan_output(&result.stdout, files, &std::fs::read_to_string(out).unwrap_or_default())?;
-    let total = TOTAL.captures(&result.stdout).and_then(|m| count(&m[1])).unwrap_or(0);
-    let wanted: BTreeSet<&String> = files.iter().collect();
-    let per_file =
-        FILE_TOKENS.captures_iter(&result.stdout).filter_map(|c| Some((c[1].to_owned(), count(&c[2])?))).filter(|(f, _)| wanted.contains(f)).collect();
-    Ok(Packed { files: files.to_vec(), total, per_file })
-}
-
-/// Files Repomix's secret check flagged, read from its Security Check block only (the top-files list looks alike).
-fn suspicious(stdout: &str) -> Vec<String> {
-    let lines: Vec<&str> = stdout.lines().collect();
-    let Some(start) = lines.iter().position(|l| SUSPICIOUS.is_match(l)) else { return vec![] };
-    lines[start + 1..].iter().take_while(|l| !l.trim().is_empty()).filter_map(|l| LISTED.captures(l).map(|m| m[1].to_owned())).collect()
-}
-
-fn unescape(s: &str) -> String {
-    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#x27;", "'").replace("&#39;", "'").replace("&amp;", "&")
-}
-
-/// Refuse unless the output holds exactly the requested files; verdicts name paths, never file contents.
-fn scan_output(stdout: &str, requested: &[String], xml: &str) -> Res<()> {
-    let flagged = suspicious(stdout);
-    if !flagged.is_empty() {
-        return fail_with(
-            "repomix's secret check flagged files; no pack written. Remove the secret or keep the file out of the stage artifact",
-            json!({"flagged": flagged}),
-        );
-    }
-    let packed: BTreeSet<String> = PACKED.captures_iter(xml).map(|c| unescape(&c[1])).collect();
-    let wanted: BTreeSet<String> = requested.iter().cloned().collect();
-    let missing: Vec<&String> = wanted.difference(&packed).collect();
-    if !missing.is_empty() {
-        return fail_with("repomix left requested files out of the pack; no pack written", json!({"missing": missing}));
-    }
-    let extra: Vec<&String> = packed.difference(&wanted).collect();
-    if !extra.is_empty() {
-        return fail_with("repomix packed files that were not requested; no pack written", json!({"extra": extra}));
-    }
-    Ok(())
-}
-
-// --- plan accept and test review report this stage's pack, built at HEAD ---
-
-/// The newest manifest for a slug and stage whose pack file still exists.
-fn latest(ctx: &Ctx, slug: &str, stage: &str) -> Res<Option<Value>> {
-    let dir = packs_dir(ctx).join(slug);
-    let mut manifests: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&format!("{stage}-"))))
-        .map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p))
-        .collect();
-    manifests.sort();
-    let Some((_, newest)) = manifests.last() else { return Ok(None) };
-    let data = project::read_json(newest, Value::Null)?;
-    Ok(data.get("path").and_then(Value::as_str).is_some_and(|p| Path::new(p).exists()).then_some(data))
-}
-
-/// The gate for a stage in GATED: ok (visibly skipped) when packs are off; otherwise a pack at HEAD, rebuilt here when it is missing or behind.
-pub fn require(ctx: &Ctx, feature: &Path, stage: &str) -> Res {
-    if let Some(skipped) = off(ctx)? {
-        return Ok(skipped);
-    }
-    if let Some(reason) = missing_repomix(ctx) {
-        return fail(reason);
-    }
-    let slug = crate::stages::name(feature);
-    let command = format!("sdlc knowledge pack {stage} --slug {slug}");
-    let head = project::head_commit(ctx);
-    let at_head = |m: &Option<Value>| m.as_ref().is_some_and(|m| m["head"] == head.as_str());
-    let mut manifest = latest(ctx, &slug, stage)?;
-    let mut rebuilt = false;
-    if !at_head(&manifest) {
-        let built = project::attempt(|| build(ctx, Some(&slug), Some(stage), None));
-        if built["ok"] != true {
-            let mut extra: Map<String, Value> =
-                built.iter().filter(|(k, _)| !["ok", "reason", "next"].contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
-            extra.insert("next".into(), command.clone().into());
-            return fail_with(
-                format!("no {stage} context pack at HEAD for {slug}, and building one failed: {}", built["reason"].as_str().unwrap_or("")),
-                Value::Object(extra),
-            );
-        }
-        manifest = latest(ctx, &slug, stage)?;
-        rebuilt = true;
-    }
-    let Some(manifest) = manifest.filter(|m| m["head"] == head.as_str()) else {
-        return fail_with(format!("no {stage} context pack at HEAD {} for {slug}; run `{command}`", &head[..head.len().min(12)]), json!({"next": command}));
-    };
-    if stage == "test" {
-        covered(ctx, &manifest, &command)?;
-    }
-    let mut out = verdict(
-        json!({"ok": true, "path": manifest["path"], "head": manifest["head"], "files": manifest["files"].as_object().map_or(0, Map::len), "excluded": manifest["excluded"]}),
-    );
-    if rebuilt {
-        out.insert("rebuilt".into(), true.into());
-    }
-    Ok(out)
-}
-
-fn covered(ctx: &Ctx, manifest: &Value, command: &str) -> Res<()> {
-    let changed = review_changes(ctx)?;
-    let secrets: Vec<Value> = changed.iter().filter_map(|f| secret_rule(f).map(|rule| json!({"path": f, "rule": rule}))).collect();
-    if !secrets.is_empty() {
-        return fail_with("the branch commits files a secret rule excludes; remove them from history before review", json!({"secrets": secrets}));
-    }
-    let mut accounted: BTreeSet<String> = manifest["files"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
-    accounted.extend(
-        manifest["excluded"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|e| e["rule"].as_str().is_some_and(|r| ACCOUNTED.contains(&r)))
-            .filter_map(|e| e["path"].as_str().map(str::to_owned)),
-    );
-    let missing: Vec<&String> = changed.iter().filter(|f| !accounted.contains(*f)).collect::<BTreeSet<_>>().into_iter().collect();
-    if !missing.is_empty() {
-        return fail_with(format!("the test context pack does not cover every changed file; run `{command}`"), json!({"missing": missing, "next": command}));
-    }
-    Ok(())
 }

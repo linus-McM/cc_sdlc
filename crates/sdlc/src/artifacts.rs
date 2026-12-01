@@ -9,17 +9,13 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
-fn re(pattern: &str) -> Regex {
-    Regex::new(pattern).expect("a valid pattern")
-}
-
-static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*<[^>]*>\s*$"));
-static HEADING: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^## (.+?)\s*$"));
-static BULLET: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:[-*]|\d+\.)\s+"));
-static NUMBERED: LazyLock<Regex> = LazyLock::new(|| re(r"^(\d+)[.)]\s+(.*\S)\s*$"));
-static REQUIREMENT: LazyLock<Regex> = LazyLock::new(|| re(r"\bR(\d+)\b"));
-static PARENS: LazyLock<Regex> = LazyLock::new(|| re(r"\([^)]*\)"));
-static NON_SLUG: LazyLock<Regex> = LazyLock::new(|| re(r"[^a-z0-9]+"));
+static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| project::regex(r"^\s*<[^>]*>\s*$"));
+static HEADING: LazyLock<Regex> = LazyLock::new(|| project::regex(r"(?m)^## (.+?)\s*$"));
+static BULLET: LazyLock<Regex> = LazyLock::new(|| project::regex(r"^(?:[-*]|\d+\.)\s+"));
+static NUMBERED: LazyLock<Regex> = LazyLock::new(|| project::regex(r"^(\d+)[.)]\s+(.*\S)\s*$"));
+static REQUIREMENT: LazyLock<Regex> = LazyLock::new(|| project::regex(r"\bR(\d+)\b"));
+static PARENS: LazyLock<Regex> = LazyLock::new(|| project::regex(r"\([^)]*\)"));
+static NON_SLUG: LazyLock<Regex> = LazyLock::new(|| project::regex(r"[^a-z0-9]+"));
 
 pub const REQUIRED: &[(&str, &[&str])] = &[
     ("intent.md", &["Problem", "Proposed outcome", "Affected users and systems", "Constraints", "Open questions"]),

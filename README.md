@@ -26,7 +26,7 @@ See the [six-command workflow diagram](https://linus-mcm.github.io/cc_sdlc/diagr
 
 ## Refactor Your Codebase via the Archify Diagrams
 
-- Every stage can produce a html file built by the Archify skill, on demand (the `docs` section of each command).
+- Every stage can produce a html file built by the Archify skill, on demand (the `docs` section of each command), once `[docs] enabled = true` opts in.
 - Review the html file and use the `/archify` skill to re-align or explore deeper into any issue.
 - Archify compares current state to your future state and can be passed to Claude Code to redesign the stage.
 - No stage waits for a diagram: `sdlc docs check <stage>` says whether one is fresh.
@@ -136,7 +136,7 @@ Hooks run on every session, edit and shell command:
 
 Each stage boundary commits what it produced: `plan(<slug>): accept — intent.md`, `test(<slug>): review — review.md`, `deploy(<slug>): record <env> — deploy.json`, `maintain(<slug>): propose — intent.md`, `knowledge: refresh — sdlc/knowledge (+N files)`. Only the plugin's own output moves (the `sdlc/` directory plus `[checkpoint] paths`); source code, tests and staged work are left alone, and intermediate output rides along with the next boundary as `(+N files)`.
 
-Off switches: `SDLC_KNOWLEDGE=off`, `SDLC_DOCS=off`, `SDLC_CHECKPOINT=off`, `SDLC_PACKS=off`, `[knowledge] enabled = false`, `[docs] enabled = false`, `[checkpoint] enabled = false`.
+Opt-in (off by default): `[docs] enabled = true` (stage documents), `[gortex] enabled = true`, `[knowledge] modules = true`, `hubs = true` and `claude_md_pointer = true`. Off switches: `SDLC_KNOWLEDGE=off`, `SDLC_DOCS=off`, `SDLC_CHECKPOINT=off`, `SDLC_PACKS=off`, `[knowledge] enabled = false`, `[checkpoint] enabled = false`.
 
 ## Develop
 

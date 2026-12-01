@@ -6,9 +6,9 @@ use crate::project::{self, Ctx, Res, Verdict, fail};
 use crate::{build, stages};
 use std::path::{Path, PathBuf};
 
-/// The boundaries that write a handover: every accept, the review, and a release record.
+/// The boundaries that write a handover: every accept, the review, and a release record (`cli::COMMANDS` marks them).
 pub fn boundary(stage: &str, action: Option<&str>) -> bool {
-    matches!((stage, action), ("plan" | "design" | "build", Some("accept")) | ("test", Some("review")) | ("deploy", Some("record")))
+    crate::cli::boundary(stage, action).is_some() && crate::cli::command(stage, action).is_some_and(|c| c.handover)
 }
 
 /// Read best-effort, when present.
@@ -45,7 +45,7 @@ pub fn open_items(feature: &Path) -> Vec<String> {
 pub fn write(ctx: &Ctx, stage: &str, action: &str, verdict: &Verdict) -> Res<String> {
     let produced = PathBuf::from(verdict.get("path").and_then(|p| p.as_str()).unwrap_or(""));
     let feature = produced.parent().unwrap_or(&ctx.root).to_path_buf();
-    let next = verdict.get("next").and_then(|n| n.as_str()).filter(|n| !n.is_empty()).map_or_else(|| stages::next_command(stage).to_owned(), str::to_owned);
+    let next = verdict.get("next").and_then(|n| n.as_str()).filter(|n| !n.is_empty()).map_or_else(|| stages::next_command(stage), |n| Ok(n.to_owned()))?;
     write_for(ctx, &feature, stage, action, &produced, &next)
 }
 
@@ -63,7 +63,7 @@ pub fn notes(text: &str) -> Option<&str> {
 /// Overwrite the feature's HANDOVER.md atomically: the generated summary, a `## Progress` block once plan.md has steps,
 /// and the earlier file's `## Notes` section kept verbatim.
 pub fn write_for(ctx: &Ctx, feature: &Path, stage: &str, action: &str, produced: &Path, next: &str) -> Res<String> {
-    let title = std::fs::read_to_string(feature.join("intent.md")).map_or_else(|_| stages::name(feature), |t| a::title(&t));
+    let title = std::fs::read_to_string(feature.join("intent.md")).map_or_else(|_| project::file_name(feature), |t| a::title(&t));
     let items = open_items(feature);
     let items = if items.is_empty() { "- none".to_owned() } else { items.join("\n") };
     let progress = build::progress(feature)?.map_or_else(String::new, |p| p + "\n");
