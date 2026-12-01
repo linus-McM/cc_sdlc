@@ -882,6 +882,19 @@ fn pr_body_has_knowledge_section() {
     assert!(text.contains("sdlc/knowledge/index.md") && text.contains("sdlc/knowledge/features/feat.md"), "{text}");
 }
 
+/// The Knowledge section diffs against `[knowledge] pack_base`, not a hardcoded `main`.
+#[test]
+fn pr_body_diffs_the_bundle_against_pack_base() {
+    let mut repo = Repo::new();
+    repo.knowledge();
+    repo.accepted_plan();
+    repo.git(&["branch", "-m", "main", "trunk"]);
+    repo.toml_config(&[("knowledge", &[("pack_base", json!("trunk"))])]);
+    repo.run(&["deploy", "pr"]);
+    let text = repo.read("sdlc/feat/pr-body.md").split("### Knowledge").nth(1).unwrap().to_owned();
+    assert!(text.contains("against trunk") && !text.contains("diff unavailable"), "{text}");
+}
+
 /// git runs an old install's post-commit block in the checkout it committed in; CLAUDE_PROJECT_DIR (the session's root)
 /// never redirects it. The hook refreshes nothing any more: it removes that block.
 #[test]

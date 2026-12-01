@@ -18,13 +18,53 @@ fn config_defaults_merge_toml() {
     assert_eq!(conf["workflows"]["run"]["build"], true);
 }
 
+/// One line, Python's separators, and since verdicts are read by Claude rather than diffed, no ASCII escaping (files on
+/// disk keep `ensure_ascii`).
 #[test]
 fn verdict_is_one_json_line() {
-    let verdict = project::verdict(json!({"ok": true, "reason": "caf\u{e9} \u{1f600}", "n": [1, 2], "o": {}}));
-    assert_eq!(cli::render(&verdict), r#"{"ok": true, "reason": "caf\u00e9 \ud83d\ude00", "n": [1, 2], "o": {}}"#);
+    let verdict = project::verdict(json!({"ok": true, "reason": "caf\u{e9} \u{1f600} \u{2014}", "n": [1, 2], "o": {}}));
+    assert_eq!(cli::render(&verdict, false), "{\"ok\": true, \"reason\": \"caf\u{e9} \u{1f600} \u{2014}\", \"n\": [1, 2], \"o\": {}}");
+    assert_eq!(sdlc::pyjson::dumps(&json!("\u{2014}")), r#""\u2014""#, "files stay ensure_ascii");
     let repo = Repo::new();
-    let printed = cli::render(&cli::main(&["build", "sync"], &repo.ctx).unwrap());
+    let printed = cli::render(&cli::main(&["build", "sync"], &repo.ctx).unwrap(), false);
     assert!(!printed.contains('\n'), "{printed}");
+}
+
+/// A passing verdict drops what Claude does not need (command tails, plan sync's file lists); a failing one, or --verbose,
+/// keeps everything.
+#[test]
+fn passing_verdicts_print_compact() {
+    let full = project::verdict(json!({
+        "ok": true,
+        "tail": "300 lines",
+        "results": [{"name": "test", "exit": 0, "tail": "ok"}],
+        "sync": {"ok": true, "unplanned": [], "planned": ["a.py"]},
+        "commit": {"ok": false, "reason": "git commit failed", "tail": "hook output"},
+        "next": "x"
+    }));
+    let compact: serde_json::Value = serde_json::from_str(&cli::render(&full, false)).unwrap();
+    assert_eq!(
+        compact,
+        json!({"ok": true, "results": [{"name": "test", "exit": 0}], "sync": {"ok": true}, "commit": {"ok": false, "reason": "git commit failed", "tail": "hook output"}, "next": "x"})
+    );
+    let verbose: serde_json::Value = serde_json::from_str(&cli::render(&full, true)).unwrap();
+    assert_eq!(verbose, serde_json::Value::Object(full.clone()));
+    let mut failed = full.clone();
+    failed.insert("ok".into(), false.into());
+    let kept: serde_json::Value = serde_json::from_str(&cli::render(&failed, false)).unwrap();
+    assert_eq!(kept, serde_json::Value::Object(failed));
+    assert!(cli::parse(&["build", "sync", "--verbose"]).unwrap().verbose);
+}
+
+/// Text Claude reads says what a missing value is, not Python's None/True.
+#[test]
+fn messages_carry_no_python_literals() {
+    let mut repo = Repo::new();
+    repo.on("SDLC_DOCS");
+    for argv in [&["workflows", "gate"][..], &["knowledge", "facts"], &["docs", "check"]] {
+        let reason = repo.run(argv)["reason"].as_str().unwrap_or("").to_owned();
+        assert!(!reason.contains("None") && reason.contains("no stage given"), "{argv:?}: {reason}");
+    }
 }
 
 #[test]
@@ -58,7 +98,10 @@ fn plan_new_creates_intent_from_template() {
     assert!(text.contains("Author: t. Status: draft."));
     assert!(repo.path(".sdlc.toml").exists());
     assert_eq!(out["knowledge"], json!({"ok": true, "skipped": "knowledge disabled"}));
-    assert_eq!(out["workflow"], json!({"name": "sdlc:intent-scout", "run": false, "reason": "workflows are off"}));
+    assert_eq!(
+        out["workflow"],
+        json!({"name": "sdlc:intent-scout", "run": false, "reason": "workflows are off", "args": {"slug": "claims-status-self-service", "base": "main"}})
+    );
 }
 
 #[test]
@@ -106,7 +149,10 @@ fn plan_accept_requires_valid_intent_and_sets_status() {
     assert_eq!(out["next"], "/sdlc:design");
     assert_eq!(out["status"], "accepted");
     assert_eq!(out["pack"], json!({"ok": true, "skipped": "knowledge disabled"}));
-    assert_eq!(out["checkpoint"], json!({"ok": true, "committed": false, "skipped": "checkpoints disabled"}));
+    assert_eq!(
+        out["checkpoint"],
+        json!({"ok": true, "committed": false, "skipped": "checkpoints disabled", "next": "checkpoints are off: commit the stage's output by hand (git add sdlc/ .sdlc.toml, then git commit)"})
+    );
     assert_eq!(out["handover"], "sdlc/feat/HANDOVER.md");
     assert!(repo.read("sdlc/feat/intent.md").contains("Status: accepted"));
 }
@@ -251,6 +297,9 @@ fn every_python_command_is_dispatched() {
         &["build", "fix", "on"],
         &["test", "run"],
         &["test", "review"],
+        &["test", "merge", "code-review", "--from", "-"],
+        &["plan", "files", "add", "a.py", "b.py"],
+        &["build", "amend", "--step", "1", "--text", "x"],
         &["test", "evals"],
         &["deploy", "check", "dev"],
         &["deploy", "rehearse"],
@@ -284,6 +333,11 @@ fn every_python_command_is_dispatched() {
     }
     assert_eq!(cli::parse(&["maintain", "ingest", "m", "--value", "-1.5"]).unwrap().value, Some(-1.5));
     assert!(cli::parse(&["plan", "nope"]).is_err());
+    // Stray words are refused, not dropped: only `plan files` takes more than one positional.
+    for argv in [&["plan", "new", "My", "idea"][..], &["build", "red", "3", "extra", "words"]] {
+        assert!(cli::parse(argv).is_err(), "{argv:?}");
+    }
+    assert_eq!(cli::parse(&["plan", "files", "add", "a.rs", "b.rs"]).unwrap().more, ["a.rs", "b.rs"]);
     let _ = SPEC_BODY;
 }
 

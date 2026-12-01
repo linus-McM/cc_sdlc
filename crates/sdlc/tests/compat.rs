@@ -75,6 +75,9 @@ fn legacy_tree_reads_without_migration() {
     // The Python-era .sdlc.toml still sets a key 1.0.0 removed: since config warnings, the stage entry names it.
     let warnings = pr.as_object_mut().unwrap().remove("config_warnings");
     assert_eq!(warnings, Some(serde_json::json!(["[knowledge] artifact_skew_seconds was removed in 1.0.0 (sdlc builds its own graph); delete it"])));
+    // Since entry verdicts pass the workflow its args, `workflow` carries them; the Python runtime had none.
+    let args = pr["workflow"].as_object_mut().unwrap().remove("args");
+    assert_eq!(args, Some(serde_json::json!({"slug": "feat", "base": "main"})));
     assert_eq!(pr, python_verdict("deploy pr"), "deploy pr over the Python test-report, review and approved.json");
     let state = repo.json("sdlc/knowledge/.state.json");
     assert!(state.get("graph_commit").is_some() && state.get("updates").is_some(), "{state}");

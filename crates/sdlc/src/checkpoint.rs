@@ -8,8 +8,11 @@ use std::path::Path;
 
 const IN_PROGRESS: &[&str] = &["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"];
 
+/// The checkpoint is off: Claude commits the stage's output itself.
+pub const BY_HAND: &str = "checkpoints are off: commit the stage's output by hand (git add sdlc/ .sdlc.toml, then git commit)";
+
 pub fn skipped() -> Verdict {
-    verdict(json!({"ok": true, "committed": false, "skipped": "checkpoints disabled"}))
+    verdict(json!({"ok": true, "committed": false, "skipped": "checkpoints disabled", "next": BY_HAND}))
 }
 
 pub fn enabled(ctx: &Ctx) -> Res<bool> {
@@ -107,7 +110,14 @@ pub fn commit(ctx: &Ctx, stage: &str, action: &str, produced: &Path, only: Optio
 
 /// The skipped verdict while a merge, rebase, cherry-pick or revert is in progress; None when a commit may run.
 pub fn deferred(ctx: &Ctx) -> Option<Verdict> {
-    busy(ctx).then(|| verdict(json!({"ok": true, "committed": false, "reason": "a merge, rebase, cherry-pick or revert is in progress"})))
+    busy(ctx).then(|| {
+        verdict(json!({
+            "ok": true,
+            "committed": false,
+            "reason": "a merge, rebase, cherry-pick or revert is in progress",
+            "next": "finish or abort it, then commit by hand"
+        }))
+    })
 }
 
 /// How a pathspec commit runs: with the project's own commit hooks or not, extra env, and whether a failure's last line

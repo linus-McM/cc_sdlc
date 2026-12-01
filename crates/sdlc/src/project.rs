@@ -104,11 +104,26 @@ impl Env {
 pub struct Ctx {
     pub root: PathBuf,
     pub env: Env,
+    /// What `--from -` reads: None reads the process stdin; tests set it, as they set `env`.
+    pub stdin: Option<String>,
 }
 
 impl Ctx {
     pub fn new(root: impl Into<PathBuf>, env: Env) -> Self {
-        Self { root: root.into(), env }
+        Self { root: root.into(), env, stdin: None }
+    }
+
+    /// The text `--from <source>` names: `-` is stdin, anything else a file relative to the root.
+    pub fn input(&self, source: &str) -> Res<String> {
+        if source != "-" {
+            return read_text(&self.root.join(source));
+        }
+        if let Some(text) = &self.stdin {
+            return Ok(text.clone());
+        }
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).or_else(|e| fail(format!("cannot read stdin: {e}")))?;
+        Ok(text)
     }
 
     /// The plugin directory: `CLAUDE_PLUGIN_ROOT`, else the directory above the binary's own (`plugin/bin/sdlc`).

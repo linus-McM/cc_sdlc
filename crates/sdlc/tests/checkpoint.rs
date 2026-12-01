@@ -137,6 +137,7 @@ fn a_merge_in_progress_defers_the_checkpoint() {
     let out = checkpoint::commit(&repo.ctx, "plan", "accept", &repo.path("sdlc/feat/intent.md"), None).unwrap();
     assert_eq!(out["committed"], false);
     assert!(out["reason"].as_str().unwrap().contains("in progress"));
+    assert!(out["next"].as_str().unwrap().contains("commit by hand"), "{out:?}");
     assert_eq!(subjects(&repo), vec!["init"]);
 }
 
@@ -191,7 +192,10 @@ fn step_commits_can_be_switched_off() {
     repo.toml_config(&[("commands", &[("test", json!("test -f src/feat.py"))]), ("build", &[("commit_steps", json!(false))])]);
     repo.run(&["build", "red", "1"]);
     repo.write("src/feat.py", "x\n");
-    assert_eq!(repo.run(&["build", "green", "1"])["commit"], json!({"ok": true, "committed": false, "skipped": "step commits disabled"}));
+    assert_eq!(
+        repo.run(&["build", "green", "1"])["commit"],
+        json!({"ok": true, "committed": false, "skipped": "step commits disabled", "next": "step commits are off: commit the step by hand"})
+    );
 }
 
 #[test]

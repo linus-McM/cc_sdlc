@@ -369,7 +369,7 @@ pub fn skill_note(ctx: &Ctx) -> Option<String> {
             return project::fail(format!("[gortex.skill_overrides] {name} = {state} is not one of {}", SKILL_STATES.join(", ")));
         }
         let (merged, written, _) = crate::workflows::merge_settings(ctx, "skillOverrides", &wanted)?;
-        Ok(written.iter().map(|k| format!("{k}={}", crate::pyjson::str_of(&merged[k]))).collect())
+        Ok(written.iter().map(|k| format!("{k}={}", crate::pyjson::scalar_text(&merged[k]))).collect())
     })();
     match outcome {
         Ok(written) if written.is_empty() => None,
@@ -474,7 +474,8 @@ pub fn impact_files(ctx: &Ctx, seeds: &[String]) -> Vec<String> {
 pub fn facts(ctx: &Ctx, slug: Option<&str>, stage: Option<&str>) -> Res {
     let stages: Vec<&str> = crate::workflows::CATALOG.iter().map(|(s, _)| *s).collect();
     let Some(stage) = stage.filter(|s| stages.contains(s)) else {
-        return project::fail(format!("no Gortex facts for stage {}: one of {}", stage.map_or("None".into(), crate::pyjson::repr), stages.join(", ")));
+        let shown = stage.map_or("no stage given".to_owned(), |s| format!("no Gortex facts for stage {}", crate::pyjson::repr(s)));
+        return project::fail(format!("{shown}: one of {}", stages.join(", ")));
     };
     if !enabled(ctx)? {
         return Ok(project::verdict(json!({"ok": true, "skipped": DISABLED})));

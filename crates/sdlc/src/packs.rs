@@ -19,7 +19,7 @@ use std::sync::LazyLock;
 pub const GATED: &[&str] = &["plan", "test"];
 pub const REPOMIX_INSTALL: &[&str] = &["npm", "i", "-g", "repomix"];
 /// Stages that build a pack; Deploy builds none (the PR body's knowledge diff is enough there).
-const STAGES: &[&str] = &["plan", "design", "build", "test", "maintain"];
+pub const STAGES: &[&str] = &["plan", "design", "build", "test", "maintain"];
 /// Secret-bearing paths that never reach Repomix, whatever the graph selects; frozen here, no config key shrinks it.
 /// A pattern without `/` matches the file name, one with `/` the whole path (`/**` = everything below).
 pub const EXCLUDE: &[&str] = &[
@@ -345,7 +345,7 @@ pub fn build(ctx: &Ctx, slug: Option<&str>, stage: Option<&str>, max_tokens: Opt
     let Some(stage) = stage.filter(|s| STAGES.contains(s)) else {
         return fail(format!(
             "no context pack for stage {}: packs are built for {}; Deploy builds no pack (the PR body's knowledge diff is enough there)",
-            stage.map_or("None".into(), pyjson::repr),
+            stage.map_or("(no stage given)".into(), pyjson::repr),
             STAGES.join(", ")
         ));
     };

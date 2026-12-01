@@ -40,7 +40,7 @@ fn graph_build_within_post_commit_budget() {
     assert!(built.success());
     let baseline = Report::from_json(&serde_json::from_str(&std::fs::read_to_string(root.join("xtask/bench-python.json")).unwrap()).unwrap()).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let report = bench(&Runner::Bin(root.join("target/release/sdlc")), 5, EVENTS, dir.path()).unwrap();
+    let report = bench(&Runner::Bin(xtask::release_bin(&root)), 5, EVENTS, dir.path()).unwrap();
     assert!(slower(&baseline, &report).is_empty(), "{:?}", slower(&baseline, &report));
     // Since 1.3 the post-commit hook refreshes nothing (the bundle refreshes at stage boundaries), so the graph build is
     // timed through the command that now runs it: a median of 5 cold refreshes (graph and bundle removed before each),
@@ -55,7 +55,7 @@ fn graph_build_within_post_commit_budget() {
             }
         }
         let start = std::time::Instant::now();
-        let out = std::process::Command::new(root.join("target/release/sdlc"))
+        let out = std::process::Command::new(xtask::release_bin(&root))
             .args(["knowledge", "refresh"])
             .current_dir(&fixture)
             .env("CLAUDE_PLUGIN_ROOT", root.join("plugin"))

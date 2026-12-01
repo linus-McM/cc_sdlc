@@ -128,7 +128,8 @@ pub fn mechanic(ctx: &Ctx, action: &str, stage: Option<&str>, slug: Option<&str>
 pub fn target(ctx: &Ctx, stage: Option<&str>, slug: Option<&str>) -> Res<PathBuf> {
     if !SOURCES.iter().any(|(s, _)| Some(*s) == stage) {
         let names: Vec<&str> = SOURCES.iter().map(|(s, _)| *s).collect();
-        return fail(format!("unknown stage {}; one of {}", stage.map_or("None".into(), pyjson::repr), names.join(", ")));
+        let shown = stage.map_or("no stage given".to_owned(), |s| format!("unknown stage {}", pyjson::repr(s)));
+        return fail(format!("{shown}; one of {}", names.join(", ")));
     }
     if stage == Some("maintain") { Ok(project::home(ctx)) } else { project::feature(ctx, slug) }
 }
