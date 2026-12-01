@@ -49,6 +49,8 @@ pub fn main(root: &Path, args: &[String]) -> Result<bool, String> {
     .map(|(k, v)| (k.to_owned(), v))
     .collect();
     std::fs::write(project.join("app/core.py"), "def run():\n    return helper()\n\n\ndef helper():\n    return 1\n").map_err(|e| e.to_string())?;
+    // Gortex is opt-in since 2.0.0: the smoke project turns it on the way a user would.
+    std::fs::write(project.join(".sdlc.toml"), "[gortex]\nenabled = true\n").map_err(|e| e.to_string())?;
     git(&project, &["init", "-q", "-b", "main"])?;
     git(&project, &["add", "-A"])?;
     git(&project, &["commit", "-qm", "smoke"])?;
