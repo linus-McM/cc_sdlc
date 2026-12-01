@@ -13,6 +13,8 @@ static IMPORTANT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\s*[-*]\s
 /// Left as it is, with the reason.
 static WONTFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bwontfix:\s*\S").expect("valid"));
 static RESOLVED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bfixed:\s*\S|\bwontfix:\s*\S").expect("valid"));
+/// The rest of a `## Built-in review` line after `/<skill>` that records a skill as not run: `: skipped, <why>`.
+static SKIPPED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[^:]*:\s*skipped\b").expect("valid"));
 
 pub fn report(feature: &Path) -> Res<Option<Value>> {
     let rep = project::read_json(&feature.join("test-report.json"), Value::Null)?;
@@ -177,9 +179,15 @@ fn findings_in(feature: &Path, text: &str) -> Res<(Verdict, Vec<String>)> {
 
 /// Built-in review skills with no line under review.md "## Built-in review"; a `gortex-*` skill counts only while Gortex is
 /// on. The binary cannot see the skill run; the line is Claude's record that it ran and its findings were merged into the passes.
+/// A `- /<skill>: skipped, <why>` line records only a `gortex-*` skill: the Claude Code reviews can always run.
 pub fn builtin_missing(ctx: &Ctx, review_md: &str) -> Res<Vec<String>> {
+    Ok(builtin_record(ctx, review_md)?.0)
+}
+
+/// (missing, skipped): the skills `builtin_missing` reports, and those of them whose only line says `skipped`.
+fn builtin_record(ctx: &Ctx, review_md: &str) -> Res<(Vec<String>, Vec<String>)> {
     if ctx.env.off("SDLC_BUILTIN_REVIEW") {
-        return Ok(vec![]);
+        return Ok((vec![], vec![]));
     }
     let body = a::section(review_md, "Built-in review").unwrap_or_default();
     let gortex = crate::gortex::enabled(ctx)?;
@@ -187,26 +195,38 @@ pub fn builtin_missing(ctx: &Ctx, review_md: &str) -> Res<Vec<String>> {
         .into_iter()
         .filter(|n| gortex || !n.starts_with("gortex-"))
         .collect();
-    Ok(names
-        .iter()
-        .filter(|name| !project::regex(&format!(r"(?m)^\s*[-*]\s*/{}\b", regex::escape(name))).is_match(&body))
-        .map(|name| format!("/{name}"))
-        .collect())
+    let (mut missing, mut skipped) = (vec![], vec![]);
+    for name in &names {
+        let lines: Vec<String> =
+            project::regex(&format!(r"(?m)^\s*[-*]\s*/{}\b(.*)$", regex::escape(name))).captures_iter(&body).map(|c| c[1].to_owned()).collect();
+        let counted = lines.iter().any(|rest| name.starts_with("gortex-") || !SKIPPED.is_match(rest));
+        if !counted {
+            missing.push(format!("/{name}"));
+            if !lines.is_empty() {
+                skipped.push(format!("/{name}"));
+            }
+        }
+    }
+    Ok((missing, skipped))
 }
 
 /// The test stage's exit, and the end of the loop: every requirement has a verdict and no Important finding is open.
 pub fn review(ctx: &Ctx, feature: &Path) -> Res {
     let text = review_text(feature)?;
     let (counts, still) = findings_in(feature, &text)?;
-    let missing = builtin_missing(ctx, &text)?;
+    let (missing, skipped) = builtin_record(ctx, &text)?;
     if !missing.is_empty() {
-        return fail_with(
-            format!(
-                "review.md records no {} pass; run each skill over the branch, merge its findings into Bugs and Security, and add one line per skill under `## Built-in review`: `- /<skill>: <count> findings, merged` or `- /<skill>: none`",
-                missing.join(", ")
-            ),
-            json!({"missing": missing}),
+        let mut reason = format!(
+            "review.md records no {} pass; run each skill over the branch, merge its findings into Bugs and Security, and add one line per skill under `## Built-in review`: `- /<skill>: <count> findings, merged` or `- /<skill>: none`",
+            missing.join(", ")
         );
+        if !skipped.is_empty() {
+            reason.push_str(&format!(
+                "; `skipped` counts only for /gortex-pr-review: run {} (`sdlc test run` makes origin/HEAD resolve for it)",
+                skipped.join(", ")
+            ));
+        }
+        return fail_with(reason, json!({"missing": missing}));
     }
     if !still.is_empty() {
         return fail_with(

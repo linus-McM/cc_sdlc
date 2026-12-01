@@ -15,7 +15,7 @@ protected_paths = []        # globs Claude may never edit, e.g. "src/gen/**"
 test_globs = ["tests/**", "test_*.py", "*_test.py", "*.test.*", "*.spec.*"]
 
 [test]
-builtin_review = ["code-review", "security-review", "gortex-pr-review"]   # skills `test review` needs a line for under review.md "## Built-in review" (a gortex-* skill only while [gortex] is on); [] turns the gate off
+builtin_review = ["code-review", "security-review"]   # skills `test review` needs a line for under review.md "## Built-in review"; add "gortex-pr-review" to opt in to Gortex's advisory review (counted only while [gortex] is on, and it may be recorded as skipped); [] turns the gate off
 
 [deploy]
 command = ""                # release command with {env}, e.g. "./deploy.sh {env}"; the pre-bash hook gates it

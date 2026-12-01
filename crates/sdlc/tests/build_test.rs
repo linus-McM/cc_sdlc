@@ -434,16 +434,13 @@ fn review_waits_for_the_builtin_review_record() {
 fn builtin_review_default_config() {
     let repo = Repo::new();
     repo.run(&["plan", "new", "Feat"]);
-    assert!(
-        repo.read(".sdlc.toml").contains("[test]\nbuiltin_review = [\"code-review\", \"security-review\", \"gortex-pr-review\"]"),
-        "{}",
-        repo.read(".sdlc.toml")
-    );
+    assert!(repo.read(".sdlc.toml").contains("[test]\nbuiltin_review = [\"code-review\", \"security-review\"]"), "{}", repo.read(".sdlc.toml"));
 }
 
-/// The Gortex review is part of the gate only while Gortex is on; off (here SDLC_GORTEX=off), the two Claude Code reviews suffice.
+/// The Gortex review is advisory: not in the default list, and when a project opts in, it counts only while Gortex is on and
+/// may be recorded as skipped.
 #[test]
-fn gortex_review_is_required_only_while_gortex_is_on() {
+fn gortex_review_is_opt_in_and_required_only_while_gortex_is_on() {
     let mut repo = Repo::new();
     repo.on("SDLC_BUILTIN_REVIEW");
     repo.accepted_plan();
@@ -452,8 +449,30 @@ fn gortex_review_is_required_only_while_gortex_is_on() {
     repo.write(review, &format!("{REVIEW_OK}\n## Built-in review\n- /code-review high: none\n- /security-review: none\n"));
     assert_eq!(repo.run(&["test", "review"])["ok"], true, "gortex off: not asked for");
     repo.on("SDLC_GORTEX");
+    assert_eq!(repo.run(&["test", "review"])["ok"], true, "gortex on, default list: still not asked for");
+    let conf = repo.read(".sdlc.toml");
+    repo.write(".sdlc.toml", &(conf + "\n[test]\nbuiltin_review = [\"code-review\", \"security-review\", \"gortex-pr-review\"]\n"));
     let out = repo.run(&["test", "review"]);
     assert_eq!((out["ok"].clone(), out["missing"].clone()), (json!(false), json!(["/gortex-pr-review"])), "{out}");
     repo.write(review, &(repo.read(review) + "- /gortex-pr-review: skipped, gortex.ready was false\n"));
     assert_eq!(repo.run(&["test", "review"])["ok"], true);
+}
+
+/// /code-review and /security-review can always run (`test run` makes origin/HEAD resolve), so `skipped` does not record them.
+#[test]
+fn a_skipped_claude_code_review_does_not_count() {
+    let mut repo = Repo::new();
+    repo.on("SDLC_BUILTIN_REVIEW");
+    repo.accepted_plan();
+    repo.tested();
+    let review = "sdlc/feat/review.md";
+    repo.write(
+        review,
+        &format!("{REVIEW_OK}\n## Built-in review\n- /code-review high: none\n- /security-review: skipped, ambiguous argument 'origin/HEAD...'\n"),
+    );
+    let out = repo.run(&["test", "review"]);
+    assert_eq!((out["ok"].clone(), out["missing"].clone()), (json!(false), json!(["/security-review"])), "{out}");
+    assert!(out["reason"].as_str().unwrap().contains("`skipped` counts only for /gortex-pr-review"), "{out}");
+    repo.write(review, &format!("{REVIEW_OK}\n## Built-in review\n- /code-review: skipped\n- /security-review: none\n"));
+    assert_eq!(repo.run(&["test", "review"])["missing"], json!(["/code-review"]));
 }
