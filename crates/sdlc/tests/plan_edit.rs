@@ -50,6 +50,25 @@ fn files_add_after_approval_asks_for_a_new_approval() {
     assert!(out["next"].as_str().unwrap().contains("sdlc build accept"), "{out}");
 }
 
+/// What the user approves, ready to quote: the outcome, the numbered requirements, the files, the steps and the risks.
+#[test]
+fn build_check_carries_the_approval_summary() {
+    let repo = drafted();
+    let out = repo.run(&["build", "check"]);
+    assert_eq!(
+        out["summary"],
+        json!({
+            "outcome": "o",
+            "requirements": ["R1: r"],
+            "files": ["src/feat.py", "tests/test_feat.py"],
+            "steps": ["1. failing test, then implement (R1)"],
+            "risks": "none"
+        }),
+        "{out}"
+    );
+    assert!(repo.run(&["design", "check"]).get("summary").is_none());
+}
+
 /// A green whose sync finds an unplanned file names the command that plans it.
 #[test]
 fn green_points_unplanned_files_at_files_add() {

@@ -143,7 +143,28 @@ pub fn check(stage: &str, ctx: &Ctx, slug: Option<&str>) -> Res {
     if !problems.is_empty() {
         return fail_with(problems.join("; "), json!({"slug": name(&feature), "path": path, "problems": problems}));
     }
-    Ok(verdict(json!({"ok": true, "slug": name(&feature), "path": path, "problems": []})))
+    let mut out = verdict(json!({"ok": true, "slug": name(&feature), "path": path, "problems": []}));
+    if stage == APPROVAL {
+        out.insert("summary".into(), summary(&feature, &text)?);
+    }
+    Ok(out)
+}
+
+/// What the user approves at `build accept`, for Claude to quote verbatim: intent.md's outcome, spec.md's numbered
+/// requirements, and plan.md's files, steps and risks.
+pub fn summary(feature: &Path, plan: &str) -> Res<Value> {
+    let intent = project::read_text(&feature.join("intent.md"))?;
+    let spec = project::read_text(&feature.join("spec.md"))?;
+    let requirements: Vec<String> =
+        a::numbered(&a::section(&spec, "Requirements").unwrap_or_default()).into_iter().map(|(n, t)| format!("R{n}: {t}")).collect();
+    let steps: Vec<String> = a::numbered(&a::section(plan, "Order of work").unwrap_or_default()).into_iter().map(|(n, t)| format!("{n}. {t}")).collect();
+    Ok(json!({
+        "outcome": a::section(&intent, "Proposed outcome").unwrap_or_default(),
+        "requirements": requirements,
+        "files": a::paths(&a::section(plan, "Files that change").unwrap_or_default()),
+        "steps": steps,
+        "risks": a::section(plan, "Risks").unwrap_or_default()
+    }))
 }
 
 /// Problems with the chain requirement -> step: spec.md numbers its requirements, plan.md numbers its steps and every requirement is cited by one.
@@ -184,6 +205,7 @@ pub fn trace(stage: &str, feature: &Path, text: &str) -> Res<Vec<String>> {
 
 pub fn accept(stage: &str, ctx: &Ctx, slug: Option<&str>) -> Res {
     let mut out = check(stage, ctx, slug)?;
+    out.remove("summary");
     let path = PathBuf::from(out["path"].as_str().expect("check returns a path"));
     let feature = path.parent().expect("an artifact sits in its feature").to_path_buf();
     let pack = packs::GATED.contains(&stage).then(|| project::attempt(|| packs::require(ctx, &feature, stage)));
