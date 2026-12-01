@@ -16,6 +16,13 @@ pub fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask sits in the workspace root").to_path_buf()
 }
 
+/// The release `sdlc` binary cargo builds for `root`: under `CARGO_TARGET_DIR` when it is set (relative to `root`),
+/// else `root/target`.
+pub fn release_bin(root: &Path) -> PathBuf {
+    let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), |dir| root.join(dir));
+    target.join("release/sdlc")
+}
+
 fn run(dir: &Path, argv: &[&str]) -> io::Result<String> {
     let out = Command::new(argv[0]).args(&argv[1..]).current_dir(dir).env_remove("GIT_DIR").env_remove("GIT_INDEX_FILE").output()?;
     if !out.status.success() {
@@ -659,7 +666,7 @@ pub mod gortex_smoke {
     }
 
     pub fn main(root: &Path, args: &[String]) -> Result<bool, String> {
-        let bin = args.iter().position(|a| a == "--bin").and_then(|i| args.get(i + 1)).map_or_else(|| root.join("target/release/sdlc"), PathBuf::from);
+        let bin = args.iter().position(|a| a == "--bin").and_then(|i| args.get(i + 1)).map_or_else(|| super::release_bin(root), PathBuf::from);
         let base = std::env::temp_dir().join(format!("sdlc-gortex-smoke-{}", std::process::id()));
         let (home, claude, project) = (base.join("home"), base.join("claude"), base.join("project"));
         for dir in [&home, &claude, &project.join("app")] {

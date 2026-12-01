@@ -15,7 +15,7 @@ fn scratch() -> std::io::Result<PathBuf> {
 }
 
 fn release_bin() -> PathBuf {
-    repo_root().join("target/release/sdlc")
+    xtask::release_bin(&repo_root())
 }
 
 /// Time each hook event of `--bin` (default the release build) and compare it with `--baseline`.
