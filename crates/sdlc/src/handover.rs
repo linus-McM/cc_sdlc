@@ -6,9 +6,9 @@ use crate::project::{self, Ctx, Res, Verdict, fail};
 use crate::{build, stages};
 use std::path::{Path, PathBuf};
 
-/// The boundaries that write a handover: every accept, the review, and a release record.
+/// The boundaries that write a handover: every accept, the review, and a release record (`cli::COMMANDS` marks them).
 pub fn boundary(stage: &str, action: Option<&str>) -> bool {
-    matches!((stage, action), ("plan" | "design" | "build", Some("accept")) | ("test", Some("review")) | ("deploy", Some("record")))
+    crate::cli::boundary(stage, action).is_some() && crate::cli::command(stage, action).is_some_and(|c| c.handover)
 }
 
 /// Read best-effort, when present.

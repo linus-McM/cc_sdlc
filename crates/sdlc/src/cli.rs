@@ -1,60 +1,105 @@
 //! One entry point: `sdlc <stage> <action> [arg]` prints a JSON verdict.
 //!
-//! COMMANDS lists every (stage, action) with the artifact that must already be accepted (None = no feature
-//! needed); `dispatch` maps each to its mechanic.
+//! COMMANDS is the one table of every (stage, action): the artifact that must already be accepted (None = no feature
+//! needed), its mechanic, and the stage boundary it is, if any.
 
 use crate::project::{self, Ctx, Env, Res, Verdict};
-use crate::{build, checkpoint, deploy, docs, evals, findings, gortex, handover, knowledge, maintain, packs, pyjson, stages, testing, workflows};
-use clap::{Arg, ArgMatches, Command, value_parser};
+use crate::stages::{self, Action};
+use crate::{build, checkpoint, deploy, docs, evals, findings, gortex, handover, knowledge, maintain, packs, pyjson, testing, workflows};
+use clap::{Arg, ArgMatches, Command as Parser, value_parser};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-/// (stage, action, gate): the gate names the artifact that must be accepted before the mechanic runs.
-pub const COMMANDS: &[(&str, Option<&str>, Option<&str>)] = &[
-    ("plan", Some("new"), None),
-    ("plan", Some("check"), None),
-    ("plan", Some("accept"), None),
-    ("plan", Some("files"), None),
-    ("design", Some("new"), None),
-    ("design", Some("check"), None),
-    ("design", Some("accept"), None),
-    ("build", Some("new"), None),
-    ("build", Some("check"), None),
-    ("build", Some("accept"), None),
-    ("build", Some("red"), Some("plan.md")),
-    ("build", Some("green"), Some("plan.md")),
-    ("build", Some("resume"), Some("plan.md")),
-    ("build", Some("sync"), Some("plan.md")),
-    ("build", Some("simplify"), Some("plan.md")),
-    ("build", Some("fix"), Some("plan.md")),
-    ("build", Some("amend"), None),
-    ("test", Some("run"), Some("plan.md")),
-    ("test", Some("review"), Some("plan.md")),
-    ("test", Some("merge"), Some("plan.md")),
-    ("test", Some("evals"), None),
-    ("deploy", Some("check"), Some("plan.md")),
-    ("deploy", Some("rehearse"), Some("plan.md")),
-    ("deploy", Some("record"), Some("plan.md")),
-    ("deploy", Some("pr"), Some("plan.md")),
-    ("maintain", Some("watch"), None),
-    ("maintain", Some("propose"), None),
-    ("maintain", Some("ingest"), None),
-    ("maintain", Some("lesson"), None),
-    ("docs", Some("draft"), None),
-    ("docs", Some("render"), None),
-    ("docs", Some("check"), None),
-    ("docs", Some("open"), None),
-    ("knowledge", Some("bootstrap"), None),
-    ("knowledge", Some("status"), None),
-    ("knowledge", Some("refresh"), None),
-    ("knowledge", Some("check"), None),
-    ("knowledge", Some("unhook"), None),
-    ("knowledge", Some("pack"), None),
-    ("knowledge", Some("facts"), None),
-    ("workflows", Some("list"), None),
-    ("workflows", Some("env"), None),
-    ("workflows", Some("gate"), None),
-    ("status", None, None),
+/// A mechanic: the root and env, the gated feature (when the command has a gate) and the parsed arguments.
+pub type Mechanic = fn(&Ctx, Option<&Path>, &Args) -> Res;
+
+/// One row of the command table.
+#[derive(Clone, Copy)]
+pub struct Command {
+    pub stage: &'static str,
+    pub action: Option<&'static str>,
+    /// The artifact that must be accepted before the mechanic runs; the mechanic then receives the feature.
+    pub gate: Option<&'static str>,
+    pub run: Mechanic,
+    /// A stage boundary: after a successful run, the checkpoint commits the verdict's `path` with this action label.
+    pub boundary: Option<&'static str>,
+    /// The boundary writes HANDOVER.md before its checkpoint (`handover::boundary`).
+    pub handover: bool,
+    /// The boundary refreshes the knowledge bundle before its checkpoint, so its files ride the same commit. Accepts do
+    /// not: `stages::accept` already refreshes once, through `knowledge::publish`.
+    pub refresh: bool,
+}
+
+impl Command {
+    const fn new(stage: &'static str, action: &'static str, gate: Option<&'static str>, run: Mechanic) -> Self {
+        Self { stage, action: Some(action), gate, run, boundary: None, handover: false, refresh: false }
+    }
+
+    const fn boundary(self, label: &'static str, handover: bool, refresh: bool) -> Self {
+        Self { boundary: Some(label), handover, refresh, ..self }
+    }
+}
+
+const PLAN: Option<&str> = Some("plan.md");
+
+/// Every command, its gate, its mechanic and its boundary.
+pub const COMMANDS: &[Command] = &[
+    Command::new("plan", "new", None, |c, _, ns| lifecycle(c, ns, Action::New)),
+    Command::new("plan", "check", None, |c, _, ns| lifecycle(c, ns, Action::Check)),
+    Command::new("plan", "accept", None, |c, _, ns| lifecycle(c, ns, Action::Accept)).boundary("accept", true, false),
+    Command::new("plan", "files", None, |c, _, ns| build::files(c, ns.slug.as_deref(), arg(ns), &ns.more)),
+    Command::new("design", "new", None, |c, _, ns| lifecycle(c, ns, Action::New)),
+    Command::new("design", "check", None, |c, _, ns| lifecycle(c, ns, Action::Check)),
+    Command::new("design", "accept", None, |c, _, ns| lifecycle(c, ns, Action::Accept)).boundary("accept", true, false),
+    Command::new("build", "new", None, |c, _, ns| lifecycle(c, ns, Action::New)),
+    Command::new("build", "check", None, |c, _, ns| lifecycle(c, ns, Action::Check)),
+    Command::new("build", "accept", None, |c, _, ns| lifecycle(c, ns, Action::Accept)).boundary("accept", true, false),
+    Command::new("build", "red", PLAN, |c, f, ns| build::tdd(c, need(f)?, build::Phase::Red, arg(ns).unwrap_or("unnamed"), ns.only.as_deref())),
+    Command::new("build", "green", PLAN, |c, f, ns| build::tdd(c, need(f)?, build::Phase::Green, arg(ns).unwrap_or("unnamed"), ns.only.as_deref())),
+    Command::new("build", "resume", PLAN, |c, f, _| build::resume(c, need(f)?)),
+    Command::new("build", "sync", PLAN, |c, f, _| build::sync(c, need(f)?)),
+    Command::new("build", "simplify", PLAN, |c, f, _| build::simplify(c, need(f)?)),
+    Command::new("build", "fix", PLAN, |_, f, ns| build::fix(need(f)?, arg(ns).unwrap_or("on"))),
+    Command::new("build", "amend", None, |c, _, ns| build::amend(c, ns.slug.as_deref(), ns.step, ns.text.as_deref())),
+    Command::new("test", "run", PLAN, |c, f, _| testing::run(c, need(f)?)),
+    Command::new("test", "review", PLAN, |c, f, ns| match ns.from.as_deref() {
+        Some(source) => findings::write_review(c, need(f)?, source),
+        None => testing::review(c, need(f)?),
+    })
+    .boundary("review", true, true),
+    Command::new("test", "merge", PLAN, |c, f, ns| findings::merge(c, need(f)?, arg(ns).unwrap_or(""), ns.from.as_deref().unwrap_or("-"))),
+    Command::new("test", "evals", None, |c, _, _| evals::run(c)),
+    Command::new("deploy", "check", PLAN, |c, f, ns| deploy::check(c, need(f)?, arg(ns).unwrap_or("dev"))),
+    Command::new("deploy", "rehearse", PLAN, |c, f, _| deploy::rehearse(c, need(f)?)),
+    Command::new("deploy", "record", PLAN, |c, f, ns| deploy::record(c, need(f)?, arg(ns).unwrap_or("dev"))).boundary("record {env}", true, true),
+    Command::new("deploy", "pr", PLAN, |c, f, _| deploy::pr_body(c, need(f)?)),
+    Command::new("maintain", "watch", None, |c, _, ns| maintain::watch(c, arg(ns))),
+    Command::new("maintain", "propose", None, |c, _, ns| maintain::propose(c, arg(ns))).boundary("propose", false, false),
+    Command::new("maintain", "ingest", None, |c, _, ns| maintain::ingest(c, arg(ns), ns.value)),
+    Command::new("maintain", "lesson", None, |c, _, ns| maintain::lesson(c, arg(ns).unwrap_or(""))).boundary("lesson", false, true),
+    Command::new("docs", "draft", None, run_docs),
+    Command::new("docs", "render", None, run_docs),
+    Command::new("docs", "check", None, run_docs),
+    Command::new("docs", "open", None, run_docs),
+    Command::new("knowledge", "bootstrap", None, |c, _, ns| knowledge::bootstrap(c, arg(ns) == Some("check"), true, ns.install || !in_session(c))),
+    Command::new("knowledge", "status", None, |c, _, _| knowledge::status(c)),
+    Command::new("knowledge", "refresh", None, |c, _, _| knowledge::refresh(c)).boundary("refresh", false, false),
+    Command::new("knowledge", "check", None, |c, _, _| knowledge::check(c)),
+    Command::new("knowledge", "unhook", None, |c, _, _| knowledge::unhook(c)),
+    Command::new("knowledge", "pack", None, |c, _, ns| packs::build(c, ns.slug.as_deref(), arg(ns), ns.max_tokens)),
+    Command::new("knowledge", "facts", None, |c, _, ns| gortex::facts(c, ns.slug.as_deref(), arg(ns))),
+    Command::new("workflows", "list", None, |c, _, _| workflows::catalog(c)),
+    Command::new("workflows", "env", None, |c, _, _| workflows::env(c)),
+    Command::new("workflows", "gate", None, |c, _, ns| workflows::gate(c, arg(ns))),
+    Command {
+        stage: "status",
+        action: None,
+        gate: None,
+        run: |c, _, ns| stages::status(c, ns.slug.as_deref()),
+        boundary: None,
+        handover: false,
+        refresh: false,
+    },
 ];
 
 /// Parsed arguments: the positional stage/action/arg and the shared flags.
@@ -96,16 +141,16 @@ fn common() -> [Arg; 9] {
     ]
 }
 
-pub fn parser() -> Command {
-    let mut ap = Command::new("sdlc").version(env!("CARGO_PKG_VERSION")).subcommand_required(true).arg_required_else_help(true);
+pub fn parser() -> Parser {
+    let mut ap = Parser::new("sdlc").version(env!("CARGO_PKG_VERSION")).subcommand_required(true).arg_required_else_help(true);
     let mut seen: Vec<&str> = vec![];
-    for (stage, _, _) in COMMANDS {
+    for Command { stage, .. } in COMMANDS {
         if seen.contains(stage) {
             continue;
         }
         seen.push(stage);
-        let actions: Vec<&str> = COMMANDS.iter().filter(|(s, _, _)| s == stage).filter_map(|(_, a, _)| *a).collect();
-        let mut sub = Command::new(*stage).args(common());
+        let actions: Vec<&str> = COMMANDS.iter().filter(|c| c.stage == *stage).filter_map(|c| c.action).collect();
+        let mut sub = Parser::new(*stage).args(common());
         if !actions.is_empty() {
             sub = sub
                 .arg(Arg::new("action").required(true).value_parser(actions))
@@ -147,73 +192,33 @@ pub fn parse(argv: &[&str]) -> Result<Args, clap::Error> {
     Ok(ns)
 }
 
-fn gate_of(stage: &str, action: Option<&str>) -> Option<&'static str> {
-    COMMANDS.iter().find(|(s, a, _)| *s == stage && *a == action).and_then(|(_, _, g)| *g)
+/// The table row for (stage, action).
+pub fn command(stage: &str, action: Option<&str>) -> Option<&'static Command> {
+    COMMANDS.iter().find(|c| c.stage == stage && c.action == action)
 }
-
-/// A mechanic: the root and env, the gated feature (when the command has a gate) and the parsed arguments.
-pub type Mechanic = fn(&Ctx, Option<&Path>, &Args) -> Res;
 
 /// The gated feature: every command with a gate receives one.
-fn need(feature: Option<&Path>) -> &Path {
-    feature.expect("a gated command has a feature")
-}
-
-fn stage_of(ns: &Args) -> Res<stages::Stage> {
-    stages::Stage::parse(&ns.stage).map_or_else(|| project::fail(format!("unknown stage {}", ns.stage)), Ok)
-}
-
-fn action_of(ns: &Args) -> &str {
-    ns.action.as_deref().unwrap_or_default()
+fn need(feature: Option<&Path>) -> Res<&Path> {
+    feature.map_or_else(|| project::fail("this command needs a feature, and none was gated"), Ok)
 }
 
 fn arg(ns: &Args) -> Option<&str> {
     ns.arg.as_deref()
 }
 
-fn route(stage: &str, action: Option<&str>) -> Option<Mechanic> {
-    if (stage, action) == ("status", None) {
-        return Some(|c, _, ns| stages::status(c, ns.slug.as_deref()));
+/// `plan|design|build new|check|accept`.
+fn lifecycle(ctx: &Ctx, ns: &Args, action: Action) -> Res {
+    let Some(stage) = stages::Stage::parse(&ns.stage) else { return project::fail(format!("unknown stage {}", ns.stage)) };
+    let slug = ns.slug.as_deref();
+    match action {
+        Action::New => stages::new(stage, ctx, arg(ns), slug),
+        Action::Check => stages::check(stage, ctx, slug),
+        Action::Accept => stages::accept(stage, ctx, slug),
     }
-    Some(match (stage, action?) {
-        ("plan" | "design" | "build", "new") => |c, _, ns| stages::new(stage_of(ns)?, c, arg(ns), ns.slug.as_deref()),
-        ("plan" | "design" | "build", "check") => |c, _, ns| stages::check(stage_of(ns)?, c, ns.slug.as_deref()),
-        ("plan" | "design" | "build", "accept") => |c, _, ns| stages::accept(stage_of(ns)?, c, ns.slug.as_deref()),
-        ("workflows", "gate") => |c, _, ns| workflows::gate(c, arg(ns)),
-        ("build", "red" | "green") => |c, f, ns| build::tdd(c, need(f), action_of(ns), arg(ns).unwrap_or("unnamed"), ns.only.as_deref()),
-        ("build", "resume") => |c, f, _| build::resume(c, need(f)),
-        ("build", "amend") => |c, _, ns| build::amend(c, ns.slug.as_deref(), ns.step, ns.text.as_deref()),
-        ("plan", "files") => |c, _, ns| build::files(c, ns.slug.as_deref(), arg(ns), &ns.more),
-        ("build", "sync") => |c, f, _| build::sync(c, need(f)),
-        ("build", "simplify") => |c, f, _| build::simplify(c, need(f)),
-        ("build", "fix") => |_, f, ns| build::fix(need(f), arg(ns).unwrap_or("on")),
-        ("test", "run") => |c, f, _| testing::run(c, need(f)),
-        ("test", "review") => |c, f, ns| match ns.from.as_deref() {
-            Some(source) => findings::write_review(c, need(f), source),
-            None => testing::review(c, need(f)),
-        },
-        ("test", "merge") => |c, f, ns| findings::merge(c, need(f), arg(ns).unwrap_or(""), ns.from.as_deref().unwrap_or("-")),
-        ("test", "evals") => |c, _, _| evals::run(c),
-        ("deploy", "check") => |c, f, ns| deploy::check(c, need(f), arg(ns).unwrap_or("dev")),
-        ("deploy", "rehearse") => |c, f, _| deploy::rehearse(c, need(f)),
-        ("deploy", "record") => |c, f, ns| deploy::record(c, need(f), arg(ns).unwrap_or("dev")),
-        ("deploy", "pr") => |c, f, _| deploy::pr_body(c, need(f)),
-        ("maintain", "watch") => |c, _, ns| maintain::watch(c, arg(ns)),
-        ("maintain", "propose") => |c, _, ns| maintain::propose(c, arg(ns)),
-        ("maintain", "ingest") => |c, _, ns| maintain::ingest(c, arg(ns), ns.value),
-        ("maintain", "lesson") => |c, _, ns| maintain::lesson(c, arg(ns).unwrap_or("")),
-        ("docs", "draft" | "render" | "check" | "open") => |c, _, ns| docs::mechanic(c, action_of(ns), arg(ns), ns.slug.as_deref()),
-        ("workflows", "list") => |c, _, _| workflows::catalog(c),
-        ("workflows", "env") => |c, _, _| workflows::env(c),
-        ("knowledge", "bootstrap") => |c, _, ns| knowledge::bootstrap(c, arg(ns) == Some("check"), true, ns.install || !in_session(c)),
-        ("knowledge", "status") => |c, _, _| knowledge::status(c),
-        ("knowledge", "refresh") => |c, _, _| knowledge::refresh(c),
-        ("knowledge", "check") => |c, _, _| knowledge::check(c),
-        ("knowledge", "unhook") => |c, _, _| knowledge::unhook(c),
-        ("knowledge", "pack") => |c, _, ns| packs::build(c, ns.slug.as_deref(), arg(ns), ns.max_tokens),
-        ("knowledge", "facts") => |c, _, ns| gortex::facts(c, ns.slug.as_deref(), arg(ns)),
-        _ => return None,
-    })
+}
+
+fn run_docs(ctx: &Ctx, _: Option<&Path>, ns: &Args) -> Res {
+    docs::mechanic(ctx, ns.action.as_deref().unwrap_or_default(), arg(ns), ns.slug.as_deref())
 }
 
 /// Whether this call runs inside a Claude Code session (its Bash tool sets CLAUDECODE).
@@ -223,18 +228,18 @@ fn in_session(ctx: &Ctx) -> bool {
 
 /// Whether (stage, action) has a mechanic.
 pub fn handled(stage: &str, action: Option<&str>) -> bool {
-    route(stage, action).is_some()
+    command(stage, action).is_some()
 }
 
 fn dispatch(ctx: &Ctx, feature: Option<&Path>, ns: &Args) -> Res {
-    match route(&ns.stage, ns.action.as_deref()) {
-        Some(mechanic) => mechanic(ctx, feature, ns),
+    match command(&ns.stage, ns.action.as_deref()) {
+        Some(c) => (c.run)(ctx, feature, ns),
         None => project::fail(format!("unknown command: {} {}", ns.stage, ns.action.as_deref().unwrap_or(""))),
     }
 }
 
 fn run(ctx: &Ctx, ns: &Args) -> Res {
-    let feature: Option<PathBuf> = match gate_of(&ns.stage, ns.action.as_deref()) {
+    let feature: Option<PathBuf> = match command(&ns.stage, ns.action.as_deref()).and_then(|c| c.gate) {
         Some(gate) => Some(stages::gated(ctx, ns.slug.as_deref(), Some(gate))?),
         None => None,
     };
@@ -249,20 +254,8 @@ pub const ENTRY: &[(&str, &str)] = &[("plan", "new"), ("design", "new"), ("build
 
 /// Stage boundaries: after a successful run, the checkpoint commits the verdict's `path` with this action label.
 pub fn boundary(stage: &str, action: Option<&str>) -> Option<&'static str> {
-    match (stage, action?) {
-        ("plan" | "design" | "build", "accept") => Some("accept"),
-        ("test", "review") => Some("review"),
-        ("deploy", "record") => Some("record {env}"),
-        ("maintain", "propose") => Some("propose"),
-        ("maintain", "lesson") => Some("lesson"),
-        ("knowledge", "refresh") => Some("refresh"),
-        _ => None,
-    }
+    command(stage, action).and_then(|c| c.boundary)
 }
-
-/// Boundaries that refresh the knowledge bundle before their checkpoint, so its files ride the same commit. Accepts are not
-/// here: `stages::accept` already refreshes once, through `knowledge::publish`.
-pub const REFRESH: &[(&str, &str)] = &[("test", "review"), ("deploy", "record"), ("maintain", "lesson")];
 
 /// The paths a boundary's commit is limited to: a knowledge refresh commits its bundle and nothing else. An unreadable
 /// bundle setting is an error, never an empty scope (which `checkpoint::commit` refuses anyway).
@@ -411,7 +404,7 @@ pub fn main(argv: &[&str], ctx: &Ctx) -> Result<Verdict, clap::Error> {
             let written = handover::write(ctx, &ns.stage, &label, &result).map_or_else(|b| Value::Object(b.verdict), Value::String);
             result.insert("handover".into(), written);
         }
-        if is(REFRESH, &ns.stage, action) && knowledge::enabled(ctx).unwrap_or(false) {
+        if command(&ns.stage, action).is_some_and(|c| c.refresh) && knowledge::enabled(ctx).unwrap_or(false) {
             result.insert("refresh".into(), Value::Object(knowledge::brief_refresh(project::attempt(|| knowledge::refresh(ctx)))));
         }
         let commit = project::attempt(|| checkpoint::commit(ctx, &ns.stage, &label, &path, commit_scope(ctx, &ns.stage, action)?.as_deref()));

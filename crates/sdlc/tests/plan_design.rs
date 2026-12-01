@@ -328,7 +328,7 @@ fn every_python_command_is_dispatched() {
     assert_eq!(pairs.len(), sdlc::cli::COMMANDS.len());
     for argv in pairs {
         let ns = cli::parse(argv).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
-        assert!(cli::COMMANDS.iter().any(|(s, a, _)| *s == ns.stage && *a == ns.action.as_deref()), "{argv:?}");
+        assert!(cli::COMMANDS.iter().any(|c| c.stage == ns.stage && c.action == ns.action.as_deref()), "{argv:?}");
         assert!(cli::handled(&ns.stage, ns.action.as_deref()), "{argv:?} has no mechanic");
     }
     assert_eq!(cli::parse(&["maintain", "ingest", "m", "--value", "-1.5"]).unwrap().value, Some(-1.5));

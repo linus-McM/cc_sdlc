@@ -80,3 +80,18 @@ fn a_failed_handover_does_not_fail_the_boundary() {
     assert_eq!(out["handover"]["ok"], false);
     assert!(out["handover"]["reason"].as_str().unwrap().starts_with("handover not written: "));
 }
+
+#[test]
+fn handover_boundaries_come_from_the_command_table() {
+    use sdlc::{cli, handover};
+    for (stage, action) in [("plan", "accept"), ("design", "accept"), ("build", "accept"), ("test", "review"), ("deploy", "record")] {
+        assert!(handover::boundary(stage, Some(action)), "{stage} {action}");
+        assert!(cli::boundary(stage, Some(action)).is_some(), "{stage} {action}");
+    }
+    for (stage, action) in [("maintain", "propose"), ("maintain", "lesson"), ("knowledge", "refresh"), ("build", "red"), ("plan", "new")] {
+        assert!(!handover::boundary(stage, Some(action)), "{stage} {action}");
+    }
+    let refreshing: Vec<(&str, Option<&str>)> = cli::COMMANDS.iter().filter(|c| c.refresh).map(|c| (c.stage, c.action)).collect();
+    assert_eq!(refreshing, [("test", Some("review")), ("deploy", Some("record")), ("maintain", Some("lesson"))]);
+    assert!(cli::COMMANDS.iter().all(|c| c.boundary.is_some() || !(c.handover || c.refresh)));
+}
