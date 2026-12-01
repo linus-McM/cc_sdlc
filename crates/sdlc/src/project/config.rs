@@ -115,7 +115,7 @@ pub fn discover_root(start: &Path) -> PathBuf {
 pub(super) type Toolchain = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
 
 /// The toolchain a project's files name and the `[commands]` it implies: package.json (the lockfile picks bun, pnpm,
-/// yarn or npm; its scripts give test, lint plus any typecheck or `tsc` script, and build), Cargo.toml, go.mod, then
+/// yarn or npm; its scripts give test, lint, typecheck (a typecheck or `tsc` script) and build), Cargo.toml, go.mod, then
 /// pyproject.toml. None when no file names one.
 pub fn detect_commands(root: &Path) -> Option<(&'static str, Vec<(&'static str, String)>)> {
     let has = |name: &str| root.join(name).exists();
@@ -159,8 +159,8 @@ pub(super) fn node_commands(root: &Path) -> (&'static str, Vec<(&'static str, St
         .find(|n| script(n))
         .map(str::to_owned)
         .or_else(|| scripts.iter().find(|(k, v)| k != "build" && k != "lint" && v.trim_start().starts_with("tsc")).map(|(k, _)| k.clone()));
-    let lint: Vec<String> = script("lint").then(|| run("lint")).into_iter().chain(typecheck.map(|t| run(&t))).collect();
-    out.push(("lint", lint.join(" && ")));
+    out.push(("lint", if script("lint") { run("lint") } else { String::new() }));
+    out.push(("typecheck", typecheck.map(|t| run(&t)).unwrap_or_default()));
     out.push(("build", if script("build") { run("build") } else { String::new() }));
     (pm, out)
 }

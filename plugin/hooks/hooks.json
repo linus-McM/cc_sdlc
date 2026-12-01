@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; [ -x \"$D/sdlc\" ] && exec \"$D/sdlc\" hook pre-edit; exit 0",
+            "command": "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; [ -x \"$D/sdlc\" ] && exec \"$D/sdlc\" hook pre-edit; D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; A=\"sdlc-$(uname -s)-$(uname -m)\"; [ \"$(\"$D/sdlc\" --version 2>/dev/null)\" = \"sdlc 1.2.0\" ] || (cd \"$D\" && curl -fsSL -o \"$A\" \"https://github.com/linus-McM/cc_sdlc/releases/download/v1.2.0/$A\" && [ \"$(shasum -a 256 \"$A\" 2>/dev/null || sha256sum \"$A\")\" = \"$(sed -n \"/  $A\\$/p\" SHA256SUMS)\" ] && chmod 755 \"$A\" && mv -f \"$A\" sdlc) || { rm -f \"$D/$A\"; [ -f \"${CLAUDE_PROJECT_DIR:-.}/.sdlc.toml\" ] && printf '%s\\n' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"sdlc: the sdlc binary that guards this tool call is missing and could not be installed (download or checksum failed); restart the session to reinstall it.\"}}'; exit 0; }; exec \"$D/sdlc\" hook pre-edit",
             "timeout": 10
           }
         ]
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; [ -x \"$D/sdlc\" ] && exec \"$D/sdlc\" hook pre-bash; exit 0",
+            "command": "D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; [ -x \"$D/sdlc\" ] && exec \"$D/sdlc\" hook pre-bash; D=\"${CLAUDE_PLUGIN_ROOT}/bin\"; A=\"sdlc-$(uname -s)-$(uname -m)\"; [ \"$(\"$D/sdlc\" --version 2>/dev/null)\" = \"sdlc 1.2.0\" ] || (cd \"$D\" && curl -fsSL -o \"$A\" \"https://github.com/linus-McM/cc_sdlc/releases/download/v1.2.0/$A\" && [ \"$(shasum -a 256 \"$A\" 2>/dev/null || sha256sum \"$A\")\" = \"$(sed -n \"/  $A\\$/p\" SHA256SUMS)\" ] && chmod 755 \"$A\" && mv -f \"$A\" sdlc) || { rm -f \"$D/$A\"; [ -f \"${CLAUDE_PROJECT_DIR:-.}/.sdlc.toml\" ] && printf '%s\\n' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"sdlc: the sdlc binary that guards this tool call is missing and could not be installed (download or checksum failed); restart the session to reinstall it.\"}}'; exit 0; }; exec \"$D/sdlc\" hook pre-bash",
             "timeout": 10
           }
         ]

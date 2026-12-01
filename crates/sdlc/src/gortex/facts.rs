@@ -23,12 +23,43 @@ pub(super) fn served(ctx: &Ctx) -> Option<(PathBuf, String)> {
 /// Longest wait for a whole-graph analysis Gortex reports as still running before the one retry.
 pub(super) const PENDING_WAIT_SECS: u64 = 15;
 
+/// Longest a single Gortex question (`analyze`, `call`) may take outside a stage entry's budget.
+const QUESTION_SECS: u64 = 120;
+/// A stage entry's Gortex questions (facts and the pack's impact closure) share this many probe bounds.
+const ENTRY_PROBES: u32 = 3;
+
+thread_local! {
+    /// When the questions of the current stage entry must be done by (`within_entry_budget`); None asks without a budget.
+    static BUDGET: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` (a stage entry's facts and pack) with every Gortex question it asks sharing one deadline, ENTRY_PROBES probe
+/// bounds from now: a Gortex that answers its probes but hangs or crawls on its questions never holds stage entry longer,
+/// and the questions left when the budget is spent are skipped.
+pub fn within_entry_budget<T>(ctx: &Ctx, f: impl FnOnce() -> T) -> T {
+    let bound = probe_for(ctx).timeout.unwrap_or(std::time::Duration::from_secs(PROBE_SECS)) * ENTRY_PROBES;
+    let outer = BUDGET.with(|b| b.replace(Some(std::time::Instant::now() + bound)));
+    let out = f();
+    BUDGET.with(|b| b.set(outer));
+    out
+}
+
+/// What is left of the stage entry's budget (None without one); zero when it is spent.
+fn budget_left() -> Option<std::time::Duration> {
+    BUDGET.with(|b| b.get()).map(|d| d.saturating_duration_since(std::time::Instant::now()))
+}
+
 /// One Gortex call as JSON (`--format json` appended), whole, or `{"error": ...}`; never a failure. An answer saying the
-/// analysis is still running is asked once more after the delay it names (at most PENDING_WAIT_SECS).
+/// analysis is still running is asked once more after the delay it names (at most PENDING_WAIT_SECS). Inside a stage
+/// entry's budget each call gets only what is left of it, and none once it is spent.
 pub(super) fn ask_raw(ctx: &Ctx, bin: &Path, args: &[&str]) -> Value {
     let argv: Vec<&str> = [args, &["--format", "json"]].concat();
     let once = || {
-        let out = call(ctx, bin, &argv, Opts { timeout: Some(std::time::Duration::from_secs(120)), ..Opts::default() });
+        let timeout = std::time::Duration::from_secs(QUESTION_SECS).min(budget_left().unwrap_or(std::time::Duration::MAX));
+        if timeout.is_zero() {
+            return json!({"error": "skipped: the stage entry's time for Gortex questions is spent"});
+        }
+        let out = call(ctx, bin, &argv, Opts { timeout: Some(timeout), ..Opts::default() });
         match serde_json::from_str::<Value>(&out.stdout) {
             Ok(v) if out.code == 0 => v,
             _ => {
@@ -41,8 +72,8 @@ pub(super) fn ask_raw(ctx: &Ctx, bin: &Path, args: &[&str]) -> Value {
     if first["status"] != "analysis_pending" {
         return first;
     }
-    let wait = first["retry_after_seconds"].as_u64().unwrap_or(PENDING_WAIT_SECS).min(PENDING_WAIT_SECS);
-    std::thread::sleep(std::time::Duration::from_secs(wait));
+    let wait = std::time::Duration::from_secs(first["retry_after_seconds"].as_u64().unwrap_or(PENDING_WAIT_SECS).min(PENDING_WAIT_SECS));
+    std::thread::sleep(wait.min(budget_left().unwrap_or(wait)));
     once()
 }
 

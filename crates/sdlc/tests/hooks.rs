@@ -100,7 +100,7 @@ fn pre_bash_production_gate() {
 #[test]
 fn pre_bash_ignores_prose_and_heredocs() {
     let repo = Repo::new();
-    assert!(pre_bash(&repo, "cat > sdlc/x/intent.md <<'EOF'\n# Intent\nwe deploy to production when it's ready\nEOF").is_none());
+    assert!(pre_bash(&repo, "cat > sdlc/x/notes.md <<'EOF'\n# Intent\nwe deploy to production when it's ready\nEOF").is_none());
     assert!(pre_bash(&repo, "git commit -m \"deploy(x): ship production gate\"").is_none());
     assert!(pre_bash(&repo, "node - <<'EOF'\nconsole.log(\"deploy production\")\nEOF").is_none());
     assert!(pre_bash(&repo, "cat <<A\ndeploy production\nA\ncat <<-'B'\n./deploy.sh production\n\tB\necho done").is_none());

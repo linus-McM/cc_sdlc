@@ -99,6 +99,22 @@ fn review_from_splits_a_combined_requirement_id() {
     assert!(text.contains("- Important: R1 not delivered: no test (sdlc/feat/spec.md:1)\n- Important: R2 not delivered: no test"), "{text}");
 }
 
+/// A Nit that names an undelivered requirement never stands in for its `Important: ... not delivered` line.
+#[test]
+fn review_from_keeps_an_undelivered_requirement_named_by_a_nit() {
+    let mut repo = Repo::new();
+    repo.accepted_plan();
+    let input = json!({
+        "passes": {"Bugs": [], "Security": [], "Compliance": [{"severity": "nit", "problem": "R1 wording could be clearer"}]},
+        "requirements": [{"id": "R1", "met": false, "evidence": "no test"}]
+    });
+    piped(&mut repo, &input);
+    let out = repo.run(&["test", "review", "--from", "-"]);
+    assert_eq!(out["important"], 1, "{out}");
+    let text = repo.read("sdlc/feat/review.md");
+    assert!(text.contains("- Important: R1 not delivered: no test (sdlc/feat/spec.md:1)\n- Nit: R1 wording could be clearer"), "{text}");
+}
+
 #[test]
 fn review_from_a_file_and_bad_input() {
     let mut repo = Repo::new();

@@ -73,13 +73,14 @@ fn commands_after_plan_new(files: &[(&str, &str)]) -> (serde_json::Value, serde_
 }
 
 /// A fresh Bun project gets commands that run in it with no edits: the lockfile names the package manager, the scripts
-/// name the commands, and a typecheck script joins the lint line.
+/// name the commands, and a typecheck script is `[commands] typecheck`, apart from lint.
 #[test]
 fn new_config_detects_a_bun_project() {
     let pkg = json!({"scripts": {"test": "bun test", "lint": "eslint .", "build": "vite build", "typecheck": "tsc --noEmit"}}).to_string();
     let (commands, out) = commands_after_plan_new(&[("package.json", &pkg), ("bun.lock", "{}")]);
     assert_eq!(commands["test"], "bun run test");
-    assert_eq!(commands["lint"], "bun run lint && bun run typecheck");
+    assert_eq!(commands["lint"], "bun run lint");
+    assert_eq!(commands["typecheck"], "bun run typecheck");
     assert_eq!(commands["build"], "bun run build");
     assert_eq!(commands["test_one"], "bun run test {selector}");
     assert_eq!(out["config"], json!({"written": ".sdlc.toml", "toolchain": "bun"}), "{out}");
@@ -91,7 +92,8 @@ fn new_config_picks_the_package_manager_from_the_lockfile() {
     for (lock, pm) in [("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lockb", "bun"), ("package-lock.json", "npm")] {
         let (commands, _) = commands_after_plan_new(&[("package.json", &pkg), (lock, "x")]);
         assert_eq!(commands["test"], format!("{pm} run test"), "{lock}");
-        assert_eq!(commands["lint"], format!("{pm} run check"), "a tsc script is the typecheck: {lock}");
+        assert_eq!(commands["typecheck"], format!("{pm} run check"), "a tsc script is the typecheck: {lock}");
+        assert_eq!(commands["lint"], "", "{lock}");
         assert_eq!(commands["build"], "", "{lock}");
     }
     let (commands, _) = commands_after_plan_new(&[("package.json", &pkg)]);

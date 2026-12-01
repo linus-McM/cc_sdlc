@@ -573,3 +573,122 @@ fn a_hand_forged_chain_cannot_pass_production() {
     assert!(reasons.contains("never approved"), "{reasons}");
     assert!(reasons.contains("rehearse"), "{reasons}");
 }
+
+// Pre-bash write detection: what the parser cannot see is put to the user, never let through.
+
+fn pre_bash_in(repo: &Repo, cwd: &str, cmd: &str) -> Option<Value> {
+    hooks::pre_bash(&json!({"tool_name": "Bash", "cwd": repo.path(cwd), "tool_input": {"command": cmd}}), &repo.ctx).unwrap()
+}
+
+#[test]
+fn pre_bash_resolves_targets_against_the_payload_cwd_and_cd() {
+    let repo = Repo::new();
+    repo.accepted_plan();
+    assert_eq!(decision(&pre_bash_in(&repo, "sdlc/feat", "echo {} > approved.json")), "deny");
+    assert_eq!(decision(&pre_bash_in(&repo, "sdlc/feat", "sed -i s/a/b/ ../feat/tdd.jsonl")), "deny");
+    assert_eq!(decision(&pre_bash(&repo, "cd sdlc/feat && echo x > approved.json")), "deny");
+    assert_eq!(decision(&pre_bash(&repo, "cd sdlc && cd feat; echo x > test-report.json")), "deny");
+    assert!(pre_bash_in(&repo, "src", "echo x > approved.json").is_none(), "src/approved.json is not evidence");
+}
+
+#[test]
+fn pre_bash_parses_shell_c_and_eval() {
+    let repo = Repo::new();
+    repo.accepted_plan();
+    for cmd in ["sh -c 'echo {} > sdlc/feat/approved.json'", "bash -lc \"echo {} > sdlc/feat/tdd.jsonl\"", "eval 'echo x > sdlc/feat/.fix-lock'"] {
+        assert_eq!(decision(&pre_bash(&repo, cmd)), "deny", "{cmd}");
+    }
+    for cmd in ["sh -c 'sdlc build accept'", "bash -c \"cd x && sdlc build accept\"", "eval sdlc build accept"] {
+        assert_eq!(decision(&pre_bash(&repo, cmd)), "ask", "{cmd}");
+    }
+    assert!(pre_bash(&repo, "sh -c 'echo hi > out.txt'").is_none());
+}
+
+#[test]
+fn pre_bash_asks_before_an_opaque_writer_touches_sdlc_files() {
+    let repo = Repo::new();
+    repo.accepted_plan();
+    for cmd in [
+        "python3 -c \"open('sdlc/feat/approved.json','w').write('{}')\"",
+        "perl -pi -e s/a/b/ sdlc/feat/tdd.jsonl",
+        "dd if=/dev/null of=sdlc/feat/test-report.json",
+        "ln -sf /tmp/x sdlc/feat/approved.json",
+        "install -m 644 x sdlc/feat/deploy.json",
+        "rsync x sdlc/feat/",
+        "git apply forged.patch && cat sdlc/feat/plan.md",
+        "xargs -I{} cp {} approved.json",
+        "node -e \"require('fs').writeFileSync('plan.md','x')\"",
+    ] {
+        assert_eq!(decision(&pre_bash(&repo, cmd)), "ask", "{cmd}");
+    }
+    for cmd in ["python3 -m pytest", "ln -s src lib", "git apply fix.patch", "node build.js"] {
+        assert!(pre_bash(&repo, cmd).is_none(), "{cmd}");
+    }
+}
+
+#[test]
+fn pre_bash_denies_moving_evidence_away() {
+    let repo = Repo::new();
+    repo.accepted_plan();
+    assert_eq!(decision(&pre_bash(&repo, "mv sdlc/feat/approved.json /tmp/x")), "deny");
+    assert!(pre_bash(&repo, "mv src/a.py src/b.py").is_none());
+}
+
+/// Bash cannot show the new text of intent.md, spec.md or plan.md, so it never writes them: the `Status:` pin is judged on
+/// Edit and Write only.
+#[test]
+fn pre_bash_denies_writing_a_pinned_artifact() {
+    let repo = Repo::new();
+    repo.accepted_plan();
+    for cmd in ["sed -i 's/^Status: draft/Status: accepted/' sdlc/feat/plan.md", "printf x > sdlc/feat/spec.md", "tee sdlc/feat/intent.md < x"] {
+        let out = pre_bash(&repo, cmd);
+        assert_eq!(decision(&out), "deny", "{cmd}");
+        assert!(reason(&out).contains("Status"), "{cmd}: {}", reason(&out));
+    }
+    assert!(pre_bash(&repo, "cat sdlc/feat/plan.md > /dev/null").is_none());
+}
+
+#[test]
+fn pre_bash_denies_writing_the_plugin_binary() {
+    let mut repo = Repo::new();
+    let plugin = repo.root.parent().unwrap().join("plugin");
+    repo.ctx.env.set("CLAUDE_PLUGIN_ROOT", plugin.to_string_lossy());
+    for cmd in ["rm \"$CLAUDE_PLUGIN_ROOT/bin/sdlc\"".to_owned(), "rm ${CLAUDE_PLUGIN_ROOT}/bin/sdlc".to_owned(), format!("cp x {}/bin/sdlc", plugin.display())]
+    {
+        let out = pre_bash(&repo, &cmd);
+        assert_eq!(decision(&out), "deny", "{cmd}");
+    }
+    assert!(pre_bash(&repo, &format!("cat {}/bin/SHA256SUMS > out.txt", plugin.display())).is_none());
+}
+
+#[test]
+fn the_pre_bash_cheap_exit_sees_evidence_names_and_opaque_writers() {
+    let mut repo = Repo::new();
+    repo.ctx.env.set("CLAUDE_PROJECT_DIR", repo.root.to_string_lossy());
+    repo.write(".sdlc.toml", "");
+    let payload = |cmd: &str| json!({"tool_name": "Bash", "tool_input": {"command": cmd}}).to_string();
+    assert!(hooks::entry_for("pre-bash", &payload("python3 -c \"open('approved.json','w')\""), &repo.ctx).is_some());
+}
+
+// Edit and Write through a symlinked directory or another letter case are judged by the file they write.
+
+#[test]
+fn pre_edit_judges_a_symlinked_feature_dir_by_its_target() {
+    let repo = Repo::new();
+    repo.accepted_spec();
+    repo.run(&["build", "new"]);
+    std::os::unix::fs::symlink(repo.path("sdlc/feat"), repo.path("l")).unwrap();
+    assert_eq!(decision(&pre_edit(&repo, write(&repo, "l/approved.json", "{}"))), "deny");
+    assert_eq!(decision(&pre_edit(&repo, edit(&repo, "l/plan.md", "Status: draft.", "Status: accepted."))), "deny");
+}
+
+#[test]
+fn pre_edit_judges_names_in_any_letter_case() {
+    let repo = Repo::new();
+    repo.accepted_spec();
+    repo.run(&["build", "new"]);
+    assert_eq!(decision(&pre_edit(&repo, write(&repo, "sdlc/feat/Approved.json", "{}"))), "deny");
+    assert_eq!(decision(&pre_edit(&repo, write(&repo, "SDLC/feat/tdd.jsonl", "{}"))), "deny");
+    let plan = repo.read("sdlc/feat/plan.md");
+    assert_eq!(decision(&pre_edit(&repo, write(&repo, "sdlc/feat/PLAN.md", &plan.replace("Status: draft.", "Status: accepted.")))), "deny");
+}

@@ -491,6 +491,8 @@ fn verdict_of(manifest: &Value) -> Verdict {
 /// Step down the ladder, recording every rung tried with its tokens and dropped files; seeds are never dropped. A rung
 /// that only drops files from the run before it (same compression) is cut from that run's pack in Rust, by its per-file
 /// token counts, so Repomix runs at most once per compression setting.
+/// That is twice for a pack whose full rung is over budget, a known deviation from one run per pack: compression rewrites
+/// every file, so the compressed rungs cannot be cut from the full run.
 fn ladder(ctx: &Ctx, admitted: &[String], seed_set: &BTreeSet<&String>, budget: i64, out: &Path) -> Res<(Vec<String>, Vec<Value>)> {
     let mut steps = vec![];
     let mut files = admitted.to_vec();

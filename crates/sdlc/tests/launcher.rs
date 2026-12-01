@@ -12,6 +12,7 @@ const FAKE_CURL: &str = "#!/bin/sh\nOUT=\"\"; PREV=\"\"; for a in \"$@\"; do [ \
 struct Box {
     _tmp: tempfile::TempDir,
     plugin: PathBuf,
+    project: PathBuf,
     store: PathBuf,
     bin: PathBuf,
 }
@@ -34,8 +35,8 @@ fn chmod(path: &Path) {
 /// A plugin dir with bin/SHA256SUMS, a release store holding `binary` as this host's asset (listed with `listed_sum`), and a fake curl.
 fn sandbox(binary: &str, listed_sum: Option<&str>) -> Box {
     let tmp = tempfile::tempdir().unwrap();
-    let (plugin, store, bin) = (tmp.path().join("plugin"), tmp.path().join("store"), tmp.path().join("fakebin"));
-    for d in [&plugin.join("bin"), &store, &bin] {
+    let (plugin, store, bin, project) = (tmp.path().join("plugin"), tmp.path().join("store"), tmp.path().join("fakebin"), tmp.path().join("project"));
+    for d in [&plugin.join("bin"), &store, &bin, &project] {
         std::fs::create_dir_all(d).unwrap();
     }
     let asset_path = store.join(asset());
@@ -44,7 +45,7 @@ fn sandbox(binary: &str, listed_sum: Option<&str>) -> Box {
     std::fs::write(plugin.join("bin/SHA256SUMS"), format!("{sum}  {}\n0000  sdlc-Other-arch\n", asset())).unwrap();
     std::fs::write(bin.join("curl"), FAKE_CURL).unwrap();
     chmod(&bin.join("curl"));
-    Box { _tmp: tmp, plugin, store, bin }
+    Box { _tmp: tmp, plugin, project, store, bin }
 }
 
 fn fake_sdlc(version: &str) -> String {
@@ -58,6 +59,7 @@ fn run(b: &Box, line: &str, stdin: &str) -> (i32, String) {
         .args(["-c", line])
         .env("PATH", path)
         .env("CLAUDE_PLUGIN_ROOT", &b.plugin)
+        .env("CLAUDE_PROJECT_DIR", &b.project)
         .env("STORE", &b.store)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -125,11 +127,22 @@ fn checksum_mismatch_refuses() {
     assert!(!unlisted.plugin.join("bin/sdlc").exists(), "an asset the sums file does not list is never installed");
 }
 
-/// The tool-use hooks run on every Edit and Bash call, so their line only execs an installed binary: no `--version` check,
-/// no `uname`, no download (SessionStart installs and verifies). A missing binary skips the hook with exit 0.
+/// The tool-use hooks run on every Edit and Bash call, so their line first execs an installed binary as is: no
+/// `--version` check, no download. A missing binary skips a post-tool hook with exit 0.
 #[test]
-fn tool_hooks_only_exec_the_installed_binary() {
+fn tool_hooks_exec_the_installed_binary_as_is() {
     for event in ["pre-edit", "pre-bash", "post-edit", "post-bash"] {
+        let line = launcher::hook(VERSION, event);
+        let fast = line.split("; ").take(2).collect::<Vec<_>>().join("; ");
+        assert_eq!(fast, format!(r#"D="${{CLAUDE_PLUGIN_ROOT}}/bin"; [ -x "$D/sdlc" ] && exec "$D/sdlc" hook {event}"#), "{line}");
+        let b = sandbox(&fake_sdlc(VERSION), None);
+        std::fs::write(b.plugin.join("bin/sdlc"), fake_sdlc("0.9.0")).unwrap();
+        chmod(&b.plugin.join("bin/sdlc"));
+        let (code, out) = run(&b, &line, "{}");
+        assert_eq!((code, out.trim()), (0, format!("ran hook {event}").as_str()), "{event}: the installed binary runs as is");
+        assert!(calls(&b).is_empty());
+    }
+    for event in ["post-edit", "post-bash"] {
         let line = launcher::hook(VERSION, event);
         for word in ["--version", "uname", "curl", "$("] {
             assert!(!line.contains(word), "{word:?} in the {event} line: {line}");
@@ -137,12 +150,29 @@ fn tool_hooks_only_exec_the_installed_binary() {
         let b = sandbox(&fake_sdlc(VERSION), None);
         let (code, out) = run(&b, &line, "{}");
         assert_eq!((code, out.as_str()), (0, ""), "{event}: a missing binary skips the hook");
-        assert!(calls(&b).is_empty() && !b.plugin.join("bin/sdlc").exists(), "{event}: a tool hook never downloads");
-        std::fs::write(b.plugin.join("bin/sdlc"), fake_sdlc("0.9.0")).unwrap();
-        chmod(&b.plugin.join("bin/sdlc"));
+        assert!(calls(&b).is_empty() && !b.plugin.join("bin/sdlc").exists(), "{event}: a post-tool hook never downloads");
+    }
+}
+
+/// Deleting the binary never switches the guards off: a pre-tool hook reinstalls it, and when that fails it refuses the
+/// tool call in an sdlc project (and stays out of the way elsewhere).
+#[test]
+fn guard_hooks_reinstall_a_missing_binary_or_refuse() {
+    for event in ["pre-edit", "pre-bash"] {
+        let line = launcher::hook(VERSION, event);
+        let b = sandbox(&fake_sdlc(VERSION), None);
         let (code, out) = run(&b, &line, "{}");
-        assert_eq!((code, out.trim()), (0, format!("ran hook {event}").as_str()), "{event}: the installed binary runs as is");
-        assert!(calls(&b).is_empty());
+        assert_eq!((code, out.trim()), (0, format!("ran hook {event}").as_str()), "{event}: the missing binary is reinstalled");
+        assert_eq!(calls(&b).len(), 1);
+        let offline = sandbox(&fake_sdlc(VERSION), None);
+        std::fs::remove_file(offline.store.join(asset())).unwrap();
+        let (code, out) = run(&offline, &line, "{}");
+        assert_eq!((code, out.as_str()), (0, ""), "{event}: outside an sdlc project a failed install stays silent");
+        std::fs::write(offline.project.join(".sdlc.toml"), "").unwrap();
+        let (code, out) = run(&offline, &line, "{}");
+        assert_eq!(code, 0);
+        let refusal: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+        assert_eq!(refusal["hookSpecificOutput"]["permissionDecision"], "deny", "{event}: {out}");
     }
 }
 

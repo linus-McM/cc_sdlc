@@ -80,11 +80,16 @@ pub fn write_review(ctx: &Ctx, feature: &Path, source: &str) -> Res {
         let found = findings_of(passes, pass);
         let mut bullets: Vec<String> = vec![];
         if *pass == "Compliance" {
-            let named = |n: &str| found.iter().any(|f| project::regex(&format!(r"\bR{n}\b")).is_match(f["problem"].as_str().unwrap_or("")));
+            // A finding that names R<n> replaces its verdict line, except a Nit never stands in for an undelivered one.
+            let named = |n: &str, important: bool| {
+                found
+                    .iter()
+                    .any(|f| (!important || severity(f) == "Important") && project::regex(&format!(r"\bR{n}\b")).is_match(f["problem"].as_str().unwrap_or("")))
+            };
             for req in input["requirements"].as_array().into_iter().flatten() {
                 let evidence = flat(&text_of(&req["evidence"]));
                 for n in requirement_numbers(&text_of(&req["id"])) {
-                    if named(&n) {
+                    if named(&n, req["met"] != true) {
                         continue;
                     }
                     bullets.push(if req["met"] == true {

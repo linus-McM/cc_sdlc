@@ -90,16 +90,27 @@ pub(super) fn spawn(mut cmd: Command, name: &str, opts: Opts) -> Output {
         let text = text.to_owned();
         std::thread::spawn(move || stdin.write_all(text.as_bytes()));
     }
-    let pipe = |r: Option<Box<dyn Read + Send>>| {
+    // Each reader keeps what it has read so far, so a pipe still held open past the wait gives up its output, not nothing.
+    type Reader = (std::sync::Arc<std::sync::Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>);
+    let pipe = |r: Option<Box<dyn Read + Send>>| -> Reader {
         let (tx, rx) = std::sync::mpsc::channel();
+        let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&buf);
         std::thread::spawn(move || {
-            let mut buf = Vec::new();
             if let Some(mut r) = r {
-                let _ = r.read_to_end(&mut buf);
+                let mut chunk = [0u8; 8192];
+                while let Ok(n) = r.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    if let Ok(mut b) = sink.lock() {
+                        b.extend_from_slice(&chunk[..n]);
+                    }
+                }
             }
-            let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+            let _ = tx.send(());
         });
-        rx
+        (buf, rx)
     };
     let out = pipe(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
     let err = pipe(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
@@ -128,18 +139,26 @@ pub(super) fn spawn(mut cmd: Command, name: &str, opts: Opts) -> Output {
             Err(_) => break None,
         }
     };
-    // A process the child started can hold the pipes open after the child exits; the deadline bounds the reads too.
-    let drain = |rx: std::sync::mpsc::Receiver<String>| match deadline {
-        Some(d) => rx.recv_timeout(d.saturating_duration_since(Instant::now())).ok(),
-        None => rx.recv().ok(),
+    // A process the child started can hold the pipes open after the child exits (a server a rollback leaves running, a
+    // daemon that inherits stdio): once the child has exited its pipes get a short grace, and its own exit code stands.
+    // A child the deadline killed gets what is left of the deadline.
+    let until = match (status.is_some(), deadline) {
+        (false, Some(d)) => d,
+        _ => Instant::now() + EXIT_GRACE,
     };
-    let (stdout, stderr) = (drain(out), drain(err));
-    let timed_out = || format!("timed out after {}s", opts.timeout.map_or(0.0, |t| t.as_secs_f64()));
-    match (status, stdout, stderr) {
-        (Some(status), Some(stdout), Some(stderr)) => Output { code: status.code().unwrap_or(-1), stdout, stderr },
-        (_, stdout, _) => Output { code: 124, stdout: stdout.unwrap_or_default(), stderr: timed_out() },
+    let wait = |(buf, rx): Reader| {
+        let _ = rx.recv_timeout(until.saturating_duration_since(Instant::now()));
+        buf.lock().map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+    };
+    let (stdout, stderr) = (wait(out), wait(err));
+    match status {
+        Some(status) => Output { code: status.code().unwrap_or(-1), stdout, stderr },
+        None => Output { code: 124, stdout, stderr: format!("timed out after {}s", opts.timeout.map_or(0.0, |t| t.as_secs_f64())) },
     }
 }
+
+/// How long the pipes of a child that has exited may stay open before its output is taken as it stands.
+const EXIT_GRACE: Duration = Duration::from_secs(1);
 
 /// Whether the child `pid` has exited, without reaping it (`waitid` with `WNOWAIT`).
 pub(super) fn exited(pid: u32) -> std::io::Result<bool> {

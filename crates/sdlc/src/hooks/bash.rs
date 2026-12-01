@@ -219,7 +219,7 @@ pub(super) fn target_directory(args: &[String]) -> Option<&str> {
 
 /// The files one simple command writes, best effort: `sed -i`, `tee`, the `cp`/`mv` destination, `rm`,
 /// `git checkout -- <paths>` and `git restore <paths>`. Reads are never targets.
-pub(super) fn command_targets(argv: &[String], root: &Path) -> Vec<String> {
+pub(super) fn command_targets(argv: &[String], base: &Path) -> Vec<String> {
     let Some(program) = argv.first() else { return vec![] };
     let args = &argv[1..];
     match basename(program) {
@@ -234,12 +234,17 @@ pub(super) fn command_targets(argv: &[String], root: &Path) -> Vec<String> {
         "tee" | "rm" | "unlink" | "truncate" => positional(args, &["-s", "--size"]).into_iter().map(str::to_owned).collect(),
         "cp" | "mv" => {
             let mut files = positional(args, &["-t", "--target-directory", "-S", "--suffix"]);
-            if let Some(dir) = target_directory(args) {
-                return files.iter().map(|f| format!("{}/{}", dir.trim_end_matches('/'), basename(f))).collect();
-            }
-            let Some(dest) = files.pop() else { return vec![] };
-            let into_dir = !files.is_empty() && (files.len() > 1 || dest.ends_with('/') || root.join(dest).is_dir());
-            if into_dir { files.iter().map(|f| format!("{}/{}", dest.trim_end_matches('/'), basename(f))).collect() } else { vec![dest.to_owned()] }
+            // `mv` writes its sources too: moving a file away removes it.
+            let moved: Vec<String> = if basename(program) == "mv" { files.iter().map(|f| (*f).to_owned()).collect() } else { vec![] };
+            let mut out = if let Some(dir) = target_directory(args) {
+                files.iter().map(|f| format!("{}/{}", dir.trim_end_matches('/'), basename(f))).collect()
+            } else {
+                let Some(dest) = files.pop() else { return vec![] };
+                let into_dir = !files.is_empty() && (files.len() > 1 || dest.ends_with('/') || base.join(dest).is_dir());
+                if into_dir { files.iter().map(|f| format!("{}/{}", dest.trim_end_matches('/'), basename(f))).collect() } else { vec![dest.to_owned()] }
+            };
+            out.extend(moved);
+            out
         }
         "git" => {
             let sub = positional(args, &["-C", "-c", "--git-dir", "--work-tree"]);
@@ -264,24 +269,88 @@ pub(super) fn restores_worktree(args: &[String]) -> bool {
     !staged || args.iter().any(|a| a == "--worktree") || short('W')
 }
 
-/// Every file `cmd` would write, through redirection or a writing command.
-pub fn write_targets(cmd: &str, root: &Path) -> Vec<String> {
+/// One simple command as it runs: its argv, its redirection targets and the directory it runs in.
+pub(super) struct Simple {
+    pub argv: Vec<String>,
+    pub redirects: Vec<String>,
+    pub cwd: PathBuf,
+}
+
+/// How deep `sh -c` and `eval` are unwrapped; deeper nesting is judged as an opaque command.
+const MAX_NESTING: usize = 4;
+
+/// The shells whose `-c` script is parsed as a command of its own.
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh"];
+
+/// The script of `sh -c <script>` (any flag cluster holding `c`, e.g. `-lc`), or None.
+pub(super) fn shell_script(argv: &[String]) -> Option<&str> {
+    let program = basename(argv.first()?);
+    if !SHELLS.contains(&program) {
+        return None;
+    }
+    let at = argv[1..].iter().position(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c'))? + 1;
+    argv[at + 1..].iter().find(|a| !a.starts_with('-')).map(String::as_str)
+}
+
+/// Every simple command of `cmd` run from `cwd`: `cd <dir>` moves the directory of the commands after it, and the script of
+/// `sh -c` or `eval` is unwrapped into its own commands.
+pub(super) fn simple_commands(cmd: &str, cwd: &Path) -> Vec<Simple> {
     let mut out = vec![];
+    unwrap(cmd, cwd, 0, &mut out);
+    out
+}
+
+fn unwrap(cmd: &str, cwd: &Path, depth: usize, out: &mut Vec<Simple>) {
+    let mut here = cwd.to_path_buf();
     for segment in segments(cmd) {
         let (argv, redirects) = argv_and_redirects(&segment);
-        out.extend(redirects);
-        out.extend(command_targets(&argv, root));
+        if argv.first().is_some_and(|p| p == "cd") {
+            if let Some(dir) = positional(&argv[1..], &[]).first().filter(|d| **d != "-" && !d.starts_with('~') && !d.starts_with('$')) {
+                here = lexical(Path::new(dir), &here);
+            }
+        }
+        if depth < MAX_NESTING {
+            let inner = if argv.first().is_some_and(|p| p == "eval") { Some(argv[1..].join(" ")) } else { shell_script(&argv).map(str::to_owned) };
+            if let Some(inner) = inner {
+                unwrap(&inner, &here, depth + 1, out);
+            }
+        }
+        out.push(Simple { argv, redirects, cwd: here.clone() });
+    }
+}
+
+/// Every file `cmd` would write, through redirection or a writing command, each with the directory it is relative to.
+pub fn write_targets(cmd: &str, cwd: &Path) -> Vec<(String, PathBuf)> {
+    let mut out = vec![];
+    for simple in simple_commands(cmd, cwd) {
+        let targets = simple.redirects.iter().cloned().chain(command_targets(&simple.argv, &simple.cwd));
+        out.extend(targets.map(|t| (t, simple.cwd.clone())));
     }
     out
+}
+
+/// Programs that can write any file in a way the parser cannot follow: a script, an in-place edit, a copy or a link.
+const OPAQUE: &[&str] = &["xargs", "perl", "ruby", "node", "deno", "bun", "php", "lua", "dd", "install", "ln", "rsync", "patch", "awk", "gawk"];
+
+/// The first program in `cmd` that could write a file unseen: an interpreter, a shell running a script file (not `-c`, whose
+/// script is parsed), `dd`, `ln`, `rsync`, `patch`, `git apply` and the like.
+pub(super) fn opaque_writer(cmd: &str, cwd: &Path) -> Option<String> {
+    simple_commands(cmd, cwd).into_iter().find_map(|simple| {
+        let program = basename(simple.argv.first()?).to_owned();
+        let interpreter = program.starts_with("python") || OPAQUE.contains(&program.as_str());
+        let script = SHELLS.contains(&program.as_str()) && shell_script(&simple.argv).is_none();
+        let git_apply = program == "git" && positional(&simple.argv[1..], &["-C", "-c"]).first().is_some_and(|s| matches!(*s, "apply" | "am"));
+        (interpreter || script || git_apply).then_some(program)
+    })
 }
 
 /// The `sdlc` stage options that take a value (cli::common).
 pub(super) const SDLC_VALUED: &[&str] = &["--slug", "--value", "--only", "--max-tokens"];
 
-/// `sdlc build accept` run through any path to the binary: the user's one approval.
+/// `sdlc build accept` run through any path to the binary, also inside `sh -c` or `eval`: the user's one approval.
 pub(super) fn approval_hit(cmd: &str) -> bool {
-    segments(cmd).iter().any(|segment| {
-        let (argv, _) = argv_and_redirects(segment);
+    simple_commands(cmd, Path::new("/")).iter().any(|simple| {
+        let argv = &simple.argv;
         // clap takes the stage options between the stage and the action: `sdlc build --slug x accept`.
         (0..argv.len()).any(|i| basename(&argv[i]) == "sdlc" && positional(&argv[i + 1..], SDLC_VALUED).starts_with(&["build", "accept"]))
     })

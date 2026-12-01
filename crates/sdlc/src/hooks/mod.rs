@@ -27,7 +27,8 @@ static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| project::regex(r"^[A-Za-z_
 const APPROVAL: &str =
     "`sdlc build accept` is the user's one approval of intent.md, spec.md and plan.md; only the user may give it, so confirm they approved the plan";
 /// Substrings a Bash command must contain before pre-bash parses it: a release, a write, or the approval.
-const BASH_TRIGGERS: &[&str] = &["deploy", ">", "sed", "tee", "cp", "mv", "rm", "unlink", "truncate", "git", "sdlc"];
+/// A command that names a binary-owned or pinned file (build::BINARY_OWNED, build::PINNED) is parsed too.
+const BASH_TRIGGERS: &[&str] = &["deploy", ">", "sed", "tee", "cp", "mv", "rm", "unlink", "truncate", "git", "sdlc", "claude_plugin_root", "eval"];
 
 /// A PreToolUse permission decision: refuse the tool call, or ask the user first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +85,29 @@ fn raw_path(payload: &Value) -> &str {
     if raw.is_empty() { tool_input(payload, "notebook_path") } else { raw }
 }
 
+/// Every name `raw` (absolute, or relative to `base`) has inside the project `root`: as written (symlinks kept), and as
+/// resolved (symlinks followed), so a link to a protected file and a protected file reached through a linked directory are
+/// both judged. Empty when it leaves the project.
+fn rels_of(raw: &str, base: &Path, root: &Path) -> Vec<String> {
+    if raw.is_empty() {
+        return vec![];
+    }
+    let path = lexical(Path::new(raw), base);
+    let mut out = vec![];
+    if let Ok(rel) = path.strip_prefix(lexical(root, root)) {
+        out.push(rel.to_string_lossy().into_owned());
+    }
+    if let (Some(real), Ok(real_base)) = (resolved(&path), root.canonicalize()) {
+        if let Ok(rel) = real.strip_prefix(&real_base) {
+            let rel = rel.to_string_lossy().into_owned();
+            if !out.contains(&rel) {
+                out.push(rel);
+            }
+        }
+    }
+    out
+}
+
 /// `raw` (absolute, or relative to `root`) as a path inside the project; None when it leaves the project.
 fn rel_of(raw: &str, root: &Path) -> Option<String> {
     if raw.is_empty() {
@@ -134,11 +158,13 @@ fn config_or_defaults(ctx: &Ctx) -> (std::sync::Arc<Value>, Option<String>) {
     }
 }
 
-/// `(slug, name)` when `rel` is a file directly inside a feature directory of the SDLC home.
+/// `(slug, name)` when `rel` is a file directly inside a feature directory of the SDLC home. The home and the name are
+/// matched in any letter case (the name comes back lower-cased): on a case-insensitive filesystem `PLAN.md` is plan.md.
 fn feature_file(ctx: &Ctx, rel: &str) -> Option<(String, String)> {
-    let home = project::home_rel(ctx)?;
-    let (slug, name) = rel.strip_prefix(&format!("{home}/"))?.split_once('/')?;
-    (!slug.is_empty() && !name.is_empty() && !name.contains('/')).then(|| (slug.to_owned(), name.to_owned()))
+    let home = format!("{}/", project::home_rel(ctx)?);
+    let rest = rel.get(..home.len()).filter(|head| head.eq_ignore_ascii_case(&home)).map(|_| &rel[home.len()..])?;
+    let (slug, name) = rest.split_once('/')?;
+    (!slug.is_empty() && !name.is_empty() && !name.contains('/')).then(|| (slug.to_owned(), name.to_ascii_lowercase()))
 }
 
 /// Why Claude may not write `rel`: a file only the binary writes, a protected path, or a test file under the fix lock.
@@ -195,12 +221,50 @@ fn status_change(ctx: &Ctx, payload: &Value, rel: &str) -> Option<String> {
 }
 
 pub fn pre_edit(payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
-    let Some(rel) = rel_path(payload, &ctx.root) else { return Ok(None) };
+    let rels = rels_of(raw_path(payload), &ctx.root, &ctx.root);
+    if rels.is_empty() {
+        return Ok(None);
+    }
     let (conf, warning) = config_or_defaults(ctx);
-    if let Some(why) = guard(ctx, &conf, &rel).or_else(|| status_change(ctx, payload, &rel)) {
+    if let Some(why) = rels.iter().find_map(|rel| guard(ctx, &conf, rel).or_else(|| status_change(ctx, payload, rel))) {
         return Ok(Some(deny(&why)));
     }
     Ok(warning.map(|w| context(&w, "PreToolUse")))
+}
+
+/// Why Bash may not write `rel`: what `guard` refuses, and intent.md, spec.md and plan.md, whose `Status:` pin can only be
+/// judged on the new text an Edit or Write shows.
+fn bash_guard(ctx: &Ctx, conf: &Value, rel: &str) -> Option<String> {
+    guard(ctx, conf, rel).or_else(|| {
+        feature_file(ctx, rel)
+            .filter(|(_, name)| build::PINNED.contains(&name.as_str()))
+            .map(|_| format!("{rel} carries the `Status:` line only `sdlc <stage> accept` sets, and Bash cannot show the new text; edit it with Edit or Write"))
+    })
+}
+
+/// `$CLAUDE_PLUGIN_ROOT`, `${CLAUDE_PLUGIN_ROOT}`, `$CLAUDE_PROJECT_DIR` and `$HOME` in `target` replaced by their values.
+fn expand(ctx: &Ctx, target: &str) -> String {
+    ["CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "HOME"].iter().fold(target.to_owned(), |t, var| match ctx.env.nonempty(var) {
+        Some(value) => t.replace(&format!("${{{var}}}"), value).replace(&format!("${var}"), value),
+        None => t,
+    })
+}
+
+/// The plugin's installed binaries, `$CLAUDE_PLUGIN_ROOT/bin`: the hooks that guard every tool call run from there.
+fn plugin_bin(ctx: &Ctx) -> Option<PathBuf> {
+    ctx.env.nonempty("CLAUDE_PLUGIN_ROOT").map(|root| lexical(&Path::new(root).join("bin"), Path::new("/")))
+}
+
+/// Names whose mention in a command an opaque writer (`opaque_writer`) is not trusted with: the SDLC home, the files only
+/// the binary writes, the artifacts whose Status is pinned, and the plugin root.
+fn sensitive_mention(ctx: &Ctx, cmd: &str) -> bool {
+    let text = cmd.to_lowercase();
+    let home = project::home_rel(ctx).map(|h| format!("{}/", h.to_lowercase()));
+    let plugin = ctx.env.nonempty("CLAUDE_PLUGIN_ROOT").map(str::to_lowercase);
+    build::BINARY_OWNED.iter().chain(build::PINNED).any(|name| text.contains(name))
+        || text.contains("claude_plugin_root")
+        || home.is_some_and(|h| text.contains(&h))
+        || plugin.is_some_and(|p| text.contains(&p))
 }
 
 pub fn pre_bash(payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
@@ -209,13 +273,29 @@ pub fn pre_bash(payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
         return Ok(None);
     }
     let (conf, warning) = config_or_defaults(ctx);
-    for target in write_targets(cmd, &ctx.root) {
-        if let Some(why) = rel_of(&target, &ctx.root).and_then(|rel| guard(ctx, &conf, &rel)) {
+    // Relative targets are relative to the directory the command runs in, not the project root.
+    let cwd = payload.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()).map_or_else(|| ctx.root.clone(), PathBuf::from);
+    let bin = plugin_bin(ctx);
+    for (target, base) in write_targets(cmd, &cwd) {
+        let expanded = expand(ctx, &target);
+        if let Some(bin) = bin.as_ref().filter(|bin| lexical(Path::new(&expanded), &base).starts_with(bin)) {
+            let why = format!("{} holds the sdlc binary the hooks run; only the plugin's launcher installs it", bin.display());
+            return Ok(Some(deny(&format!("this command writes {target}: {why}"))));
+        }
+        if let Some(why) = rels_of(&expanded, &base, &ctx.root).iter().find_map(|rel| bash_guard(ctx, &conf, rel)) {
             return Ok(Some(deny(&format!("this command writes {target}: {why}"))));
         }
     }
     if approval_hit(cmd) {
         return Ok(Some(decide(Permission::Ask, APPROVAL)));
+    }
+    if let Some(program) = opaque_writer(cmd, &cwd).filter(|_| sensitive_mention(ctx, cmd)) {
+        return Ok(Some(decide(
+            Permission::Ask,
+            &format!(
+                "`{program}` can write files the hook cannot follow, and this command names sdlc evidence or approved artifacts; only the sdlc binary writes approved.json, tdd.jsonl, test-report.json, deploy.json and .fix-lock, and intent.md, spec.md and plan.md are edited with Edit or Write"
+            ),
+        )));
     }
     let deploy = project::get(&conf, &["deploy"]).cloned().unwrap_or_default();
     if let Some(h) = release_hit(cmd, project::s(&deploy, &["command"]), &deploy::gated(&deploy)) {
@@ -243,7 +323,7 @@ pub fn post_edit(payload: &Value, ctx: &Ctx) -> Res<Option<Value>> {
     }
     let concepts = knowledge::concepts_for(ctx, &rel)?;
     if !concepts.is_empty() {
-        let text = format!("knowledge concepts describing this file (regenerated on commit): {}", concepts.join(", "));
+        let text = format!("knowledge concepts describing this file (regenerated at the next stage boundary): {}", concepts.join(", "));
         notes.push((format!("concepts:{text}"), text));
     }
     let notes = unsaid(&ctx.root, payload.get("session_id").and_then(Value::as_str), &rel, notes);
@@ -379,7 +459,7 @@ fn project_dir(event: &str, ctx: &Ctx) -> PathBuf {
 fn bash_triggered(input: &str) -> bool {
     let parsed: Option<Value> = serde_json::from_str(input).ok();
     let cmd = parsed.as_ref().map_or(input, |p| tool_input(p, "command")).to_lowercase();
-    BASH_TRIGGERS.iter().any(|t| cmd.contains(t))
+    BASH_TRIGGERS.iter().chain(build::BINARY_OWNED).chain(build::PINNED).any(|t| cmd.contains(t))
 }
 
 /// The cheap exits first (no .sdlc.toml; pre-bash whose command names no release, write or approval and no configured

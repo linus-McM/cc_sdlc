@@ -300,15 +300,19 @@ pub fn workflow_args(ctx: &Ctx, stage: &str, slug: Option<&str>) -> Res<Verdict>
         let name = project::file_name(&feature);
         let path_of = |v: &Verdict| (v.get("ok") == Some(&Value::Bool(true)) && v.get("skipped").is_none()).then(|| v.get("path").cloned()).flatten();
         args.insert("slug".into(), name.clone().into());
-        if let Some(path) = path_of(&project::attempt(|| gortex::facts(ctx, Some(&name), Some(stage)))) {
-            args.insert("facts".into(), path);
-        }
-        let has_seeds = packs::STAGES.contains(&stage) && packs::seeds(ctx, &feature, stage, None).is_ok_and(|(seeds, _)| !seeds.is_empty());
-        if has_seeds && packs::off(ctx)?.is_none() {
-            if let Some(path) = path_of(&project::attempt(|| packs::build(ctx, Some(&name), Some(stage), None))) {
-                args.insert("pack".into(), path);
+        // The facts and the pack's impact closure share one bound on Gortex questions: a slow Gortex never holds stage entry.
+        gortex::within_entry_budget(ctx, || -> Res<()> {
+            if let Some(path) = path_of(&project::attempt(|| gortex::facts(ctx, Some(&name), Some(stage)))) {
+                args.insert("facts".into(), path);
             }
-        }
+            let has_seeds = packs::STAGES.contains(&stage) && packs::seeds(ctx, &feature, stage, None).is_ok_and(|(seeds, _)| !seeds.is_empty());
+            if has_seeds && packs::off(ctx)?.is_none() {
+                if let Some(path) = path_of(&project::attempt(|| packs::build(ctx, Some(&name), Some(stage), None))) {
+                    args.insert("pack".into(), path);
+                }
+            }
+            Ok(())
+        })?;
     }
     args.insert("base".into(), testing::base(ctx)?.into());
     Ok(args)

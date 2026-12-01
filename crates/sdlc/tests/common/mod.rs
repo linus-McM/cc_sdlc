@@ -403,6 +403,7 @@ pub const FAKE_GORTEX: &str = r#"#!/bin/sh
 echo "gortex $*" >> "$HOME/gortex.log"
 echo "${SDLC_CALL_TIMEOUT:-none}" > "$HOME/gortex-$1.timeout"
 [ -f "$HOME/gortex-hang" ] && sleep 60
+[ -f "$HOME/gortex-hang-$1" ] && sleep 60
 case "$1" in
   version) echo "gortex v$(cat "$(dirname "$0")/gortex.version" 2>/dev/null || echo 0.64.11)+c7abb9b"; echo "  commit:  c7abb9b" ;;
   install)

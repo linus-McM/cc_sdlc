@@ -405,6 +405,23 @@ fn a_fully_hung_gortex_at_the_default_bound_costs_one_probe() {
     assert!(took < std::time::Duration::from_secs(15), "more than one probe timed out: {took:?}\n{calls}");
 }
 
+/// A Gortex that answers its probes but hangs on its questions (`analyze`, `call`) never holds a stage entry past a few
+/// probe bounds: the facts a stage entry asks for share one budget, and the questions left when it is spent are skipped.
+#[test]
+fn a_gortex_hung_on_its_questions_holds_stage_entry_for_the_facts_budget_only() {
+    let mut repo = tracked_with_plan();
+    sdlc::hooks::session_start(&json!({"cwd": repo.root, "session_id": "s2"}), &repo.ctx).unwrap();
+    for question in ["analyze", "call"] {
+        std::fs::write(repo.ctx.home_dir().join(format!("gortex-hang-{question}")), "").unwrap();
+    }
+    repo.ctx.env.set("SDLC_PROBE_TIMEOUT", "1");
+    let start = std::time::Instant::now();
+    let out = repo.run(&["plan", "new", "Other"]);
+    let took = start.elapsed();
+    assert_eq!(out["ok"], true, "{out}");
+    assert!(took < std::time::Duration::from_secs(8), "stage entry waited {took:?} on Gortex questions\n{}", repo.gortex_calls());
+}
+
 /// A compaction or /clear runs SessionStart again in the same Claude Code process, which loaded its hooks and MCP servers
 /// at start. Wiring done since stays "after this session started" until a real new session (startup or resume).
 #[test]
