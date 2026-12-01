@@ -157,11 +157,12 @@ pub fn summary(feature: &Path, plan: &str) -> Res<Value> {
     let spec = project::read_text(&feature.join("spec.md"))?;
     let requirements: Vec<String> =
         a::numbered(&a::section(&spec, "Requirements").unwrap_or_default()).into_iter().map(|(n, t)| format!("R{n}: {t}")).collect();
-    let steps: Vec<String> = a::numbered(&a::section(plan, "Order of work").unwrap_or_default()).into_iter().map(|(n, t)| format!("{n}. {t}")).collect();
+    let parsed = build::Plan::parse(plan);
+    let steps: Vec<String> = parsed.steps.iter().map(|(n, t)| format!("{n}. {t}")).collect();
     Ok(json!({
         "outcome": a::section(&intent, "Proposed outcome").unwrap_or_default(),
         "requirements": requirements,
-        "files": a::paths(&a::section(plan, "Files that change").unwrap_or_default()),
+        "files": parsed.files,
         "steps": steps,
         "risks": a::section(plan, "Risks").unwrap_or_default()
     }))
@@ -180,12 +181,13 @@ pub fn trace(stage: &str, feature: &Path, text: &str) -> Res<Vec<String>> {
         return Ok(vec![]);
     }
     let order = a::section(text, "Order of work").unwrap_or_default();
+    let plan = build::Plan::parse(text);
     let mut problems = vec![];
-    let bad: Vec<String> = a::paths(&a::section(text, "Files that change").unwrap_or_default()).into_iter().filter(|p| a::malformed(p)).collect();
+    let bad: Vec<String> = plan.files.into_iter().filter(|p| a::malformed(p)).collect();
     if !bad.is_empty() {
         problems.push(format!("Files that change has malformed paths: {}; list one repo-relative path per line, notes in parentheses", bad.join(", ")));
     }
-    if a::numbered(&order).is_empty() {
+    if plan.steps.is_empty() {
         problems.push("Order of work must be numbered steps (`1. ...`): `build red|green <n>` records each one".to_owned());
     }
     let wanted = a::requirement_ids(&project::read_text(&feature.join("spec.md"))?);

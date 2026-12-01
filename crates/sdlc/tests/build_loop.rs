@@ -288,3 +288,31 @@ fn a_fresh_session_resumes_mid_build_on_the_right_step() {
     assert!(repo.read("sdlc/feat/plan.md").contains(STEPS));
     let _ = (SPEC_BODY, INTENT_BODY);
 }
+
+// Performance: plan.md is parsed once into a `Plan` that every plan reader shares.
+
+#[test]
+fn plan_parses_files_and_steps_once_in_document_order() {
+    let text = "# Plan: Feat\nStatus: draft.\n\n## Files that change\n- `src/a.py`\n- ./src//b.py (new)\n\n## Order of work\n1. one (R1)\n2. two\n10. ten\n\n## Risks\nnone\n";
+    let plan = sdlc::build::Plan::parse(text);
+    assert_eq!(plan.files, ["src/a.py", "src/b.py"]);
+    assert_eq!(plan.steps.iter().map(|(n, _)| *n).collect::<Vec<_>>(), [1, 2, 10]);
+    assert_eq!(plan.step("10"), Some("ten"));
+    assert_eq!(plan.step("3"), None);
+    assert_eq!(plan.state(), json!({"files": ["src/a.py", "src/b.py"], "steps": {"1": "one (R1)", "2": "two", "10": "ten"}}));
+    let log = [json!({"phase": "red", "step": "2: two"}), json!({"phase": "green", "step": "2"})];
+    assert_eq!(plan.missing(&log), ["1", "10"]);
+    assert_eq!(sdlc::build::Plan::parse(""), sdlc::build::Plan::default());
+}
+
+#[test]
+fn plan_load_reads_the_feature_plan_or_nothing() {
+    let repo = Repo::new();
+    three_steps(&repo);
+    let feature = repo.path("sdlc/feat");
+    let plan = sdlc::build::Plan::load(&feature).unwrap();
+    assert_eq!(plan.steps.len(), 3);
+    assert_eq!(plan.files, sdlc::build::planned_files(&feature).unwrap());
+    assert_eq!(plan.missing(&[]), sdlc::build::missing_steps(&feature, &[]).unwrap());
+    assert_eq!(sdlc::build::Plan::load(&repo.path("sdlc/none")).unwrap(), sdlc::build::Plan::default());
+}
