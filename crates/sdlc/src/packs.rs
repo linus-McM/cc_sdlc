@@ -358,12 +358,14 @@ pub fn build(ctx: &Ctx, slug: Option<&str>, stage: Option<&str>, max_tokens: Opt
     }
     let conf = project::config(ctx)?;
     let hops = project::get(&conf, &["knowledge", "pack_hops"]).and_then(Value::as_u64).unwrap_or(1) as usize;
-    let selection = select(ctx, &feature, stage, &fresh_graph(ctx, &conf)?, hops)?;
+    let (mut selection, known) = select(ctx, &feature, stage, &fresh_graph(ctx, &conf)?, hops)?;
     let budget = max_tokens.unwrap_or_else(|| stage_budget(&conf["knowledge"], stage));
     let version = project::run_cmd(ctx, &["repomix", "--version"], Opts::default()).stdout.trim().to_owned();
     let head = project::head_commit(ctx);
+    // The key is known before Gortex is asked: a pack built at this HEAD from this graph selection is reused as is.
     let names: Vec<&String> = selection.files.iter().map(|(f, _)| f).collect();
-    let key = crate::docs::sha256(pyjson::dumps(&json!([head, names, budget, version])).as_bytes());
+    let gortex = crate::gortex::enabled(ctx)?;
+    let key = crate::docs::sha256(pyjson::dumps(&json!([head, names, budget, version, gortex])).as_bytes());
     let name = crate::stages::name(&feature);
     let out = store(ctx)?.join(&name);
     let manifest_path = out.join(format!("{stage}-{}.json", &key[..12]));
@@ -373,6 +375,7 @@ pub fn build(ctx: &Ctx, slug: Option<&str>, stage: Option<&str>, max_tokens: Opt
         v.insert("reused".into(), true.into());
         return Ok(with_ok(v));
     }
+    add_impact(ctx, &mut selection, &known)?;
     let admitted: Vec<String> = selection.files.iter().map(|(f, _)| f.clone()).collect();
     secrets::require_clean(ctx, &admitted)?;
     let identity = verdict(json!({"slug": name, "stage": stage, "head": head, "key": key, "repomix_version": version}));
@@ -393,18 +396,24 @@ struct Selection {
     excluded: Vec<Value>,
 }
 
-/// Refuses when an admitted file is dirty.
-fn select(ctx: &Ctx, feature: &Path, stage: &str, graph: &Value, hops: usize) -> Res<Selection> {
-    let known = tracked(ctx);
-    let (seed_files, unresolved) = seeds(ctx, feature, stage, Some(&known))?;
-    let mut selected = expand(graph, &seed_files, hops);
-    for file in crate::gortex::impact_files(ctx, &seed_files) {
-        if !selected.iter().any(|(f, _)| *f == file) {
-            selected.push((file, "gortex".into()));
-        }
-    }
+/// The graph selection (seeds and their hops), admitted, with the tracked files it was checked against. Refuses when an
+/// admitted file is dirty.
+fn select(ctx: &Ctx, feature: &Path, stage: &str, graph: &Value, hops: usize) -> Res<(Selection, BTreeSet<String>)> {
+    let tracked_files = tracked(ctx);
+    let (seed_files, unresolved) = seeds(ctx, feature, stage, Some(&tracked_files))?;
+    let known: BTreeSet<String> = tracked_files.into_iter().collect();
+    let selected = expand(graph, &seed_files, hops);
+    let (files, excluded) = admit_selected(ctx, &selected, &known)?;
+    Ok((Selection { files, seeds: seed_files, unresolved, excluded }, known))
+}
+
+/// Admitted files with why each was selected, and the exclusions.
+type Admitted = (Vec<(String, String)>, Vec<Value>);
+
+/// `selected` admitted (in path order, with why each was selected) and the exclusions; refuses a dirty admitted file.
+fn admit_selected(ctx: &Ctx, selected: &[(String, String)], known: &BTreeSet<String>) -> Res<Admitted> {
     let names: Vec<String> = selected.iter().map(|(f, _)| f.clone()).collect();
-    let (admitted, excluded) = admit(ctx, &names, Some(&known.into_iter().collect()));
+    let (admitted, excluded) = admit(ctx, &names, Some(known));
     if !admitted.is_empty() {
         let refs: Vec<&str> = admitted.iter().map(String::as_str).collect();
         let dirty = project::changed_files(ctx, &refs);
@@ -412,8 +421,27 @@ fn select(ctx: &Ctx, feature: &Path, stage: &str, graph: &Value, hops: usize) ->
             return fail_with("packed files have uncommitted changes; a pack is pinned to HEAD, so commit or stash them first", json!({"dirty": dirty}));
         }
     }
-    let files = admitted.iter().map(|f| (f.clone(), selected.iter().find(|(s, _)| s == f).map(|(_, r)| r.clone()).unwrap_or_default())).collect();
-    Ok(Selection { files, seeds: seed_files, unresolved, excluded })
+    let why: BTreeMap<&String, &String> = selected.iter().map(|(f, r)| (f, r)).collect();
+    let files = admitted.iter().map(|f| (f.clone(), why.get(f).map(|r| (*r).clone()).unwrap_or_default())).collect();
+    Ok((files, excluded))
+}
+
+/// Add the seeds' Gortex impact closure (tagged `gortex`) to a selection, admitted like the graph's files; asked only
+/// once no pack at this key exists.
+fn add_impact(ctx: &Ctx, sel: &mut Selection, known: &BTreeSet<String>) -> Res<()> {
+    let have: BTreeSet<String> =
+        sel.files.iter().map(|(f, _)| f.clone()).chain(sel.excluded.iter().filter_map(|e| e["path"].as_str().map(str::to_owned))).collect();
+    let extra: Vec<(String, String)> =
+        crate::gortex::impact_files(ctx, &sel.seeds).into_iter().filter(|f| !have.contains(f)).map(|f| (f, "gortex".to_owned())).collect();
+    if extra.is_empty() {
+        return Ok(());
+    }
+    let (files, excluded) = admit_selected(ctx, &extra, known)?;
+    sel.files.extend(files);
+    sel.files.sort();
+    sel.excluded.extend(excluded);
+    sel.excluded.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+    Ok(())
 }
 
 /// Walk the ladder into a temp file, then write the manifest and move the pack into place; older pairs pruned.

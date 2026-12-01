@@ -661,3 +661,21 @@ fn repomix_runs_and_installs_get_the_long_timeout() {
     assert!(tools.calls().contains(&"npm i -g repomix".to_owned()), "{:?}", tools.calls());
     assert_eq!(std::fs::read_to_string(tools.bin.join("npm.timeout")).unwrap().trim(), "300");
 }
+
+/// A pack already built at HEAD is found before Gortex is asked anything: its key comes from the graph selection, so a
+/// reused pack costs no impact calls.
+#[test]
+fn reused_pack_asks_gortex_nothing() {
+    let (mut repo, tools) = on();
+    repo.gortex();
+    ready(&repo);
+    std::fs::write(repo.ctx.home_dir().join("impact.json"), json!({"symbols": [{"file": "x/src/app/util.py"}]}).to_string()).unwrap();
+    let first = pack(&repo, "plan", None);
+    assert_eq!(first["files"]["src/app/util.py"], "gortex", "{first}");
+    let (asked, repomix) = (repo.gortex_calls().lines().count(), repomix_calls(&tools).len());
+    let again = pack(&repo, "plan", None);
+    assert!(again["reused"] == true && again["path"] == first["path"], "{again}");
+    let since: Vec<String> = repo.gortex_calls().lines().skip(asked).map(str::to_owned).collect();
+    assert!(!since.iter().any(|c| c.contains("analyze --kind impact")), "{since:?}");
+    assert_eq!(repomix_calls(&tools).len(), repomix);
+}
