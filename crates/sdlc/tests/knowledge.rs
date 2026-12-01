@@ -33,6 +33,17 @@ fn bundle_files(repo: &Repo) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
+/// Turn on a `[knowledge]` switch in .sdlc.toml, whether or not the table is there yet.
+fn knowledge_on(repo: &Repo, key: &str) {
+    let config = std::fs::read_to_string(repo.path(".sdlc.toml")).unwrap_or_default();
+    let text = if config.contains("[knowledge]\n") {
+        config.replacen("[knowledge]\n", &format!("[knowledge]\n{key} = true\n"), 1)
+    } else {
+        format!("{config}\n[knowledge]\n{key} = true\n")
+    };
+    repo.write(".sdlc.toml", &text);
+}
+
 /// A concept with only a title and description, for the index tests.
 fn bare(path: &str, title: &str, description: &str) -> k::Concept {
     let front = json!({"title": title, "description": description}).as_object().unwrap().clone();
@@ -1044,4 +1055,27 @@ fn refresh_refuses_a_source_it_cannot_read_instead_of_hashing_nothing() {
     std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(out["ok"], false, "{out}");
     assert!(out["reason"].as_str().unwrap().contains("src/app/core.py"), "{out}");
+}
+
+#[test]
+fn hub_slug_collisions_take_a_hash_of_the_node_id() {
+    let mut repo = Repo::new();
+    let _tools = repo.knowledge();
+    repo.accepted_plan();
+    seed_sources(&repo);
+    assert_eq!(repo.run(&["knowledge", "bootstrap"])["ok"], true);
+    knowledge_on(&repo, "hubs");
+    let node = |id: &str, label: &str, file: &str| json!({"id": id, "label": label, "community": file, "community_name": file, "source_file": file, "source_location": "L1", "_origin": "ast", "file_type": "code"});
+    let link = |s: &str, t: &str| json!({"source": s, "target": t, "relation": "calls", "confidence": "EXTRACTED"});
+    let graph = json!({
+        "directed": false, "multigraph": false, "graph": {}, "built_at_commit": repo.head(),
+        "nodes": [node("a_run", "run()", "src/app/core.py"), node("b_run", "run()", "src/app/util.py"), node("c_x", "x()", "src/web/api.py")],
+        "links": [link("c_x", "a_run"), link("b_run", "a_run"), link("c_x", "a_run"), link("c_x", "b_run")],
+    });
+    repo.write(".sdlc/graph.json", &graph.to_string());
+    let out = repo.run(&["knowledge", "refresh"]);
+    assert_eq!(out["ok"], true, "{out}");
+    let suffix: String = sdlc::docs::sha256(b"b_run").chars().take(6).collect();
+    let hubs: Vec<String> = md_names(&repo).into_iter().filter(|n| n.starts_with("hubs/") && !n.ends_with("index.md")).collect();
+    assert_eq!(hubs, [format!("hubs/run-{suffix}.md"), "hubs/run.md".to_owned(), "hubs/x.md".to_owned()]);
 }

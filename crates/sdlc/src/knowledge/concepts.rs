@@ -78,20 +78,30 @@ pub(super) fn is_code(node: &Value) -> bool {
 }
 
 pub(super) struct Community {
-    pub(super) cid: i64,
+    pub(super) cid: String,
     pub(super) name: String,
     pub(super) slug: String,
     pub(super) files: Vec<String>,
     pub(super) nodes: Vec<Value>,
 }
 
-/// Code communities big enough for a Module concept, with a stable slug each.
+/// Six hex digits of `text`'s sha256: a slug suffix that depends only on what it names, never on what else is there.
+fn short_hash(text: &str) -> String {
+    docs::sha256(text.as_bytes()).chars().take(6).collect()
+}
+
+/// Code communities big enough for a Module concept, with a stable slug each. A community is keyed by the graph's id
+/// for it (its lowest-sorted member path), so a slug collision takes a hash of that, not a position.
 pub(super) fn communities(g: &Value, conf: &Value) -> Vec<Community> {
-    let mut groups: BTreeMap<i64, Vec<Value>> = BTreeMap::new();
-    let mut labels: HashMap<i64, String> = HashMap::new();
+    let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut labels: HashMap<String, String> = HashMap::new();
     for node in nodes(g) {
-        let (Some(cid), Some(_)) = (node.get("community").and_then(Value::as_i64), node.get("source_file").and_then(Value::as_str)) else { continue };
-        groups.entry(cid).or_default().push(node.clone());
+        let (Some(cid), Some(_)) =
+            (node.get("community").filter(|c| c.is_string() || c.is_number()).map(text_of), node.get("source_file").and_then(Value::as_str))
+        else {
+            continue;
+        };
+        groups.entry(cid.clone()).or_default().push(node.clone());
         if let Some(name) = node.get("community_name").and_then(Value::as_str).filter(|n| !n.is_empty()) {
             labels.entry(cid).or_insert_with(|| name.to_owned());
         }
@@ -104,8 +114,8 @@ pub(super) fn communities(g: &Value, conf: &Value) -> Vec<Community> {
             continue;
         }
         let name = labels.get(&cid).cloned().unwrap_or_else(|| format!("Community {cid}"));
-        let base = Some(a::slugify(&name)).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("community-{cid}"));
-        let slug = if taken.contains(&base) { format!("{base}-{cid}") } else { base };
+        let base = Some(a::slugify(&name)).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("community-{}", short_hash(&cid)));
+        let slug = if taken.contains(&base) { format!("{base}-{}", short_hash(&cid)) } else { base };
         taken.insert(slug.clone());
         let files: BTreeSet<String> = members.iter().filter_map(|n| n["source_file"].as_str().map(str::to_owned)).collect();
         out.push(Community { cid, name, slug, files: files.into_iter().collect(), nodes: members });
@@ -295,7 +305,7 @@ pub(super) fn hub_concepts(g: &Value, comms: &[Community], conf: &Value) -> Vec<
         let empty = json!({});
         let node = all.get(&id).copied().unwrap_or(&empty);
         let base = Some(a::slugify(&label)).filter(|s| !s.is_empty()).unwrap_or_else(|| "hub".into());
-        let slug = if taken.contains(&base) { format!("{base}-{}", taken.len()) } else { base };
+        let slug = if taken.contains(&base) { format!("{base}-{}", short_hash(&id)) } else { base };
         taken.insert(slug.clone());
         let module = by_node.get(&id);
         let src = node.get("source_file").map_or_else(String::new, text_of);

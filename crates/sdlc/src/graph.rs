@@ -353,7 +353,8 @@ impl<'a> Files<'a> {
 }
 
 /// Label propagation over the undirected, weighted file graph: files in sorted order, ties to the smallest label,
-/// so the same tree always gives the same communities. Communities are numbered by their first file.
+/// so the same tree always gives the same communities. Communities are numbered by their first file; `build` names each by
+/// that file, its lowest-sorted member path, so adding a file elsewhere never renames it.
 fn communities(files: &[String], edges: &BTreeMap<(usize, usize), usize>) -> Vec<usize> {
     let mut adj: Vec<BTreeMap<usize, usize>> = vec![BTreeMap::new(); files.len()];
     for (&(a, b), &w) in edges {
@@ -457,9 +458,10 @@ pub fn build(sources: &[(String, String)], commit: &str) -> Value {
         members.entry(community[i]).or_default().push(f);
     }
     let names: BTreeMap<usize, String> = members.iter().map(|(c, fs)| (*c, community_name(fs))).collect();
+    let ids: BTreeMap<usize, &String> = members.iter().filter_map(|(c, fs)| fs.iter().min().map(|f| (*c, *f))).collect();
     let mut nodes = vec![];
     for (fi, (path, f)) in parsed.iter().enumerate() {
-        let node = |id: &str, label: &str, line: usize| json!({"id": id, "label": label, "community": community[fi], "community_name": names[&community[fi]], "source_file": path, "source_location": format!("L{line}"), "_origin": "ast", "file_type": "code"});
+        let node = |id: &str, label: &str, line: usize| json!({"id": id, "label": label, "community": ids[&community[fi]], "community_name": names[&community[fi]], "source_file": path, "source_location": format!("L{line}"), "_origin": "ast", "file_type": "code"});
         let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         nodes.push(node(&file_id(path), &name, 1));
         nodes.extend(f.defs.iter().map(|d| node(&d.id, &d.label, d.line)));
