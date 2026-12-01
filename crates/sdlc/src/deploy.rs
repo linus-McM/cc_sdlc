@@ -185,19 +185,21 @@ pub fn record(ctx: &Ctx, feature: &Path, env: &str) -> Res {
     Ok(out)
 }
 
-/// `git diff --stat main...HEAD` for the OKF bundle, so reviewers see what the change taught the knowledge base.
+/// `git diff --stat <pack_base>...HEAD` for the OKF bundle (`[knowledge] pack_base`), so reviewers see what the change
+/// taught the knowledge base.
 pub fn knowledge_diff(ctx: &Ctx) -> Res<String> {
     if !knowledge::enabled(ctx)? {
         return Ok("knowledge layer off".into());
     }
     let bundle = project::s(&knowledge::cfg(ctx)?, &["bundle"]).to_owned();
-    let result = project::run_git(ctx, &["diff", "--stat", "main...HEAD", "--", &bundle]);
+    let base = testing::base(ctx)?;
+    let result = project::run_git(ctx, &["diff", "--stat", &format!("{base}...HEAD"), "--", &bundle]);
     if result.code != 0 {
         let why = result.stderr.trim().lines().last().unwrap_or("git diff failed").to_owned();
         return Ok(format!("diff unavailable: {why}"));
     }
     let stat = result.stdout.trim();
-    Ok(if stat.is_empty() { format!("no knowledge changes under {bundle} against main") } else { format!("```\n{stat}\n```") })
+    Ok(if stat.is_empty() { format!("no knowledge changes under {bundle} against {base}") } else { format!("```\n{stat}\n```") })
 }
 
 pub fn pr_body(ctx: &Ctx, feature: &Path) -> Res {

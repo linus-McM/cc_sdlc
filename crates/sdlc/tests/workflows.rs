@@ -289,7 +289,8 @@ fn skeptics_get_a_narrow_ground_without_the_pack() {
         assert!(!verify.is_empty() && verify.iter().all(|l| l.contains("${NARROW}") && !l.contains("${GROUND}")), "{name}: a skeptic re-reads the pack");
         let narrow = narrow_re.captures(&text).unwrap()[1].to_owned();
         assert!(!narrow.contains("PACK_NOTE") && !narrow.contains("GROUND"), "{name}");
-        assert!(text.contains("maxItems"), "{name}");
+        // the plan critic has no cap since 1.3: one skeptic per lens checks every issue in one call
+        assert!(name == "plan-critic" || text.contains("maxItems"), "{name}");
     }
 }
 
@@ -406,5 +407,45 @@ fn stages_pass_gortex_facts_to_their_workflows() {
         assert!(command.contains(&format!("sdlc knowledge facts {stage}")) && command.contains("`facts`"), "{stage}.md does not fetch and pass Gortex facts");
         let script = std::fs::read_to_string(plugin.join(format!("workflows/{name}.js"))).unwrap();
         assert!(script.contains("args.facts") && script.contains("FACTS_NOTE"), "{name}.js does not read args.facts");
+    }
+}
+
+/// The plan critic returns every issue a lens finds (no fixed cap) and one sampled skeptic per lens checks them all,
+/// instead of a skeptic per issue.
+#[test]
+fn plan_critic_has_no_issue_cap_and_one_skeptic_per_lens() {
+    let text = script("plan-critic");
+    assert!(!text.contains("maxItems: 6") && !text.contains("slice(0, 6)"), "the 6-issue cap is gone");
+    let verify: Vec<&str> = text.lines().filter(|l| l.contains("phase: 'Verify'")).collect();
+    assert_eq!(verify.len(), 1, "{verify:?}");
+    assert!(!verify[0].contains("issue, i") && verify[0].contains("verify:${lens.key}`"), "one skeptic per lens: {}", verify[0]);
+    assert!(!text.contains("found.issues.slice"), "a skeptic per issue");
+}
+
+/// review.js: the base comes from `args.base` (the entry verdict's `[knowledge] pack_base`), never a hardcoded `main`, and
+/// a requirement id such as `R1/R2` is two ids.
+#[test]
+fn review_takes_its_base_from_args_and_splits_requirement_ids() {
+    let text = script("review");
+    assert!(!text.contains("'main'"), "base is hardcoded");
+    let line = text.lines().find(|l| l.starts_with("const ids = ")).expect("a `const ids = ` requirement id parser");
+    let Ok(node) = which("node") else { return };
+    let out = std::process::Command::new(node)
+        .args(["-e", &format!("{line}\nconsole.log(JSON.stringify([ids('R1/R2'), ids('R3'), ids(4), ids('R10, R11'), ids('none')]))")])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(parsed, json!([["R1", "R2"], ["R3"], ["R4"], ["R10", "R11"], []]));
+}
+
+/// The stage commands carry the gate's contract, not the mechanics the verdicts now carry: each is under half its v1.2.0
+/// size (bytes of `git show 6c29a7f:plugin/commands/<stage>.md`).
+#[test]
+fn commands_are_under_half_their_v1_2_0_size() {
+    for (stage, v120) in [("plan", 5498), ("design", 5181), ("build", 8024), ("test", 7241), ("deploy", 5888), ("maintain", 5034)] {
+        let size = command(stage).len();
+        assert!(size * 2 < v120, "{stage}.md is {size} bytes, needs < {}", v120 / 2);
+        assert!(command(stage).contains("follow `next`") && command(stage).contains("`reason`"), "{stage}");
     }
 }
