@@ -189,7 +189,7 @@ pub fn admit(ctx: &Ctx, files: &[String], known: Option<&BTreeSet<String>>) -> (
 /// (path, seed|caller|callee|community): files `hops` `calls` links from a seed, plus each seed's community.
 pub fn expand(graph: &Value, seeds: &[String], hops: usize) -> Vec<(String, String)> {
     let mut files: Vec<(String, String)> = seeds.iter().map(|s| (s.clone(), "seed".into())).collect();
-    let has = |files: &[(String, String)], p: &str| files.iter().any(|(f, _)| f == p);
+    let mut have: BTreeSet<String> = seeds.iter().cloned().collect();
     let nodes = graph["nodes"].as_array().map_or(&[][..], Vec::as_slice);
     let mut node_file: BTreeMap<String, String> = BTreeMap::new();
     let mut by_file: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -225,7 +225,7 @@ pub fn expand(graph: &Value, seeds: &[String], hops: usize) -> Vec<(String, Stri
         frontier = BTreeSet::new();
         for (id, reason) in reached {
             if let Some(path) = node_file.get(&id) {
-                if !has(&files, path) {
+                if have.insert(path.clone()) {
                     files.push((path.clone(), reason.to_owned()));
                     frontier.insert(id);
                 }
@@ -240,7 +240,7 @@ pub fn expand(graph: &Value, seeds: &[String], hops: usize) -> Vec<(String, Stri
         .collect();
     for c in communities {
         for path in community_files.get(&c).into_iter().flatten() {
-            if !has(&files, path) {
+            if have.insert(path.clone()) {
                 files.push((path.clone(), "community".into()));
             }
         }
