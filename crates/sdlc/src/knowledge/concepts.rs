@@ -329,7 +329,10 @@ pub(super) fn first_sentence(text: &str) -> String {
 
 pub(super) fn lesson_concepts(ctx: &Ctx) -> Res<Vec<Concept>> {
     let path = project::home(ctx).join("lessons.md");
-    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(vec![]) };
+    if !path.exists() {
+        return Ok(vec![]);
+    }
+    let text = project::read_text(&path)?;
     let mut rows: Vec<(String, usize, String)> = vec![];
     let mut per_day: HashMap<String, usize> = HashMap::new();
     for c in LESSON_LINE.captures_iter(&text) {

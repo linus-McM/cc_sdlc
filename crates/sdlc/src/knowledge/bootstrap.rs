@@ -9,10 +9,6 @@ use crate::step::{Presence, Step, Stop};
 use crate::{docs, gortex, graph, packs};
 use serde_json::{Value, json};
 
-pub(super) fn graph_present(ctx: &Ctx, _: &Value) -> Step<Presence> {
-    Ok(if graph_path(ctx).exists() { Presence::Yes(None) } else { Presence::No })
-}
-
 pub(super) fn build_graph(ctx: &Ctx, conf: &Value) -> Step<String> {
     let out = graph::write(ctx, &ignore_list(conf))?;
     Ok(format!("{GRAPH_JSON} built at {}", out["commit"].as_str().unwrap_or("").chars().take(12).collect::<String>()))
@@ -97,7 +93,15 @@ pub(super) const STEPS: &[StepDef] = &[
         update: None,
         wiring: false,
     },
-    StepDef { name: "graph", present: graph_present, install: build_graph, done: StepState::Built, detail: GRAPH_JSON, update: None, wiring: false },
+    StepDef {
+        name: "graph",
+        present: |ctx, _| Ok(if graph_path(ctx).exists() { Presence::Yes(None) } else { Presence::No }),
+        install: build_graph,
+        done: StepState::Built,
+        detail: GRAPH_JSON,
+        update: None,
+        wiring: false,
+    },
     StepDef {
         name: "repomix",
         present: packs::repomix_present,
