@@ -18,13 +18,54 @@ fn config_defaults_merge_toml() {
     assert_eq!(conf["workflows"]["run"]["build"], true);
 }
 
+/// One line, Python's separators, and since verdicts are read by Claude rather than diffed, no ASCII escaping (files on
+/// disk keep `ensure_ascii`).
 #[test]
 fn verdict_is_one_json_line() {
-    let verdict = project::verdict(json!({"ok": true, "reason": "caf\u{e9} \u{1f600}", "n": [1, 2], "o": {}}));
-    assert_eq!(cli::render(&verdict), r#"{"ok": true, "reason": "caf\u00e9 \ud83d\ude00", "n": [1, 2], "o": {}}"#);
+    let verdict = project::verdict(json!({"ok": true, "reason": "caf\u{e9} \u{1f600} \u{2014}", "n": [1, 2], "o": {}}));
+    assert_eq!(cli::render(&verdict, false), "{\"ok\": true, \"reason\": \"caf\u{e9} \u{1f600} \u{2014}\", \"n\": [1, 2], \"o\": {}}");
+    assert_eq!(sdlc::pyjson::dumps(&json!("\u{2014}")), r#""\u2014""#, "files stay ensure_ascii");
     let repo = Repo::new();
-    let printed = cli::render(&cli::main(&["build", "sync"], &repo.ctx).unwrap());
+    let printed = cli::render(&cli::main(&["build", "sync"], &repo.ctx).unwrap(), false);
     assert!(!printed.contains('\n'), "{printed}");
+}
+
+/// A passing verdict drops what Claude does not need (command tails, plan sync's file lists); a failing one, or --verbose,
+/// keeps everything.
+#[test]
+fn passing_verdicts_print_compact() {
+    let full = project::verdict(json!({
+        "ok": true,
+        "tail": "300 lines",
+        "results": [{"name": "test", "exit": 0, "tail": "ok"}],
+        "sync": {"ok": true, "unplanned": [], "planned": ["a.py"]},
+        "commit": {"ok": false, "reason": "git commit failed", "tail": "hook output"},
+        "next": "x"
+    }));
+    let compact: serde_json::Value = serde_json::from_str(&cli::render(&full, false)).unwrap();
+    assert_eq!(
+        compact,
+        json!({"ok": true, "results": [{"name": "test", "exit": 0}], "sync": {"ok": true}, "commit": {"ok": false, "reason": "git commit failed", "tail": "hook output"}, "next": "x"})
+    );
+    let verbose: serde_json::Value = serde_json::from_str(&cli::render(&full, true)).unwrap();
+    assert_eq!(verbose, serde_json::Value::Object(full.clone()));
+    let mut failed = full.clone();
+    failed.insert("ok".into(), false.into());
+    let kept: serde_json::Value = serde_json::from_str(&cli::render(&failed, false)).unwrap();
+    assert_eq!(kept, serde_json::Value::Object(failed));
+    assert!(cli::parse(&["build", "sync", "--verbose"]).unwrap().verbose);
+}
+
+/// Text Claude reads says what a missing value is, not Python's None/True.
+#[test]
+fn messages_carry_no_python_literals() {
+    let mut repo = Repo::new();
+    repo.on("SDLC_DOCS");
+    repo.enable("docs", "enabled");
+    for argv in [&["workflows", "gate"][..], &["knowledge", "facts"], &["docs", "check"]] {
+        let reason = repo.run(argv)["reason"].as_str().unwrap_or("").to_owned();
+        assert!(!reason.contains("None") && reason.contains("no stage given"), "{argv:?}: {reason}");
+    }
 }
 
 #[test]
@@ -58,13 +99,18 @@ fn plan_new_creates_intent_from_template() {
     assert!(text.contains("Author: t. Status: draft."));
     assert!(repo.path(".sdlc.toml").exists());
     assert_eq!(out["knowledge"], json!({"ok": true, "skipped": "knowledge disabled"}));
-    assert_eq!(out["workflow"], json!({"name": "sdlc:intent-scout", "run": false, "reason": "workflows are off"}));
+    assert_eq!(
+        out["workflow"],
+        json!({"name": "sdlc:intent-scout", "run": false, "reason": "workflows are off", "args": {"slug": "claims-status-self-service", "base": "main"}})
+    );
 }
 
 #[test]
 fn plan_new_refuses_duplicate() {
     let repo = Repo::new();
     repo.run(&["plan", "new", "Dup"]);
+    // An untouched template is rewritten (WP3 G6); a filled intent.md is what a duplicate refuses.
+    repo.fill("sdlc/dup/intent.md", INTENT_BODY);
     let out = repo.run(&["plan", "new", "Dup"]);
     assert_eq!(out["ok"], false);
     assert_eq!(out["slug"], "dup");
@@ -104,7 +150,10 @@ fn plan_accept_requires_valid_intent_and_sets_status() {
     assert_eq!(out["next"], "/sdlc:design");
     assert_eq!(out["status"], "accepted");
     assert_eq!(out["pack"], json!({"ok": true, "skipped": "knowledge disabled"}));
-    assert_eq!(out["checkpoint"], json!({"ok": true, "committed": false, "skipped": "checkpoints disabled"}));
+    assert_eq!(
+        out["checkpoint"],
+        json!({"ok": true, "committed": false, "skipped": "checkpoints disabled", "next": "checkpoints are off: commit the stage's output by hand (git add sdlc/ .sdlc.toml, then git commit)"})
+    );
     assert_eq!(out["handover"], "sdlc/feat/HANDOVER.md");
     assert!(repo.read("sdlc/feat/intent.md").contains("Status: accepted"));
 }
@@ -171,7 +220,7 @@ fn build_check_traces_requirements_to_steps() {
     let out = repo.run(&["build", "accept"]);
     assert_eq!(out["approved"]["files"], 1);
     assert_eq!(out["approved"]["steps"], 1);
-    assert_eq!(out["next"], "/sdlc:test");
+    assert_eq!(out["next"], "sdlc build resume", "the approval leads into the build, not past it (WP3)");
     let approved: serde_json::Value = serde_json::from_str(&repo.read("sdlc/feat/approved.json")).unwrap();
     assert_eq!(approved["files"], json!(["a.py"]));
     assert_eq!(approved["steps"], json!({"1": "do it (R1, R2)"}));
@@ -243,11 +292,15 @@ fn every_python_command_is_dispatched() {
         &["build", "accept"],
         &["build", "red", "1"],
         &["build", "green", "1"],
+        &["build", "resume"],
         &["build", "sync"],
         &["build", "simplify"],
         &["build", "fix", "on"],
         &["test", "run"],
         &["test", "review"],
+        &["test", "merge", "code-review", "--from", "-"],
+        &["plan", "files", "add", "a.py", "b.py"],
+        &["build", "amend", "--step", "1", "--text", "x"],
         &["test", "evals"],
         &["deploy", "check", "dev"],
         &["deploy", "rehearse"],
@@ -276,11 +329,16 @@ fn every_python_command_is_dispatched() {
     assert_eq!(pairs.len(), sdlc::cli::COMMANDS.len());
     for argv in pairs {
         let ns = cli::parse(argv).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
-        assert!(cli::COMMANDS.iter().any(|(s, a, _)| *s == ns.stage && *a == ns.action.as_deref()), "{argv:?}");
+        assert!(cli::COMMANDS.iter().any(|c| c.stage == ns.stage && c.action == ns.action.as_deref()), "{argv:?}");
         assert!(cli::handled(&ns.stage, ns.action.as_deref()), "{argv:?} has no mechanic");
     }
     assert_eq!(cli::parse(&["maintain", "ingest", "m", "--value", "-1.5"]).unwrap().value, Some(-1.5));
     assert!(cli::parse(&["plan", "nope"]).is_err());
+    // Stray words are refused, not dropped: only `plan files` takes more than one positional.
+    for argv in [&["plan", "new", "My", "idea"][..], &["build", "red", "3", "extra", "words"]] {
+        assert!(cli::parse(argv).is_err(), "{argv:?}");
+    }
+    assert_eq!(cli::parse(&["plan", "files", "add", "a.rs", "b.rs"]).unwrap().more, ["a.rs", "b.rs"]);
     let _ = SPEC_BODY;
 }
 
@@ -288,10 +346,13 @@ fn every_python_command_is_dispatched() {
 fn status_next_ends_at_the_test_stage() {
     let repo = Repo::new();
     repo.accepted_plan();
-    assert_eq!(repo.run(&["status"])["next"], "/sdlc:test");
-    repo.write("sdlc/feat/test-report.json", "{\"passed\": true}");
+    // The build comes first while a plan step lacks its green (WP3); then the test stage.
+    assert_eq!(repo.run(&["status"])["next"], "/sdlc:build");
+    repo.tested();
     assert_eq!(repo.run(&["status"])["next"], "/sdlc:test");
     repo.write("sdlc/feat/review.md", REVIEW_OK);
+    assert_eq!(repo.run(&["status"])["next"], "/sdlc:test", "complete only once `test review` records the review");
+    assert_eq!(repo.run(&["test", "review"])["ok"], true);
     let out = repo.run(&["status"]);
     assert_eq!(out["next"], "complete");
     assert_eq!(out["optional"], "/sdlc:deploy");
@@ -305,6 +366,7 @@ fn status_next_ends_at_the_test_stage() {
 fn status_next_agrees_with_deploy_gate_on_failed_report() {
     let repo = Repo::new();
     repo.accepted_plan();
+    repo.cycle("1");
     repo.write("sdlc/feat/test-report.json", "{\"passed\": false}");
     repo.write("sdlc/feat/review.md", "# Review\n## Bugs\n- none\n## Security\n- none\n## Compliance\n- none\n");
     assert_eq!(repo.run(&["status"])["next"], "/sdlc:test");
@@ -314,20 +376,49 @@ fn status_next_agrees_with_deploy_gate_on_failed_report() {
 fn status_reports_corrupt_json_as_verdict_not_traceback() {
     let repo = Repo::new();
     repo.accepted_plan();
+    repo.cycle("1");
     repo.write("sdlc/feat/test-report.json", "{\"passed\": tr");
     let out = repo.run(&["status"]);
     assert_eq!(out["ok"], false);
     assert!(out["reason"].as_str().unwrap().starts_with("test-report.json is not valid JSON"), "{out}");
 }
 
-/// A timeout bounds the whole call, like Python's `subprocess.run(timeout=...)`: a process the tool started that keeps its
-/// stdout open (a browser behind `docs open`) never holds the verdict past the deadline.
+/// A process the tool started that keeps its stdout open (a server a rollback rehearsal leaves running, a daemon that
+/// inherits stdio) never holds the verdict past a short grace once the tool has exited, and the tool's own exit code stands.
 #[test]
-fn timeout_bounds_a_child_that_leaves_its_pipe_open() {
+fn a_child_that_leaves_its_pipe_open_keeps_its_exit_code() {
+    let repo = common::Repo::new();
+    let opts = sdlc::project::Opts { timeout: Some(std::time::Duration::from_secs(2)), ..Default::default() };
+    let start = std::time::Instant::now();
+    let out = sdlc::project::run_cmd(&repo.ctx, &["sh", "-c", "sleep 6 & echo ok"], opts);
+    assert!(start.elapsed() < std::time::Duration::from_millis(1900), "returned after {:?}", start.elapsed());
+    assert_eq!((out.code, out.stdout.as_str()), (0, "ok\n"), "{}", out.stderr);
+}
+
+/// A timeout bounds the whole call, like Python's `subprocess.run(timeout=...)`, and keeps what the child said.
+#[test]
+fn timeout_bounds_a_child_that_holds_its_pipe_open() {
     let repo = common::Repo::new();
     let opts = sdlc::project::Opts { timeout: Some(std::time::Duration::from_secs(1)), ..Default::default() };
     let start = std::time::Instant::now();
-    let out = sdlc::project::run_cmd(&repo.ctx, &["sh", "-c", "sleep 6 & echo started"], opts);
-    assert!(start.elapsed() < std::time::Duration::from_secs(4), "returned after {:?}", start.elapsed());
-    assert_eq!(out.code, 124, "{}", out.stderr);
+    let out = sdlc::project::run_cmd(&repo.ctx, &["sh", "-c", "echo started; sleep 6"], opts);
+    assert!(start.elapsed() < std::time::Duration::from_secs(3), "returned after {:?}", start.elapsed());
+    assert_eq!((out.code, out.stdout.as_str()), (124, "started\n"), "{}", out.stderr);
+}
+
+#[test]
+fn stage_table_lookups_are_errors_not_panics() {
+    use sdlc::stages::{self, Stage};
+    assert_eq!(stages::artifact("design").unwrap(), "spec.md");
+    assert!(stages::artifact("test").is_err());
+    assert!(stages::artifact("nope").is_err());
+    assert_eq!(stages::next_command("deploy").unwrap(), "/sdlc:maintain");
+    let last = stages::next_command("maintain").unwrap_err();
+    assert!(last.verdict["reason"].as_str().unwrap().contains("maintain"), "{:?}", last.verdict);
+    assert!(stages::next_command("nope").is_err());
+    assert_eq!(Stage::parse("build"), Some(Stage::Build));
+    assert_eq!(Stage::Build.next(), Some(Stage::Test));
+    assert_eq!(Stage::Plan.artifact(), Some("intent.md"));
+    assert_eq!(Stage::Design.prerequisite(), Some("intent.md"));
+    assert_eq!(Stage::Plan.prerequisite(), None);
 }

@@ -129,6 +129,9 @@ fn test_run_writes_report() {
     let out = repo.run(&["test", "run"]);
     assert_eq!(out["ok"], true, "{out}");
     assert_eq!(out["results"], json!([{"name": "test", "exit": 0}, {"name": "lint", "exit": 0}]));
+    // review.md comes from the review workflow's findings JSON, never from hand-written lines.
+    let next = out["next"].as_str().unwrap();
+    assert!(next.contains("sdlc test review --from -") && !next.contains("write sdlc/"), "{next}");
     let report = repo.json("sdlc/feat/test-report.json");
     assert_eq!(report["passed"], true);
     assert_eq!(report["cycles"], 1);
@@ -155,6 +158,7 @@ fn test_run_failure_reported_not_hidden() {
 fn test_review_validates_findings_file() {
     let repo = Repo::new();
     repo.accepted_plan();
+    repo.tested();
     assert_eq!(repo.run(&["test", "review"])["reason"], "review.md missing; run the review passes from REVIEW.md and write the findings");
     let review = "sdlc/feat/review.md";
     repo.write(
@@ -188,6 +192,7 @@ fn test_review_validates_findings_file() {
 fn review_needs_a_verdict_on_every_requirement() {
     let repo = Repo::new();
     repo.accepted_plan();
+    repo.tested();
     let review = "sdlc/feat/review.md";
     repo.write(review, "# Review\n\n## Bugs\n- none\n\n## Security\n- none\n\n## Compliance\n- none\n");
     let out = repo.run(&["test", "review"]);
@@ -251,7 +256,9 @@ fn test_run_refuses_planned_files_the_build_never_changed() {
 }
 
 #[test]
-fn deviations_from_the_approved_plan_are_reported_not_refused() {
+/// Since the approval pins artifact hashes (G1), a plan.md changed after `build accept` is refused until the user approves it
+/// again; re-accepting refreshes the pinned files and steps, so no deviation is left to report.
+fn plan_changes_after_approval_are_refused_until_approved_again() {
     let repo = Repo::new();
     repo.accepted_plan();
     let approved = repo.json("sdlc/feat/approved.json");
@@ -267,9 +274,8 @@ fn deviations_from_the_approved_plan_are_reported_not_refused() {
     );
     repo.write("src/extra.py", "x\n");
     let out = repo.run(&["test", "run"]);
-    assert_eq!(out["ok"], true);
-    assert_eq!(out["deviations"], json!({"files_added": ["src/extra.py"], "files_removed": ["tests/test_feat.py"], "steps_changed": ["1"]}));
-    assert_eq!(repo.json("sdlc/feat/test-report.json")["deviations"], out["deviations"]);
+    assert_eq!(out["ok"], false);
+    assert!(out["reason"].as_str().unwrap().starts_with("plan.md changed after `build accept`"), "{out}");
     repo.commit_files("x", &[]);
     assert_eq!(repo.run(&["build", "accept"])["ok"], true);
     assert!(repo.run(&["test", "run"]).get("deviations").is_none());
@@ -328,7 +334,7 @@ fn green_runs_plan_sync_and_reports_unplanned_files() {
     assert_eq!(out["sync"]["ok"], false);
     assert_eq!(out["sync"]["unplanned"], json!(["rogue.py"]));
     assert!(out.get("commit").is_none());
-    assert!(out["next"].as_str().unwrap().contains("plan.md"));
+    assert!(out["next"].as_str().unwrap().contains("sdlc plan files add"));
 }
 
 #[test]
@@ -339,7 +345,10 @@ fn green_with_checkpoints_off_skips_the_step_commit() {
     repo.run(&["build", "red", "1"]);
     repo.write("src/feat.py", "x\n");
     let out = repo.run(&["build", "green", "1"]);
-    assert_eq!(out["commit"], json!({"ok": true, "committed": false, "skipped": "step commits disabled"}));
+    assert_eq!(
+        out["commit"],
+        json!({"ok": true, "committed": false, "skipped": "step commits disabled", "next": "step commits are off: commit the step by hand"})
+    );
 }
 
 #[test]
@@ -397,6 +406,9 @@ fn review_waits_for_the_builtin_review_record() {
     let mut repo = Repo::new();
     repo.on("SDLC_BUILTIN_REVIEW");
     repo.accepted_plan();
+    let defaults = repo.read(".sdlc.toml");
+    repo.tested();
+    repo.write(".sdlc.toml", &defaults.replace("pytest -q", "exit 0"));
     let review = "sdlc/feat/review.md";
     repo.write(review, &REVIEW_OK.replace("## Security\n- none", "## Security\n- Important: PII in log (src/feat.py:3)"));
     let out = repo.run(&["test", "review"]);
@@ -425,25 +437,68 @@ fn review_waits_for_the_builtin_review_record() {
 fn builtin_review_default_config() {
     let repo = Repo::new();
     repo.run(&["plan", "new", "Feat"]);
-    assert!(
-        repo.read(".sdlc.toml").contains("[test]\nbuiltin_review = [\"code-review\", \"security-review\", \"gortex-pr-review\"]"),
-        "{}",
-        repo.read(".sdlc.toml")
-    );
+    assert!(repo.read(".sdlc.toml").contains("[test]\nbuiltin_review = [\"code-review\", \"security-review\"]"), "{}", repo.read(".sdlc.toml"));
 }
 
-/// The Gortex review is part of the gate only while Gortex is on; off (here SDLC_GORTEX=off), the two Claude Code reviews suffice.
+/// The Gortex review is advisory: not in the default list, and when a project opts in, it counts only while Gortex is on and
+/// may be recorded as skipped.
 #[test]
-fn gortex_review_is_required_only_while_gortex_is_on() {
+fn gortex_review_is_opt_in_and_required_only_while_gortex_is_on() {
     let mut repo = Repo::new();
     repo.on("SDLC_BUILTIN_REVIEW");
     repo.accepted_plan();
+    repo.tested();
     let review = "sdlc/feat/review.md";
     repo.write(review, &format!("{REVIEW_OK}\n## Built-in review\n- /code-review high: none\n- /security-review: none\n"));
     assert_eq!(repo.run(&["test", "review"])["ok"], true, "gortex off: not asked for");
+    // Gortex is opt-in since 1.3: the env switch alone leaves `[gortex] enabled = false`.
     repo.on("SDLC_GORTEX");
+    repo.enable("gortex", "enabled");
+    assert_eq!(repo.run(&["test", "review"])["ok"], true, "gortex on, default list: still not asked for");
+    repo.toml_config(&[("test", &[("builtin_review", json!(["code-review", "security-review", "gortex-pr-review"]))])]);
     let out = repo.run(&["test", "review"]);
     assert_eq!((out["ok"].clone(), out["missing"].clone()), (json!(false), json!(["/gortex-pr-review"])), "{out}");
     repo.write(review, &(repo.read(review) + "- /gortex-pr-review: skipped, gortex.ready was false\n"));
     assert_eq!(repo.run(&["test", "review"])["ok"], true);
+}
+
+/// /code-review and /security-review can always run (`test run` makes origin/HEAD resolve), so `skipped` does not record them.
+#[test]
+fn a_skipped_claude_code_review_does_not_count() {
+    let mut repo = Repo::new();
+    repo.on("SDLC_BUILTIN_REVIEW");
+    repo.accepted_plan();
+    repo.tested();
+    let review = "sdlc/feat/review.md";
+    repo.write(
+        review,
+        &format!("{REVIEW_OK}\n## Built-in review\n- /code-review high: none\n- /security-review: skipped, ambiguous argument 'origin/HEAD...'\n"),
+    );
+    let out = repo.run(&["test", "review"]);
+    assert_eq!((out["ok"].clone(), out["missing"].clone()), (json!(false), json!(["/security-review"])), "{out}");
+    assert!(out["reason"].as_str().unwrap().contains("`skipped` counts only for /gortex-pr-review"), "{out}");
+    repo.write(review, &format!("{REVIEW_OK}\n## Built-in review\n- /code-review: skipped\n- /security-review: none\n"));
+    assert_eq!(repo.run(&["test", "review"])["missing"], json!(["/code-review"]));
+    // Only `none` or `<n> findings` records a run, wherever a `skipped` sits on the line.
+    for line in ["- /code-review (skipped: no origin/HEAD)", "- /code-review skipped", "- /code-review: not run, ambiguous argument"] {
+        repo.write(review, &format!("{REVIEW_OK}\n## Built-in review\n{line}\n- /security-review: none\n"));
+        assert_eq!(repo.run(&["test", "review"])["missing"], json!(["/code-review"]), "{line}");
+    }
+    // Hand-written lines from before `test merge` still record a run.
+    for line in ["- /code-review: 0 issues", "- /code-review: clean", "- /code-review: no issues found"] {
+        repo.write(review, &format!("{REVIEW_OK}\n## Built-in review\n{line}\n- /security-review: none\n"));
+        assert_eq!(repo.run(&["test", "review"])["ok"], true, "{line}");
+    }
+}
+
+#[test]
+/// The `test run` gate reads and parses plan.md once and hands that one `Plan` to the step, file and deviation checks.
+fn test_run_parses_plan_md_once() {
+    let repo = Repo::new();
+    repo.accepted_plan();
+    repo.cycle("1");
+    repo.build_out();
+    sdlc::build::take_plan_reads();
+    assert_eq!(repo.run(&["test", "run"])["ok"], true);
+    assert_eq!(sdlc::build::take_plan_reads(), 1);
 }

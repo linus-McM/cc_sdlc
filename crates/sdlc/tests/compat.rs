@@ -59,6 +59,7 @@ fn python_verdict(argv: &str) -> Value {
 #[test]
 fn legacy_tree_reads_without_migration() {
     let repo = legacy_repo();
+    // A feature finished before hash pinning and head recording stays finished: status reads as it did.
     assert_eq!(repo.run(&["status"]), python_verdict("status"), "status over Python-era intent, spec, plan, test-report and review");
     let watch = repo.run(&["maintain", "watch", "latency"]);
     let python = python_verdict("maintain watch latency");
@@ -70,7 +71,14 @@ fn legacy_tree_reads_without_migration() {
     assert!(tdd.is_empty(), "the Python tdd.jsonl and approved.json record step 1's cycle: {tdd:?}");
     let root = repo.root.to_string_lossy().into_owned();
     let pr = serde_json::to_string(&repo.run(&["deploy", "pr"])).unwrap().replace(&root, "<ROOT>");
-    assert_eq!(serde_json::from_str::<Value>(&pr).unwrap(), python_verdict("deploy pr"), "deploy pr over the Python test-report, review and approved.json");
+    let mut pr: Value = serde_json::from_str(&pr).unwrap();
+    // The Python-era .sdlc.toml still sets a key 1.0.0 removed: since config warnings, the stage entry names it.
+    let warnings = pr.as_object_mut().unwrap().remove("config_warnings");
+    assert_eq!(warnings, Some(serde_json::json!(["[knowledge] artifact_skew_seconds was removed in 1.0.0 (sdlc builds its own graph); delete it"])));
+    // Since entry verdicts pass the workflow its args, `workflow` carries them; the Python runtime had none.
+    let args = pr["workflow"].as_object_mut().unwrap().remove("args");
+    assert_eq!(args, Some(serde_json::json!({"slug": "feat", "base": "main"})));
+    assert_eq!(pr, python_verdict("deploy pr"), "deploy pr over the Python test-report, review and approved.json");
     let state = repo.json("sdlc/knowledge/.state.json");
     assert!(state.get("graph_commit").is_some() && state.get("updates").is_some(), "{state}");
 }
@@ -113,11 +121,15 @@ fn git(args: &[&str]) -> String {
 }
 
 /// Hits that are not a call: the old graph directory the graph module retires, the recorded Python baseline, the code
-/// graph's support for parsing a project's Python sources, and the skill override that keeps Claude from choosing Graphify.
+/// graph's support for parsing a project's Python sources, the skill override that keeps Claude from choosing Graphify,
+/// and the pre-bash hook naming interpreters it cannot follow.
 fn allowed(line: &str) -> bool {
     let word = regex::Regex::new(r"\b(uv|uvx|python3?|graphify|bandit)\b").unwrap();
     let stripped = line.replace("graphify-out", "").replace("bench-python", "").replace("tree-sitter-python", "");
-    !word.is_match(&stripped) || line.starts_with("crates/sdlc/src/graph.rs:") || line.contains("\"user-invocable-only\"")
+    !word.is_match(&stripped)
+        || line.starts_with("crates/sdlc/src/graph.rs:")
+        || line.starts_with("crates/sdlc/src/hooks/bash.rs:")
+        || line.contains("\"user-invocable-only\"")
 }
 
 #[test]
@@ -198,4 +210,13 @@ fn docs_name_builtin_review() {
     for needle in ["builtin_review", "SDLC_BUILTIN_REVIEW", "already released"] {
         assert!(entry.contains(needle), "the 1.0.0 entry names {needle}");
     }
+}
+
+#[test]
+fn a_feature_finished_before_the_gates_gets_no_plan_note_but_must_re_verify_to_deploy() {
+    let repo = legacy_repo();
+    let edit = serde_json::json!({"tool_name": "Edit", "tool_input": {"file_path": repo.path("rogue.py")}});
+    assert!(sdlc::hooks::post_edit(&edit, &repo.ctx).unwrap().is_none(), "no plan note for a finished legacy feature");
+    let out = repo.run(&["deploy", "check", "dev"]);
+    assert_ne!(out["ok"], true, "deploying still needs `build accept`, `test run` and `test review` again: {out}");
 }

@@ -16,6 +16,7 @@ fn tested() -> Repo {
     repo.build_out();
     assert_eq!(repo.run(&["test", "run"])["ok"], true);
     repo.write("sdlc/feat/review.md", REVIEW_OK);
+    assert_eq!(repo.run(&["test", "review"])["ok"], true);
     repo
 }
 
@@ -187,24 +188,25 @@ fn deploy_and_maintain_are_boundaries() {
     let mut repo = Repo::new();
     repo.on("SDLC_CHECKPOINT");
     repo.accepted_plan();
-    repo.fill("sdlc/feat/plan.md", &[("Proof", "done")]);
-    repo.write("sdlc/feat/test-report.json", "{\"ok\": true, \"passed\": [\"test\"]}");
+    repo.tested();
     repo.write("sdlc/feat/review.md", REVIEW_OK);
+    assert_eq!(repo.run(&["test", "review"])["ok"], true);
+    repo.write("sdlc/feat/notes.md", "n\n");
     assert_eq!(repo.run(&["deploy", "record", "dev"])["ok"], true);
     let subject = |r: &Repo| r.git(&["log", "-1", "--format=%s"]);
-    assert_eq!(subject(&repo), "deploy(feat): record dev — deploy.json (+4 files)");
+    assert_eq!(subject(&repo), "deploy(feat): record dev — deploy.json (+2 files)");
     let out = repo.run(&["maintain", "lesson", "cache bug"]);
     assert!(out.get("handover").is_none());
     assert_eq!(subject(&repo), "maintain: lesson — lessons.md");
 }
 
 #[test]
-fn templates_and_config_carry_knowledge_bands_and_evals() {
+fn templates_and_config_carry_evals_and_no_knowledge_bands() {
     let plugin = common::plugin_dir();
     let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap();
     let bands: toml::Table = read(&plugin.join("templates/bands.toml")).parse().unwrap();
-    assert_eq!(bands["metrics"]["knowledge_stale"]["bad"].as_str(), Some("high"));
-    assert_eq!(bands["metrics"]["knowledge_behind"]["bad"].as_str(), Some("high"));
+    let metrics = bands["metrics"].as_table().unwrap();
+    assert!(metrics.keys().all(|k| !k.starts_with("knowledge_")), "knowledge readings live in .sdlc/, which maintain never reads: {metrics:?}");
     let evals: Value = serde_json::from_str(&read(&plugin.join("templates/evals/knowledge-questions.json"))).unwrap();
     assert_eq!(evals["questions"].as_array().unwrap().len(), 5);
     let repo = plugin.parent().unwrap();
@@ -221,4 +223,14 @@ fn templates_and_config_carry_knowledge_bands_and_evals() {
         market["plugins"][0]["source"],
         json!({"source": "git-subdir", "url": "https://github.com/linus-McM/cc_sdlc.git", "path": "plugin", "ref": "main"})
     );
+}
+
+/// The rehearsal's `git worktree add` is a full checkout that runs the project's checkout hooks: a long call (300 s).
+#[test]
+fn deploy_rehearse_checkout_gets_the_long_timeout() {
+    let repo = tested();
+    repo.write(".git/hooks/post-checkout", "#!/bin/sh\necho \"${SDLC_CALL_TIMEOUT:-none}\" > \"$(git rev-parse --git-common-dir)/hook.timeout\"\n");
+    std::process::Command::new("chmod").args(["755", repo.path(".git/hooks/post-checkout").to_str().unwrap()]).status().unwrap();
+    assert_eq!(repo.run(&["deploy", "rehearse"])["ok"], true);
+    assert_eq!(repo.read(".git/hook.timeout").trim(), "300");
 }

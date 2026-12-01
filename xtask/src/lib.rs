@@ -1,4 +1,4 @@
-//! Dev and CI tasks: `bench-hooks` times each hook event of a binary on a fixture repo, `parity` walks two binaries through
+//! Dev and CI tasks: `bench-hooks` times each hook event of a binary on a fixture repo, bare and through the hooks.json line, `parity` walks two binaries through
 //! every stage and diffs their verdicts, `bump` and `gen-launcher` keep the version and the launcher line in step.
 
 use serde_json::{Value, json};
@@ -9,11 +9,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-/// The timed events: the four tool-use hooks and the post-commit knowledge refresh.
-pub const EVENTS: &[&str] = &["pre-edit", "pre-bash", "post-edit", "post-bash", "post-commit"];
+/// The timed events, from `sdlc::hooks::EVENTS`: the four tool-use hooks and post-commit (a no-op since 1.3, kept for
+/// installs whose git hook still calls it); session start is not timed.
+pub static EVENTS: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| sdlc::hooks::EVENTS.iter().copied().filter(|e| *e != "session-start").collect());
 
 pub fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask sits in the workspace root").to_path_buf()
+}
+
+/// The release `sdlc` binary cargo builds for `root`: under `CARGO_TARGET_DIR` when it is set (relative to `root`),
+/// else `root/target`.
+pub fn release_bin(root: &Path) -> PathBuf {
+    let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), |dir| root.join(dir));
+    target.join("release/sdlc")
 }
 
 fn run(dir: &Path, argv: &[&str]) -> io::Result<String> {
@@ -89,6 +98,16 @@ pub fn payload(root: &Path, event: &str) -> Value {
     }
 }
 
+/// The tool-use events hooks.json starts through the launcher line (post-commit is a git hook, not a hooks.json entry).
+pub static LINE_EVENTS: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| EVENTS.iter().copied().filter(|e| *e != "post-commit").collect());
+
+/// The median the hooks.json pre-edit line should stay under, in milliseconds, net of [`SH_FLOOR`].
+pub const LINE_TARGET_MS: f64 = 4.0;
+
+/// The report key for `sh -c 'exec true'`: what any hooks.json line costs before it runs anything (about 4 ms where
+/// `sh` is bash, as on macOS).
+pub const SH_FLOOR: &str = "sh-floor";
+
 /// How each event is started.
 #[derive(Debug, Clone)]
 pub enum Runner {
@@ -96,26 +115,66 @@ pub enum Runner {
     Bin(PathBuf),
     /// A shell line with `{event}` substituted (tests).
     Shell(String),
+    /// The hooks.json command line (`sdlc::launcher::hook`) with CLAUDE_PLUGIN_ROOT at `plugin`, whose bin/sdlc is the
+    /// binary under test; reported as `line:<event>`. With `verify`, the old tool-use line that installs or verifies the
+    /// binary first (`sdlc::launcher::verifying_hook`), reported as `verify-line:<event>`.
+    Line { plugin: PathBuf, verify: bool },
 }
 
 impl Runner {
-    fn line(&self, event: &str) -> io::Result<String> {
+    /// A line runner for `bin`: a plugin dir under `scratch` whose bin/sdlc links to it.
+    pub fn line(bin: &Path, scratch: &Path) -> io::Result<Self> {
+        Self::plugin(bin, scratch, false)
+    }
+
+    /// A runner for the old install-or-verify tool-use line, against the same kind of plugin dir as [`Runner::line`].
+    pub fn verifying_line(bin: &Path, scratch: &Path) -> io::Result<Self> {
+        Self::plugin(bin, scratch, true)
+    }
+
+    fn plugin(bin: &Path, scratch: &Path, verify: bool) -> io::Result<Self> {
+        let plugin = scratch.join("line-plugin");
+        fs::create_dir_all(plugin.join("bin"))?;
+        let link = plugin.join("bin/sdlc");
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(fs::canonicalize(bin)?, &link)?;
+        Ok(Runner::Line { plugin, verify })
+    }
+
+    fn command(&self, event: &str) -> String {
         match self {
-            Runner::Shell(line) => Ok(line.replace("{event}", event)),
-            Runner::Bin(bin) => Ok(format!("'{}' hook {event}", bin.display())),
+            Runner::Shell(line) => line.replace("{event}", event),
+            Runner::Bin(bin) => format!("'{}' hook {event}", bin.display()),
+            Runner::Line { verify: false, .. } => sdlc::launcher::hook(env!("CARGO_PKG_VERSION"), event),
+            Runner::Line { verify: true, .. } => sdlc::launcher::verifying_hook(env!("CARGO_PKG_VERSION"), event),
+        }
+    }
+
+    fn plugin_root(&self) -> PathBuf {
+        match self {
+            Runner::Line { plugin, .. } => plugin.clone(),
+            _ => repo_root().join("plugin"),
+        }
+    }
+
+    fn key(&self, event: &str) -> String {
+        match self {
+            Runner::Line { verify: false, .. } => format!("line:{event}"),
+            Runner::Line { verify: true, .. } => format!("verify-line:{event}"),
+            _ => event.to_owned(),
         }
     }
 }
 
 /// Wall time of one run in milliseconds; the event must exit 0.
 fn time_once(runner: &Runner, root: &Path, event: &str) -> io::Result<f64> {
-    let line = runner.line(event)?;
+    let line = runner.command(event);
     let input = payload(root, event).to_string();
     let start = Instant::now();
     let mut child = Command::new("sh")
         .args(["-c", &line])
         .current_dir(root)
-        .env("CLAUDE_PLUGIN_ROOT", repo_root().join("plugin"))
+        .env("CLAUDE_PLUGIN_ROOT", runner.plugin_root())
         .env("CLAUDE_PROJECT_DIR", root)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -155,6 +214,26 @@ impl Report {
         let medians = v["median_ms"].as_object()?.iter().map(|(k, v)| Some((k.clone(), v.as_f64()?))).collect::<Option<_>>()?;
         Some(Self { runs: v["runs"].as_u64()? as usize, medians })
     }
+
+    /// Add `other`'s medians (e.g. the `line:` ones) to this report.
+    pub fn merge(&mut self, other: &Report) {
+        self.medians.extend(other.medians.iter().map(|(k, v)| (k.clone(), *v)));
+    }
+}
+
+/// `line:pre-edit` when its median, less the shell's own start-up ([`SH_FLOOR`], when measured), is at or over
+/// [`LINE_TARGET_MS`].
+pub fn over_target(report: &Report) -> Option<String> {
+    let floor = report.medians.get(SH_FLOOR).copied().unwrap_or(0.0);
+    let ms = *report.medians.get("line:pre-edit")?;
+    (ms - floor >= LINE_TARGET_MS).then(|| format!("line:pre-edit: {ms:.1} ms ({:.1} ms over the sh floor), target < {LINE_TARGET_MS:.1} ms", ms - floor))
+}
+
+/// What the spawn-free pre-edit line saves against the old install-or-verify line, when both were timed.
+pub fn saving(report: &Report) -> Option<String> {
+    let new = *report.medians.get("line:pre-edit")?;
+    let old = *report.medians.get("verify-line:pre-edit")?;
+    Some(format!("line:pre-edit {new:.1} ms against verify-line:pre-edit {old:.1} ms: {:.1} ms saved per tool call", old - new))
 }
 
 pub fn bench(runner: &Runner, runs: usize, events: &[&str], scratch: &Path) -> io::Result<Report> {
@@ -169,7 +248,7 @@ pub fn bench(runner: &Runner, runs: usize, events: &[&str], scratch: &Path) -> i
             }
             samples.push(time_once(runner, &root, event)?);
         }
-        medians.insert((*event).to_owned(), median(&mut samples));
+        medians.insert(runner.key(event), median(&mut samples));
     }
     Ok(Report { runs, medians })
 }
@@ -181,6 +260,14 @@ pub fn slower(baseline: &Report, current: &Report) -> Vec<String> {
         .iter()
         .filter_map(|(event, now)| baseline.medians.get(event).filter(|base| now > base).map(|base| format!("{event}: {now:.1} ms > {base:.1} ms")))
         .collect()
+}
+
+/// Why the bench fails, each line labeled with its kind: events slower than `baseline` (when given), then a
+/// [`over_target`] miss.
+pub fn failures(baseline: Option<&Report>, current: &Report) -> Vec<String> {
+    let mut out: Vec<String> = baseline.map(|b| slower(b, current)).unwrap_or_default().into_iter().map(|l| format!("slower than the baseline: {l}")).collect();
+    out.extend(over_target(current).map(|l| format!("over the target: {l}")));
+    out
 }
 
 pub fn table(baseline: Option<&Report>, current: &Report) -> String {
@@ -372,337 +459,19 @@ pub mod parity {
 /// `xtask bump --part patch|minor|major [--labels a,b] [--base <version> | --base-ref <git ref>] [--root <dir>]`: with a base (the version on
 /// the target branch), set head to the part bump of base unless head is already at or past it, so a release label added
 /// after an earlier bump raises it and removing one never lowers it; exit 1 when head is behind.
-pub mod bump {
-    use regex::Regex;
-    use std::path::{Path, PathBuf};
-
-    pub const PARTS: &[&str] = &["major", "minor", "patch"];
-
-    fn parse(version: &str) -> Result<(u64, u64, u64), String> {
-        let nums: Vec<&str> = version.split('.').collect();
-        let bad = || format!("not a MAJOR.MINOR.PATCH version: '{version}'");
-        if nums.len() != 3 || !nums.iter().all(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
-            return Err(bad());
-        }
-        let n = |i: usize| nums[i].parse::<u64>().map_err(|_| bad());
-        Ok((n(0)?, n(1)?, n(2)?))
-    }
-
-    pub fn bump(version: &str, part: &str) -> Result<String, String> {
-        let (major, minor, patch) = parse(version)?;
-        Ok(match part {
-            "major" => format!("{}.0.0", major + 1),
-            "minor" => format!("{major}.{}.0", minor + 1),
-            _ => format!("{major}.{minor}.{}", patch + 1),
-        })
-    }
-
-    fn version_in(json: &str) -> Option<String> {
-        Regex::new(r#""version"\s*:\s*"([^"]+)""#).ok()?.captures(json).map(|c| c[1].to_owned())
-    }
-
-    pub fn current(root: &Path) -> Result<String, String> {
-        let path = root.join("plugin/.claude-plugin/plugin.json");
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        version_in(&text).ok_or_else(|| format!("{} has no version", path.display()))
-    }
-
-    fn rewrite(path: &Path, pattern: &str, version: &str, all: bool) -> Result<(), String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let re = Regex::new(pattern).map_err(|e| e.to_string())?;
-        let limit = if all { 0 } else { 1 };
-        let out = re.replacen(&text, limit, |c: &regex::Captures| format!("{}{version}{}", &c[1], &c[3]));
-        std::fs::write(path, out.as_ref()).map_err(|e| format!("{}: {e}", path.display()))
-    }
-
-    /// Set `version` in plugin.json, marketplace.json, the workspace Cargo.toml and the workspace packages in Cargo.lock,
-    /// keeping each file's formatting; Cargo.lock is edited in place so the bump needs no resolve.
-    pub fn write(root: &Path, version: &str) -> Result<Vec<PathBuf>, String> {
-        let json = r#"("version"\s*:\s*")([^"]+)(")"#;
-        let files = [
-            (root.join("plugin/.claude-plugin/plugin.json"), json, false),
-            (root.join(".claude-plugin/marketplace.json"), json, true),
-            (root.join("Cargo.toml"), r#"(\[workspace\.package\]\nversion\s*=\s*")([^"]+)(")"#, false),
-            (root.join("Cargo.lock"), r#"(name = "(?:sdlc|xtask)"\nversion = ")([^"]+)(")"#, true),
-        ];
-        for (path, pattern, all) in &files {
-            rewrite(path, pattern, version, *all)?;
-        }
-        Ok(files.into_iter().map(|(p, _, _)| p).collect())
-    }
-
-    pub fn part_from_labels(labels: &[&str]) -> &'static str {
-        PARTS.iter().copied().find(|part| labels.contains(&format!("release:{part}").as_str())).unwrap_or("patch")
-    }
-
-    fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
-        args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
-    }
-
-    fn base_from_ref(root: &Path, reference: &str) -> Result<String, String> {
-        let out = std::process::Command::new("git")
-            .args(["show", &format!("{reference}:plugin/.claude-plugin/plugin.json")])
-            .current_dir(root)
-            .output()
-            .map_err(|e| e.to_string())?;
-        version_in(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| format!("no plugin.json version at {reference}"))
-    }
-
-    /// The exit code and what was printed.
-    pub fn main(args: &[String]) -> (i32, String) {
-        let root = flag(args, "--root").map_or_else(super::repo_root, PathBuf::from);
-        let labels: Vec<&str> = flag(args, "--labels").map(|l| l.split(',').collect()).unwrap_or_default();
-        let part = flag(args, "--part").unwrap_or_else(|| part_from_labels(&labels));
-        let run = || -> Result<(i32, String), String> {
-            let head = current(&root)?;
-            let base = match (flag(args, "--base"), flag(args, "--base-ref")) {
-                (Some(v), _) => Some(v.to_owned()),
-                (None, Some(r)) => Some(base_from_ref(&root, r)?),
-                _ => None,
-            };
-            let new = bump(base.as_deref().unwrap_or(&head), part)?;
-            if let Some(base) = &base {
-                let at = parse(&head)?;
-                if at < parse(base)? {
-                    return Ok((1, format!("version behind base: {head} < {base}; rebase or merge the target branch first\n")));
-                }
-                if at >= parse(&new)? {
-                    return Ok((0, format!("version already at or past the {part} bump of {base}: {head} >= {new}; nothing to do\n")));
-                }
-            }
-            let lines: Vec<String> =
-                write(&root, &new)?.iter().map(|p| format!("{}: {head} -> {new}\n", p.strip_prefix(&root).unwrap_or(p).display())).collect();
-            Ok((0, lines.concat()))
-        };
-        run().unwrap_or_else(|e| (1, format!("{e}\n")))
-    }
-}
+pub mod bump;
 
 /// Write the launcher lines for the plugin's version: every hooks.json command and the `Run every sdlc call` sentence of each
 /// stage command. Run after every version bump, so the line, plugin.json and the release assets agree.
-pub mod launcher {
-    use regex::Regex;
-    use serde_json::{Value, json};
-    use std::path::{Path, PathBuf};
-
-    const HOOKS: &[(&str, Option<&str>, &str, u64)] = &[
-        ("SessionStart", None, "session-start", 60),
-        ("PreToolUse", Some("Edit|Write|MultiEdit"), "pre-edit", 10),
-        ("PreToolUse", Some("Bash"), "pre-bash", 10),
-        ("PostToolUse", Some("Edit|Write|MultiEdit"), "post-edit", 10),
-        ("PostToolUse", Some("Bash"), "post-bash", 10),
-    ];
-    const BINARY: &str = r#""${CLAUDE_PLUGIN_ROOT}/bin/sdlc""#;
-
-    pub fn hooks_json(version: &str) -> Value {
-        let mut out = serde_json::Map::new();
-        for (kind, matcher, event, timeout) in HOOKS {
-            let hook = json!([{"type": "command", "command": sdlc::launcher::hook(version, event), "timeout": timeout}]);
-            let entry = match matcher {
-                Some(m) => json!({"matcher": m, "hooks": hook}),
-                None => json!({"hooks": hook}),
-            };
-            out.entry((*kind).to_owned()).or_insert_with(|| json!([])).as_array_mut().expect("an array").push(entry);
-        }
-        json!({"hooks": out})
-    }
-
-    /// The sentence each stage command opens with.
-    pub fn run_sentence(version: &str) -> String {
-        format!(
-            "Run every `sdlc` call as `{BINARY} ...` from the project root (the SessionStart hook installs that binary; when it is missing, run `{} --version` once: it downloads this host's release binary, checks it against `bin/SHA256SUMS` and prints one refusal verdict when it cannot).",
-            sdlc::launcher::command(version)
-        )
-    }
-
-    pub fn write(root: &Path) -> Result<Vec<PathBuf>, String> {
-        let version = super::bump::current(root)?;
-        let hooks = root.join("plugin/hooks/hooks.json");
-        std::fs::write(&hooks, format!("{:#}\n", hooks_json(&version))).map_err(|e| e.to_string())?;
-        let mut written = vec![hooks];
-        let sentence = Regex::new(r"Run every `sdlc` call as `[^\n]*? from the project root(?: \(the SessionStart hook installs that binary;[^\n]*?\))?\.")
-            .expect("valid");
-        let commands = root.join("plugin/commands");
-        let mut files: Vec<PathBuf> =
-            std::fs::read_dir(&commands).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "md")).collect();
-        files.sort();
-        let new = run_sentence(&version);
-        for path in files {
-            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            let out = sentence.replace(&text, regex::NoExpand(&new));
-            std::fs::write(&path, out.as_ref()).map_err(|e| e.to_string())?;
-            written.push(path);
-        }
-        Ok(written)
-    }
-}
+pub mod launcher;
 
 /// `xtask gortex-pin [<version>] [--check]`: plugin/bin/GORTEX_SHA256SUMS, the Gortex release the plugin installs, from that
 /// release's checksums.txt. The checksums file's cosign signature is verified whenever `cosign` is on PATH (CI installs it).
 /// `--check` refetches the pinned version and fails when the committed file differs.
-pub mod gortex_pin {
-    use std::path::Path;
-    use std::process::Command;
+pub mod gortex_pin;
 
-    /// The tarballs sdlc installs from, sorted: Linux and macOS, amd64 and arm64.
-    pub const ASSETS: &[&str] = &["gortex_darwin_amd64.tar.gz", "gortex_darwin_arm64.tar.gz", "gortex_linux_amd64.tar.gz", "gortex_linux_arm64.tar.gz"];
-    pub const PATH: &str = "plugin/bin/GORTEX_SHA256SUMS";
-    const RELEASES: &str = "https://github.com/zzet/gortex/releases/download";
-    const IDENTITY: &str = r"https://github\.com/zzet/gortex/\.github/workflows/.+@refs/tags/v.+";
-    const ISSUER: &str = "https://token.actions.githubusercontent.com";
-
-    /// `# gortex <version>` then one `<sha256>  <asset>` line per asset, in ASSETS order.
-    pub fn render(version: &str, checksums: &str) -> Result<String, String> {
-        let mut out = format!("# gortex {version}\n");
-        for asset in ASSETS {
-            let line = checksums.lines().find(|l| l.ends_with(&format!("  {asset}"))).ok_or(format!("checksums.txt for v{version} has no {asset}"))?;
-            out.push_str(line.trim());
-            out.push('\n');
-        }
-        Ok(out)
-    }
-
-    /// The version a GORTEX_SHA256SUMS text pins.
-    pub fn current(text: &str) -> Option<String> {
-        text.lines().next()?.strip_prefix("# gortex ").map(|v| v.trim().to_owned())
-    }
-
-    fn fetch(url: &str, to: &Path) -> Result<(), String> {
-        let ok = Command::new("curl").args(["-fsSL", "--retry", "2", "-o"]).arg(to).arg(url).status().map_err(|e| format!("curl: {e}"))?.success();
-        if ok { Ok(()) } else { Err(format!("download of {url} failed")) }
-    }
-
-    /// checksums.txt for `version`, signature-checked when cosign is available.
-    fn checksums(version: &str) -> Result<String, String> {
-        let dir = std::env::temp_dir().join(format!("sdlc-gortex-pin-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let base = format!("{RELEASES}/v{version}");
-        let result = (|| {
-            for name in ["checksums.txt", "checksums.txt.sig", "checksums.txt.pem"] {
-                fetch(&format!("{base}/{name}"), &dir.join(name))?;
-            }
-            if Command::new("cosign").arg("version").output().is_ok_and(|o| o.status.success()) {
-                let verified = Command::new("cosign")
-                    .args(["verify-blob", "--certificate"])
-                    .arg(dir.join("checksums.txt.pem"))
-                    .arg("--signature")
-                    .arg(dir.join("checksums.txt.sig"))
-                    .args(["--certificate-identity-regexp", IDENTITY, "--certificate-oidc-issuer", ISSUER])
-                    .arg(dir.join("checksums.txt"))
-                    .output()
-                    .map_err(|e| format!("cosign: {e}"))?;
-                if !verified.status.success() {
-                    return Err(format!("cosign could not verify checksums.txt of v{version}: {}", String::from_utf8_lossy(&verified.stderr).trim()));
-                }
-                eprintln!("cosign: checksums.txt of v{version} verified");
-            } else if std::env::var_os("CI").is_some() {
-                return Err("cosign is not on PATH; CI verifies the Gortex checksums signature (sigstore/cosign-installer)".into());
-            } else {
-                eprintln!("cosign not on PATH: checksums.txt of v{version} is not signature-checked");
-            }
-            std::fs::read_to_string(dir.join("checksums.txt")).map_err(|e| e.to_string())
-        })();
-        let _ = std::fs::remove_dir_all(&dir);
-        result
-    }
-
-    pub fn main(root: &Path, args: &[String]) -> Result<bool, String> {
-        let path = root.join(PATH);
-        let committed = std::fs::read_to_string(&path).unwrap_or_default();
-        let check = args.iter().any(|a| a == "--check");
-        let version = args.iter().find(|a| !a.starts_with("--")).map(|v| v.trim_start_matches('v').to_owned()).or_else(|| current(&committed));
-        let Some(version) = version else { return Err(format!("usage: xtask gortex-pin <version> [--check]; {PATH} names none yet")) };
-        let text = render(&version, &checksums(&version)?)?;
-        if check {
-            if text != committed {
-                eprintln!("{PATH} does not match the v{version} release; run: cargo run -q -p xtask -- gortex-pin {version}");
-                return Ok(false);
-            }
-            println!("{PATH} matches the v{version} release");
-            return Ok(true);
-        }
-        std::fs::write(&path, &text).map_err(|e| format!("{PATH}: {e}"))?;
-        println!("{PATH} pins gortex {version}");
-        Ok(true)
-    }
-}
-
-/// `xtask gortex-smoke [--bin <sdlc>]`: install Gortex for real into a throwaway HOME and Claude config, the way a user's first
-/// stage command does, then check the stage verdict says it is ready and a facts call answers. Downloads the pinned release;
+/// `xtask gortex-smoke [--bin <sdlc>]`: install Gortex for real into a throwaway HOME and Claude config, the way a user does
+/// from a terminal (`sdlc knowledge bootstrap --install`; a stage command inside a session never wires it), then check the
+/// next stage verdict says it is ready and a facts call answers. Downloads the pinned release;
 /// stops the throwaway daemon at the end. CI runs it on every platform the pin covers.
-pub mod gortex_smoke {
-    use serde_json::Value;
-    use std::path::{Path, PathBuf};
-    use std::process::Command;
-
-    fn run(bin: &Path, args: &[&str], dir: &Path, env: &[(String, String)]) -> Result<Value, String> {
-        let out =
-            Command::new(bin).args(args).current_dir(dir).env_clear().envs(env.iter().cloned()).output().map_err(|e| format!("{}: {e}", bin.display()))?;
-        serde_json::from_slice(&out.stdout)
-            .map_err(|e| format!("sdlc {}: not JSON ({e}): {}{}", args.join(" "), String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
-    }
-
-    fn git(dir: &Path, args: &[&str]) -> Result<(), String> {
-        let ok = Command::new("git")
-            .args(["-c", "user.email=smoke@example.com", "-c", "user.name=smoke"])
-            .args(args)
-            .current_dir(dir)
-            .status()
-            .map_err(|e| e.to_string())?
-            .success();
-        if ok { Ok(()) } else { Err(format!("git {} failed", args.join(" "))) }
-    }
-
-    fn step<'a>(verdict: &'a Value, name: &str) -> &'a Value {
-        verdict["knowledge"]["steps"].as_array().and_then(|s| s.iter().find(|s| s["name"] == name)).unwrap_or(&Value::Null)
-    }
-
-    pub fn main(root: &Path, args: &[String]) -> Result<bool, String> {
-        let bin = args.iter().position(|a| a == "--bin").and_then(|i| args.get(i + 1)).map_or_else(|| root.join("target/release/sdlc"), PathBuf::from);
-        let base = std::env::temp_dir().join(format!("sdlc-gortex-smoke-{}", std::process::id()));
-        let (home, claude, project) = (base.join("home"), base.join("claude"), base.join("project"));
-        for dir in [&home, &claude, &project.join("app")] {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        let git_dir = String::from_utf8_lossy(&Command::new("sh").args(["-c", "command -v git"]).output().map_err(|e| e.to_string())?.stdout).trim().to_owned();
-        let git_dir = Path::new(&git_dir).parent().map(|p| p.display().to_string()).unwrap_or_default();
-        let env: Vec<(String, String)> = [
-            ("HOME", home.display().to_string()),
-            ("CLAUDE_CONFIG_DIR", claude.display().to_string()),
-            ("CLAUDE_PLUGIN_ROOT", root.join("plugin").display().to_string()),
-            ("PATH", format!("{git_dir}:/usr/bin:/bin:/usr/sbin:/sbin")),
-            ("XDG_CONFIG_HOME", home.join(".config").display().to_string()),
-            ("XDG_DATA_HOME", home.join(".local/share").display().to_string()),
-            ("XDG_CACHE_HOME", home.join(".cache").display().to_string()),
-            ("SDLC_CHECKPOINT", "off".into()),
-            ("SDLC_DOCS", "off".into()),
-            ("SDLC_PACKS", "off".into()),
-            ("SDLC_WORKFLOWS", "off".into()),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_owned(), v))
-        .collect();
-        std::fs::write(project.join("app/core.py"), "def run():\n    return helper()\n\n\ndef helper():\n    return 1\n").map_err(|e| e.to_string())?;
-        git(&project, &["init", "-q", "-b", "main"])?;
-        git(&project, &["add", "-A"])?;
-        git(&project, &["commit", "-qm", "smoke"])?;
-        let result = (|| -> Result<bool, String> {
-            let entry = run(&bin, &["plan", "new", "Smoke"], &project, &env)?;
-            println!(
-                "gortex: {} | setup: {} | track: {}",
-                step(&entry, "gortex")["detail"],
-                step(&entry, "gortex_setup")["detail"],
-                step(&entry, "gortex_track")["detail"]
-            );
-            println!("plan new gortex: {}", entry["gortex"]);
-            let facts = run(&bin, &["knowledge", "facts", "plan"], &project, &env)?;
-            println!("knowledge facts plan: facts {} failed {}", facts["facts"], facts["failed"]);
-            let installed = ["gortex", "gortex_setup", "gortex_track"].iter().all(|n| step(&entry, n)["state"] == "installed");
-            Ok(installed && entry["gortex"]["ready"] == true && facts["ok"] == true && facts["path"].is_string())
-        })();
-        let daemon = home.join(".local/bin/gortex");
-        let _ = Command::new(&daemon).args(["daemon", "stop"]).env_clear().envs(env.iter().cloned()).status();
-        let _ = std::fs::remove_dir_all(&base);
-        result
-    }
-}
+pub mod gortex_smoke;

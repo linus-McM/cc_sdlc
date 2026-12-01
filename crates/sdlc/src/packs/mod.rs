@@ -8,18 +8,24 @@
 use crate::artifacts as a;
 use crate::build::{is_sdlc_owned, planned_files};
 use crate::project::{self, Ctx, Opts, Res, Verdict, fail, fail_with, verdict};
-use crate::{deploy, graph, knowledge, pyjson, secrets};
+use crate::step::{Presence, Step, Stop, ran};
+use crate::{deploy, graph, layer, pyjson, secrets};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+mod repomix;
+mod require;
+use repomix::*;
+pub use require::*;
+
 /// Stages whose exit builds and reports a pack at HEAD; a code constant, never config.
 pub const GATED: &[&str] = &["plan", "test"];
 pub const REPOMIX_INSTALL: &[&str] = &["npm", "i", "-g", "repomix"];
 /// Stages that build a pack; Deploy builds none (the PR body's knowledge diff is enough there).
-const STAGES: &[&str] = &["plan", "design", "build", "test", "maintain"];
+pub const STAGES: &[&str] = &["plan", "design", "build", "test", "maintain"];
 /// Secret-bearing paths that never reach Repomix, whatever the graph selects; frozen here, no config key shrinks it.
 /// A pattern without `/` matches the file name, one with `/` the whole path (`/**` = everything below).
 pub const EXCLUDE: &[&str] = &[
@@ -49,16 +55,14 @@ const VERDICT_KEYS: &[&str] = &["path", "manifest", "files", "seeds", "unresolve
 /// (rung, --compress, seeds only): tried in order until the pack fits the budget; with no budget only `full` runs.
 const LADDER: &[(&str, bool, bool)] = &[("full", false, false), ("compress", true, false), ("seeds", true, true)];
 
-fn re(p: &str) -> Regex {
-    Regex::new(p).expect("a valid pattern")
-}
-
-static BACKTICK: LazyLock<Regex> = LazyLock::new(|| re(r"`([^`\s]+)`"));
-static LINE_SUFFIX: LazyLock<Regex> = LazyLock::new(|| re(r":\d+(-\d+)?$"));
-static SUSPICIOUS: LazyLock<Regex> = LazyLock::new(|| re(r"suspicious file\(s\) detected"));
-static LISTED: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*\d+\.\s+(\S.*?)\s*$"));
-static TOTAL: LazyLock<Regex> = LazyLock::new(|| re(r"Total Tokens:\s*([\d,]+)"));
-static PACKED: LazyLock<Regex> = LazyLock::new(|| re(r#"<file path="([^"]+)">"#));
+static BACKTICK: LazyLock<Regex> = LazyLock::new(|| project::regex(r"`([^`\s]+)`"));
+static LINE_SUFFIX: LazyLock<Regex> = LazyLock::new(|| project::regex(r":\d+(-\d+)?$"));
+static SUSPICIOUS: LazyLock<Regex> = LazyLock::new(|| project::regex(r"suspicious file\(s\) detected"));
+static LISTED: LazyLock<Regex> = LazyLock::new(|| project::regex(r"^\s*\d+\.\s+(\S.*?)\s*$"));
+static TOTAL: LazyLock<Regex> = LazyLock::new(|| project::regex(r"Total Tokens:\s*([\d,]+)"));
+/// A `--top-files-len` line: `1.  src/a.py (1,234 tokens, 5,678 chars, 12.3%)`.
+static FILE_TOKENS: LazyLock<Regex> = LazyLock::new(|| project::regex(r"(?m)^\s*\d+\.\s+(\S.*?) \(([\d,]+) tokens"));
+static PACKED: LazyLock<Regex> = LazyLock::new(|| project::regex(r#"<file path="([^"]+)">"#));
 
 /// Tracked paths, NUL-separated so git never quotes unusual names.
 pub fn tracked(ctx: &Ctx) -> Vec<String> {
@@ -98,7 +102,7 @@ pub fn changed_since(ctx: &Ctx, spec: &str) -> Vec<String> {
         .filter_map(|entry| {
             let mut parts = entry.splitn(3, '\t');
             let (added, _, path) = (parts.next()?, parts.next()?, parts.next()?);
-            (added != "-" && !is_sdlc_owned(path)).then(|| path.to_owned())
+            (added != "-" && !is_sdlc_owned(ctx, path)).then(|| path.to_owned())
         })
         .collect()
 }
@@ -109,7 +113,7 @@ fn plan_seeds(feature: &Path) -> Vec<String> {
 
 /// Files the test pack seeds from and must cover: the branch diff against `[knowledge] pack_base`.
 pub fn review_changes(ctx: &Ctx) -> Res<Vec<String>> {
-    let base = project::s(&project::config(ctx)?, &["knowledge", "pack_base"]).to_owned();
+    let base = project::s(&*project::config(ctx)?, &["knowledge", "pack_base"]).to_owned();
     Ok(changed_since(ctx, &format!("{base}...HEAD")))
 }
 
@@ -129,7 +133,7 @@ fn stage_seeds(ctx: &Ctx, feature: &Path, stage: &str) -> Res<Vec<String>> {
 /// Seed files for a stage; sdlc-owned paths (artifacts, the bundle) never seed: agents read those directly.
 pub fn seeds(ctx: &Ctx, feature: &Path, stage: &str, files: Option<&[String]>) -> Res<(Vec<String>, Vec<String>)> {
     let all = files.map_or_else(|| tracked(ctx), <[String]>::to_vec);
-    let candidates: Vec<String> = all.into_iter().filter(|f| !is_sdlc_owned(f)).collect();
+    let candidates: Vec<String> = all.into_iter().filter(|f| !is_sdlc_owned(ctx, f)).collect();
     Ok(resolve(&candidates, &stage_seeds(ctx, feature, stage)?))
 }
 
@@ -187,7 +191,7 @@ pub fn admit(ctx: &Ctx, files: &[String], known: Option<&BTreeSet<String>>) -> (
 /// (path, seed|caller|callee|community): files `hops` `calls` links from a seed, plus each seed's community.
 pub fn expand(graph: &Value, seeds: &[String], hops: usize) -> Vec<(String, String)> {
     let mut files: Vec<(String, String)> = seeds.iter().map(|s| (s.clone(), "seed".into())).collect();
-    let has = |files: &[(String, String)], p: &str| files.iter().any(|(f, _)| f == p);
+    let mut have: BTreeSet<String> = seeds.iter().cloned().collect();
     let nodes = graph["nodes"].as_array().map_or(&[][..], Vec::as_slice);
     let mut node_file: BTreeMap<String, String> = BTreeMap::new();
     let mut by_file: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -223,7 +227,7 @@ pub fn expand(graph: &Value, seeds: &[String], hops: usize) -> Vec<(String, Stri
         frontier = BTreeSet::new();
         for (id, reason) in reached {
             if let Some(path) = node_file.get(&id) {
-                if !has(&files, path) {
+                if have.insert(path.clone()) {
                     files.push((path.clone(), reason.to_owned()));
                     frontier.insert(id);
                 }
@@ -238,7 +242,7 @@ pub fn expand(graph: &Value, seeds: &[String], hops: usize) -> Vec<(String, Stri
         .collect();
     for c in communities {
         for path in community_files.get(&c).into_iter().flatten() {
-            if !has(&files, path) {
+            if have.insert(path.clone()) {
                 files.push((path.clone(), "community".into()));
             }
         }
@@ -250,8 +254,8 @@ pub fn expand(graph: &Value, seeds: &[String], hops: usize) -> Vec<(String, Stri
 
 /// The visible skip verdict when packs do not apply: the knowledge layer is off, or SDLC_PACKS=off.
 pub fn off(ctx: &Ctx) -> Res<Option<Verdict>> {
-    if !knowledge::enabled(ctx)? {
-        return Ok(Some(knowledge::skipped()));
+    if !layer::enabled(ctx)? {
+        return Ok(Some(layer::skipped()));
     }
     Ok(ctx.env.off("SDLC_PACKS").then(|| verdict(json!({"ok": true, "skipped": "packs disabled (SDLC_PACKS=off)"}))))
 }
@@ -265,48 +269,47 @@ fn missing_repomix(ctx: &Ctx) -> Option<String> {
 }
 
 /// The knowledge bootstrap's `repomix` step.
-pub fn repomix_present(ctx: &Ctx, _: &Value) -> knowledge::Step<knowledge::Presence> {
+pub fn repomix_present(ctx: &Ctx, _: &Value) -> Step<Presence> {
     if ctx.env.off("SDLC_PACKS") {
-        return Err(knowledge::Stop::Skipped("packs disabled (SDLC_PACKS=off)".into()));
+        return Err(Stop::Skipped("packs disabled (SDLC_PACKS=off)".into()));
     }
-    Ok(if repomix_on_path(ctx) { knowledge::Presence::Yes(None) } else { knowledge::Presence::No })
+    Ok(if repomix_on_path(ctx) { Presence::Yes(None) } else { Presence::No })
 }
 
-pub fn install_repomix(ctx: &Ctx, _: &Value) -> knowledge::Step<String> {
-    knowledge::ran(ctx, REPOMIX_INSTALL, || repomix_on_path(ctx))
+pub fn install_repomix(ctx: &Ctx, _: &Value) -> Step<String> {
+    ran(ctx, REPOMIX_INSTALL, || repomix_on_path(ctx))
 }
 
-pub fn update_repomix(ctx: &Ctx, _: &Value) -> knowledge::Step<String> {
-    knowledge::ran(ctx, &["npm", "update", "-g", "repomix"], || repomix_on_path(ctx))
+pub fn update_repomix(ctx: &Ctx, _: &Value) -> Step<String> {
+    ran(ctx, &["npm", "update", "-g", "repomix"], || repomix_on_path(ctx))
 }
 
-/// Paths whose change never makes the graph stale: [knowledge] ignore, the SDLC home and [checkpoint] paths.
-fn exemptions(ctx: &Ctx, conf: &Value) -> Vec<String> {
-    let mut out = project::strings(project::get(conf, &["knowledge", "ignore"]));
-    out.push(format!("{}/", project::rel(ctx, &project::home(ctx))));
-    out.extend(project::strings(project::get(conf, &["checkpoint", "paths"])));
-    out
+/// Paths whose change never makes the graph stale: `layer::exempt_paths` plus [knowledge] ignore.
+fn exemptions(ctx: &Ctx, conf: &Value) -> Res<Vec<String>> {
+    let mut out = layer::exempt_paths(ctx)?;
+    out.extend(project::strings(project::get(conf, &["knowledge", "ignore"])));
+    Ok(out)
 }
 
-/// The graph, provided it names a commit and no non-exempt file changed since.
+/// The graph, rebuilt at HEAD first when it is missing, names no commit, or a non-exempt file changed since it was built
+/// (`.sdlc/graph.json` is never committed, so rebuilding on demand is the only way it catches up).
 fn fresh_graph(ctx: &Ctx, conf: &Value) -> Res<Value> {
-    let graph = project::read_json(&knowledge::graph_path(ctx), json!({"nodes": [], "links": []}))?;
-    let Some(built) = graph.get("built_at_commit").and_then(Value::as_str).filter(|b| !b.is_empty()).map(str::to_owned) else {
-        return fail(format!("{} missing or without built_at_commit; run `sdlc knowledge bootstrap`", knowledge::GRAPH_JSON));
+    let path = layer::graph_path(ctx);
+    let graph = project::read_json(&path, json!({"nodes": [], "links": []}))?;
+    let built = graph.get("built_at_commit").and_then(Value::as_str).filter(|b| !b.is_empty()).map(str::to_owned);
+    let stale = match &built {
+        None => true,
+        Some(built) => {
+            let patterns = exemptions(ctx, conf)?;
+            let diff = project::run_git(ctx, &["diff", "--name-only", built, "HEAD"]);
+            diff.code != 0 || diff.stdout.lines().any(|f| !f.is_empty() && !is_sdlc_owned(ctx, f) && !a::ignored(f, &patterns))
+        }
     };
-    let patterns = exemptions(ctx, conf);
-    let stale: Vec<String> = project::git(ctx, &["diff", "--name-only", &built, "HEAD"])
-        .lines()
-        .filter(|f| !f.is_empty() && !is_sdlc_owned(f) && !a::ignored(f, &patterns))
-        .map(str::to_owned)
-        .collect();
-    if !stale.is_empty() {
-        return fail_with(
-            "graph.json is behind HEAD for files a pack would select; run `sdlc knowledge refresh` (or wait for the post-commit rebuild)",
-            json!({"stale": stale}),
-        );
+    if !stale {
+        return Ok(graph);
     }
-    Ok(graph)
+    graph::write(ctx, &project::strings(project::get(conf, &["knowledge", "ignore"])))?;
+    project::read_json(&path, json!({"nodes": [], "links": []}))
 }
 
 /// `pack_max_tokens`, lowered to the stage's `[knowledge.pack_stage_tokens]` entry when both are set (0 = no budget).
@@ -346,7 +349,7 @@ pub fn build(ctx: &Ctx, slug: Option<&str>, stage: Option<&str>, max_tokens: Opt
     let Some(stage) = stage.filter(|s| STAGES.contains(s)) else {
         return fail(format!(
             "no context pack for stage {}: packs are built for {}; Deploy builds no pack (the PR body's knowledge diff is enough there)",
-            stage.map_or("None".into(), pyjson::repr),
+            stage.map_or("(no stage given)".into(), pyjson::repr),
             STAGES.join(", ")
         ));
     };
@@ -359,13 +362,15 @@ pub fn build(ctx: &Ctx, slug: Option<&str>, stage: Option<&str>, max_tokens: Opt
     }
     let conf = project::config(ctx)?;
     let hops = project::get(&conf, &["knowledge", "pack_hops"]).and_then(Value::as_u64).unwrap_or(1) as usize;
-    let selection = select(ctx, &feature, stage, &fresh_graph(ctx, &conf)?, hops)?;
+    let (mut selection, known) = select(ctx, &feature, stage, &fresh_graph(ctx, &conf)?, hops)?;
     let budget = max_tokens.unwrap_or_else(|| stage_budget(&conf["knowledge"], stage));
     let version = project::run_cmd(ctx, &["repomix", "--version"], Opts::default()).stdout.trim().to_owned();
     let head = project::head_commit(ctx);
+    // The key is known before Gortex is asked: a pack built at this HEAD from this graph selection is reused as is.
     let names: Vec<&String> = selection.files.iter().map(|(f, _)| f).collect();
-    let key = crate::docs::sha256(pyjson::dumps(&json!([head, names, budget, version])).as_bytes());
-    let name = crate::stages::name(&feature);
+    let gortex = crate::gortex::enabled(ctx)?;
+    let key = crate::docs::sha256(pyjson::dumps(&json!([head, names, budget, version, gortex])).as_bytes());
+    let name = project::file_name(&feature);
     let out = store(ctx)?.join(&name);
     let manifest_path = out.join(format!("{stage}-{}.json", &key[..12]));
     let cached = project::read_json(&manifest_path, Value::Null)?;
@@ -374,6 +379,7 @@ pub fn build(ctx: &Ctx, slug: Option<&str>, stage: Option<&str>, max_tokens: Opt
         v.insert("reused".into(), true.into());
         return Ok(with_ok(v));
     }
+    add_impact(ctx, &mut selection, &known)?;
     let admitted: Vec<String> = selection.files.iter().map(|(f, _)| f.clone()).collect();
     secrets::require_clean(ctx, &admitted)?;
     let identity = verdict(json!({"slug": name, "stage": stage, "head": head, "key": key, "repomix_version": version}));
@@ -394,18 +400,24 @@ struct Selection {
     excluded: Vec<Value>,
 }
 
-/// Refuses when an admitted file is dirty.
-fn select(ctx: &Ctx, feature: &Path, stage: &str, graph: &Value, hops: usize) -> Res<Selection> {
-    let known = tracked(ctx);
-    let (seed_files, unresolved) = seeds(ctx, feature, stage, Some(&known))?;
-    let mut selected = expand(graph, &seed_files, hops);
-    for file in crate::gortex::impact_files(ctx, &seed_files) {
-        if !selected.iter().any(|(f, _)| *f == file) {
-            selected.push((file, "gortex".into()));
-        }
-    }
+/// The graph selection (seeds and their hops), admitted, with the tracked files it was checked against. Refuses when an
+/// admitted file is dirty.
+fn select(ctx: &Ctx, feature: &Path, stage: &str, graph: &Value, hops: usize) -> Res<(Selection, BTreeSet<String>)> {
+    let tracked_files = tracked(ctx);
+    let (seed_files, unresolved) = seeds(ctx, feature, stage, Some(&tracked_files))?;
+    let known: BTreeSet<String> = tracked_files.into_iter().collect();
+    let selected = expand(graph, &seed_files, hops);
+    let (files, excluded) = admit_selected(ctx, &selected, &known)?;
+    Ok((Selection { files, seeds: seed_files, unresolved, excluded }, known))
+}
+
+/// Admitted files with why each was selected, and the exclusions.
+type Admitted = (Vec<(String, String)>, Vec<Value>);
+
+/// `selected` admitted (in path order, with why each was selected) and the exclusions; refuses a dirty admitted file.
+fn admit_selected(ctx: &Ctx, selected: &[(String, String)], known: &BTreeSet<String>) -> Res<Admitted> {
     let names: Vec<String> = selected.iter().map(|(f, _)| f.clone()).collect();
-    let (admitted, excluded) = admit(ctx, &names, Some(&known.into_iter().collect()));
+    let (admitted, excluded) = admit(ctx, &names, Some(known));
     if !admitted.is_empty() {
         let refs: Vec<&str> = admitted.iter().map(String::as_str).collect();
         let dirty = project::changed_files(ctx, &refs);
@@ -413,8 +425,27 @@ fn select(ctx: &Ctx, feature: &Path, stage: &str, graph: &Value, hops: usize) ->
             return fail_with("packed files have uncommitted changes; a pack is pinned to HEAD, so commit or stash them first", json!({"dirty": dirty}));
         }
     }
-    let files = admitted.iter().map(|f| (f.clone(), selected.iter().find(|(s, _)| s == f).map(|(_, r)| r.clone()).unwrap_or_default())).collect();
-    Ok(Selection { files, seeds: seed_files, unresolved, excluded })
+    let why: BTreeMap<&String, &String> = selected.iter().map(|(f, r)| (f, r)).collect();
+    let files = admitted.iter().map(|f| (f.clone(), why.get(f).map(|r| (*r).clone()).unwrap_or_default())).collect();
+    Ok((files, excluded))
+}
+
+/// Add the seeds' Gortex impact closure (tagged `gortex`) to a selection, admitted like the graph's files; asked only
+/// once no pack at this key exists.
+fn add_impact(ctx: &Ctx, sel: &mut Selection, known: &BTreeSet<String>) -> Res<()> {
+    let have: BTreeSet<String> =
+        sel.files.iter().map(|(f, _)| f.clone()).chain(sel.excluded.iter().filter_map(|e| e["path"].as_str().map(str::to_owned))).collect();
+    let extra: Vec<(String, String)> =
+        crate::gortex::impact_files(ctx, &sel.seeds).into_iter().filter(|f| !have.contains(f)).map(|f| (f, "gortex".to_owned())).collect();
+    if extra.is_empty() {
+        return Ok(());
+    }
+    let (files, excluded) = admit_selected(ctx, &extra, known)?;
+    sel.files.extend(files);
+    sel.files.sort();
+    sel.excluded.extend(excluded);
+    sel.excluded.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+    Ok(())
 }
 
 /// Walk the ladder into a temp file, then write the manifest and move the pack into place; older pairs pruned.
@@ -457,13 +488,24 @@ fn verdict_of(manifest: &Value) -> Verdict {
     v
 }
 
-/// Step down the ladder, recording every rung tried with its tokens and dropped files; seeds are never dropped.
+/// Step down the ladder, recording every rung tried with its tokens and dropped files; seeds are never dropped. A rung
+/// that only drops files from the run before it (same compression) is cut from that run's pack in Rust, by its per-file
+/// token counts, so Repomix runs at most once per compression setting.
+/// That is twice for a pack whose full rung is over budget, a known deviation from one run per pack: compression rewrites
+/// every file, so the compressed rungs cannot be cut from the full run.
 fn ladder(ctx: &Ctx, admitted: &[String], seed_set: &BTreeSet<&String>, budget: i64, out: &Path) -> Res<(Vec<String>, Vec<Value>)> {
     let mut steps = vec![];
     let mut files = admitted.to_vec();
+    let mut last: Option<(bool, Packed)> = None;
     for (rung, compress, seeds_only) in LADDER {
         files = if *seeds_only { admitted.iter().filter(|f| seed_set.contains(f)).cloned().collect() } else { admitted.to_vec() };
-        let tokens = run_repomix(ctx, &files, out, *compress)?;
+        let cut = last.as_ref().filter(|(c, _)| c == compress).and_then(|(_, run)| cut_pack(run, &files, out).transpose()).transpose()?;
+        let run = match cut {
+            Some(run) => run,
+            None => run_repomix(ctx, &files, out, *compress)?,
+        };
+        let tokens = run.total;
+        last = Some((*compress, run));
         let kept: BTreeSet<&String> = files.iter().collect();
         let dropped: Vec<&String> = admitted.iter().filter(|f| !kept.contains(f)).collect::<BTreeSet<_>>().into_iter().collect();
         steps.push(json!({"rung": rung, "tokens": tokens, "dropped": dropped}));
@@ -472,147 +514,4 @@ fn ladder(ctx: &Ctx, admitted: &[String], seed_set: &BTreeSet<&String>, budget: 
         }
     }
     Ok((files, steps))
-}
-
-fn config_path(ctx: &Ctx) -> PathBuf {
-    ctx.templates().join("knowledge").join("repomix.config.json")
-}
-
-/// Pack `files` into `out` with the plugin's config (secret check forced on); the token count, or a refusal.
-/// An empty selection writes an empty pack: repomix given no paths would pack the whole repository.
-fn run_repomix(ctx: &Ctx, files: &[String], out: &Path, compress: bool) -> Res<i64> {
-    if files.is_empty() {
-        project::write_text(out, "<files>\n</files>\n")?;
-        return Ok(0);
-    }
-    let (config, output) = (config_path(ctx).to_string_lossy().into_owned(), out.to_string_lossy().into_owned());
-    let mut argv = vec!["repomix", "--stdin", "--config", config.as_str(), "--style", "xml", "--output", output.as_str()];
-    if compress {
-        argv.push("--compress");
-    }
-    let input = files.join("\n") + "\n";
-    let result = project::run_cmd(ctx, &argv, Opts { env: &[("NO_COLOR", "1")], input: Some(&input), ..Opts::default() });
-    if result.code != 0 {
-        let err = project::tail(result.stderr.trim(), 300);
-        return fail_with(format!("repomix exited {}; no pack written", result.code), json!({"stderr": err}));
-    }
-    scan_output(&result.stdout, files, &std::fs::read_to_string(out).unwrap_or_default())?;
-    Ok(TOTAL.captures(&result.stdout).and_then(|m| m[1].replace(',', "").parse().ok()).unwrap_or(0))
-}
-
-/// Files Repomix's secret check flagged, read from its Security Check block only (the top-files list looks alike).
-fn suspicious(stdout: &str) -> Vec<String> {
-    let lines: Vec<&str> = stdout.lines().collect();
-    let Some(start) = lines.iter().position(|l| SUSPICIOUS.is_match(l)) else { return vec![] };
-    lines[start + 1..].iter().take_while(|l| !l.trim().is_empty()).filter_map(|l| LISTED.captures(l).map(|m| m[1].to_owned())).collect()
-}
-
-fn unescape(s: &str) -> String {
-    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#x27;", "'").replace("&#39;", "'").replace("&amp;", "&")
-}
-
-/// Refuse unless the output holds exactly the requested files; verdicts name paths, never file contents.
-fn scan_output(stdout: &str, requested: &[String], xml: &str) -> Res<()> {
-    let flagged = suspicious(stdout);
-    if !flagged.is_empty() {
-        return fail_with(
-            "repomix's secret check flagged files; no pack written. Remove the secret or keep the file out of the stage artifact",
-            json!({"flagged": flagged}),
-        );
-    }
-    let packed: BTreeSet<String> = PACKED.captures_iter(xml).map(|c| unescape(&c[1])).collect();
-    let wanted: BTreeSet<String> = requested.iter().cloned().collect();
-    let missing: Vec<&String> = wanted.difference(&packed).collect();
-    if !missing.is_empty() {
-        return fail_with("repomix left requested files out of the pack; no pack written", json!({"missing": missing}));
-    }
-    let extra: Vec<&String> = packed.difference(&wanted).collect();
-    if !extra.is_empty() {
-        return fail_with("repomix packed files that were not requested; no pack written", json!({"extra": extra}));
-    }
-    Ok(())
-}
-
-// --- plan accept and test review report this stage's pack, built at HEAD ---
-
-/// The newest manifest for a slug and stage whose pack file still exists.
-fn latest(ctx: &Ctx, slug: &str, stage: &str) -> Res<Option<Value>> {
-    let dir = packs_dir(ctx).join(slug);
-    let mut manifests: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&format!("{stage}-"))))
-        .map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p))
-        .collect();
-    manifests.sort();
-    let Some((_, newest)) = manifests.last() else { return Ok(None) };
-    let data = project::read_json(newest, Value::Null)?;
-    Ok(data.get("path").and_then(Value::as_str).is_some_and(|p| Path::new(p).exists()).then_some(data))
-}
-
-/// The gate for a stage in GATED: ok (visibly skipped) when packs are off; otherwise a pack at HEAD, rebuilt here when it is missing or behind.
-pub fn require(ctx: &Ctx, feature: &Path, stage: &str) -> Res {
-    if let Some(skipped) = off(ctx)? {
-        return Ok(skipped);
-    }
-    if let Some(reason) = missing_repomix(ctx) {
-        return fail(reason);
-    }
-    let slug = crate::stages::name(feature);
-    let command = format!("sdlc knowledge pack {stage} --slug {slug}");
-    let head = project::head_commit(ctx);
-    let at_head = |m: &Option<Value>| m.as_ref().is_some_and(|m| m["head"] == head.as_str());
-    let mut manifest = latest(ctx, &slug, stage)?;
-    let mut rebuilt = false;
-    if !at_head(&manifest) {
-        let built = project::attempt(|| build(ctx, Some(&slug), Some(stage), None));
-        if built["ok"] != true {
-            let mut extra: Map<String, Value> =
-                built.iter().filter(|(k, _)| !["ok", "reason", "next"].contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
-            extra.insert("next".into(), command.clone().into());
-            return fail_with(
-                format!("no {stage} context pack at HEAD for {slug}, and building one failed: {}", built["reason"].as_str().unwrap_or("")),
-                Value::Object(extra),
-            );
-        }
-        manifest = latest(ctx, &slug, stage)?;
-        rebuilt = true;
-    }
-    let Some(manifest) = manifest.filter(|m| m["head"] == head.as_str()) else {
-        return fail_with(format!("no {stage} context pack at HEAD {} for {slug}; run `{command}`", &head[..head.len().min(12)]), json!({"next": command}));
-    };
-    if stage == "test" {
-        covered(ctx, &manifest, &command)?;
-    }
-    let mut out = verdict(
-        json!({"ok": true, "path": manifest["path"], "head": manifest["head"], "files": manifest["files"].as_object().map_or(0, Map::len), "excluded": manifest["excluded"]}),
-    );
-    if rebuilt {
-        out.insert("rebuilt".into(), true.into());
-    }
-    Ok(out)
-}
-
-fn covered(ctx: &Ctx, manifest: &Value, command: &str) -> Res<()> {
-    let changed = review_changes(ctx)?;
-    let secrets: Vec<Value> = changed.iter().filter_map(|f| secret_rule(f).map(|rule| json!({"path": f, "rule": rule}))).collect();
-    if !secrets.is_empty() {
-        return fail_with("the branch commits files a secret rule excludes; remove them from history before review", json!({"secrets": secrets}));
-    }
-    let mut accounted: BTreeSet<String> = manifest["files"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
-    accounted.extend(
-        manifest["excluded"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|e| e["rule"].as_str().is_some_and(|r| ACCOUNTED.contains(&r)))
-            .filter_map(|e| e["path"].as_str().map(str::to_owned)),
-    );
-    let missing: Vec<&String> = changed.iter().filter(|f| !accounted.contains(*f)).collect::<BTreeSet<_>>().into_iter().collect();
-    if !missing.is_empty() {
-        return fail_with(format!("the test context pack does not cover every changed file; run `{command}`"), json!({"missing": missing, "next": command}));
-    }
-    Ok(())
 }

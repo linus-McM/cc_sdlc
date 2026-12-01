@@ -9,8 +9,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod config;
+mod process;
+mod time;
+pub use config::*;
+pub use process::*;
+pub use time::*;
+
 pub const CONFIG_NAME: &str = ".sdlc.toml";
-pub const DEFAULT_CONFIG: &str = include_str!("default_config.toml");
+pub const DEFAULT_CONFIG: &str = include_str!("../default_config.toml");
 
 /// A verdict: the JSON object one CLI call prints.
 pub type Verdict = Map<String, Value>;
@@ -104,11 +111,26 @@ impl Env {
 pub struct Ctx {
     pub root: PathBuf,
     pub env: Env,
+    /// What `--from -` reads: None reads the process stdin; tests set it, as they set `env`.
+    pub stdin: Option<String>,
 }
 
 impl Ctx {
     pub fn new(root: impl Into<PathBuf>, env: Env) -> Self {
-        Self { root: root.into(), env }
+        Self { root: root.into(), env, stdin: None }
+    }
+
+    /// The text `--from <source>` names: `-` is stdin, anything else a file relative to the root.
+    pub fn input(&self, source: &str) -> Res<String> {
+        if source != "-" {
+            return read_text(&self.root.join(source));
+        }
+        if let Some(text) = &self.stdin {
+            return Ok(text.clone());
+        }
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).or_else(|e| fail(format!("cannot read stdin: {e}")))?;
+        Ok(text)
     }
 
     /// The plugin directory: `CLAUDE_PLUGIN_ROOT`, else the directory above the binary's own (`plugin/bin/sdlc`).
@@ -141,63 +163,37 @@ pub fn plugin_root_of(exe: &Path) -> PathBuf {
     exe.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default()
 }
 
-pub fn merge(base: &Value, over: &Value) -> Value {
-    match (base, over) {
-        (Value::Object(b), Value::Object(o)) => {
-            let mut out = b.clone();
-            for (key, value) in o {
-                let merged = match out.get(key) {
-                    Some(existing @ Value::Object(_)) if value.is_object() => merge(existing, value),
-                    _ => value.clone(),
-                };
-                out.insert(key.clone(), merged);
-            }
-            Value::Object(out)
-        }
-        _ => over.clone(),
-    }
-}
-
-pub fn parse_toml(text: &str, name: &str) -> Res<Value> {
-    let table: toml::Table = text.parse().or_else(|e: toml::de::Error| fail(format!("{name} is not valid TOML: {}", e.message())))?;
-    Ok(serde_json::to_value(table).expect("TOML values are JSON values"))
-}
-
-static DEFAULTS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| parse_toml(DEFAULT_CONFIG, "DEFAULT_CONFIG").expect("DEFAULT_CONFIG is valid TOML"));
-/// A config file version: its path, mtime and size.
-type ConfigKey = (PathBuf, Option<SystemTime>, u64);
-/// Parsed configs by file version: a hook reads the config many times per call, the file once.
-static CONFIGS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<ConfigKey, Value>>> = std::sync::LazyLock::new(Default::default);
-
-/// DEFAULT_CONFIG deep-merged with .sdlc.toml, so every key is always present; parsed once per file version.
-pub fn config(ctx: &Ctx) -> Res<Value> {
-    let path = ctx.root.join(CONFIG_NAME);
-    let meta = fs::metadata(&path).ok();
-    let key = (path.clone(), meta.as_ref().and_then(|m| m.modified().ok()), meta.as_ref().map_or(0, std::fs::Metadata::len));
-    if let Some(hit) = CONFIGS.lock().ok().and_then(|c| c.get(&key).cloned()) {
-        return Ok(hit);
-    }
-    let user = match meta.and_then(|_| fs::read_to_string(&path).ok()) {
-        Some(text) => parse_toml(&text, CONFIG_NAME)?,
-        None => json!({}),
-    };
-    let merged = merge(&DEFAULTS, &user);
-    if let Ok(mut cache) = CONFIGS.lock() {
-        cache.insert(key, merged.clone());
-    }
-    Ok(merged)
-}
-
-pub fn ensure_config(ctx: &Ctx) -> Res<()> {
-    let path = ctx.root.join(CONFIG_NAME);
-    if !path.exists() {
-        write_text(&path, DEFAULT_CONFIG)?;
-    }
-    Ok(())
-}
-
 pub fn home(ctx: &Ctx) -> PathBuf {
     ctx.root.join(ctx.env.get("SDLC_HOME").unwrap_or("sdlc"))
+}
+
+/// The SDLC home relative to the root (`sdlc` unless SDLC_HOME says otherwise); None when it lies outside the project.
+pub fn home_rel(ctx: &Ctx) -> Option<String> {
+    let home = home(ctx);
+    let rel = home.strip_prefix(&ctx.root).ok()?.to_string_lossy().trim_end_matches('/').to_owned();
+    (!rel.is_empty()).then_some(rel)
+}
+
+/// Where the active feature's slug is recorded: per worktree, in the git dir, so no checkpoint ever commits it.
+fn active_file(ctx: &Ctx) -> Option<PathBuf> {
+    git_dir(&ctx.root).map(|d| d.join("sdlc").join("active"))
+}
+
+/// Record `slug` as the feature the last stage action ran for; best effort (no git dir, no record).
+pub fn record_active(ctx: &Ctx, slug: &str) {
+    if let Some(path) = active_file(ctx) {
+        if !fs::read_to_string(&path).is_ok_and(|t| t.trim() == slug) {
+            let _ = write_whole(&path, &format!("{slug}\n"));
+        }
+    }
+}
+
+/// The feature the last stage action ran for, when one was recorded and still exists.
+pub fn active(ctx: &Ctx) -> Option<PathBuf> {
+    let text = fs::read_to_string(active_file(ctx)?).ok()?;
+    let slug = text.trim();
+    let dir = home(ctx).join(slug);
+    (!slug.is_empty() && !slug.contains('/') && dir.join("intent.md").exists()).then_some(dir)
 }
 
 /// Every feature directory (one holding an intent.md), sorted by name.
@@ -237,187 +233,6 @@ pub fn feature(ctx: &Ctx, slug: Option<&str>) -> Res<PathBuf> {
         }
     }
     fail("no feature found; run /sdlc:plan new first")
-}
-
-/// A finished external command: Python's `subprocess.CompletedProcess`.
-#[derive(Debug, Clone, Default)]
-pub struct Output {
-    pub code: i32,
-    pub stdout: String,
-    pub stderr: String,
-}
-
-/// Options for `run_cmd`: extra env, a timeout, stdin text.
-#[derive(Debug, Clone, Default)]
-pub struct Opts<'a> {
-    pub env: &'a [(&'a str, &'a str)],
-    pub timeout: Option<Duration>,
-    pub input: Option<&'a str>,
-}
-
-/// Run an external tool without a shell; never fails on a non-zero exit. A timeout is exit 124 with the reason in stderr.
-pub fn run_cmd(ctx: &Ctx, argv: &[&str], opts: Opts) -> Output {
-    let mut cmd = Command::new(argv[0]);
-    cmd.args(&argv[1..]).current_dir(&ctx.root).env_clear().envs(ctx.env.vars()).envs(opts.env.iter().copied());
-    spawn(cmd, argv[0], opts)
-}
-
-/// Run a `[commands]` string from .sdlc.toml through `sh -c`.
-pub fn run_shell(ctx: &Ctx, line: &str, opts: Opts) -> Output {
-    run_cmd(ctx, &["sh", "-c", line], opts)
-}
-
-fn spawn(mut cmd: Command, name: &str, opts: Opts) -> Output {
-    cmd.stdin(if opts.input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Output { code: 127, stdout: String::new(), stderr: format!("{name} not found on PATH") };
-        }
-        Err(e) => {
-            return Output { code: 126, stdout: String::new(), stderr: e.to_string() };
-        }
-    };
-    if let (Some(text), Some(mut stdin)) = (opts.input, child.stdin.take()) {
-        let text = text.to_owned();
-        std::thread::spawn(move || stdin.write_all(text.as_bytes()));
-    }
-    let pipe = |r: Option<Box<dyn Read + Send>>| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut r) = r {
-                let _ = r.read_to_end(&mut buf);
-            }
-            let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
-        });
-        rx
-    };
-    let out = pipe(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
-    let err = pipe(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
-    let deadline = opts.timeout.map(|t| Instant::now() + t);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if deadline.is_some_and(|d| Instant::now() >= d) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-            Err(_) => break None,
-        }
-    };
-    // A process the child started can hold the pipes open after the child exits; the deadline bounds the reads too.
-    let drain = |rx: std::sync::mpsc::Receiver<String>| match deadline {
-        Some(d) => rx.recv_timeout(d.saturating_duration_since(Instant::now())).ok(),
-        None => rx.recv().ok(),
-    };
-    let (stdout, stderr) = (drain(out), drain(err));
-    let timed_out = || format!("timed out after {}s", opts.timeout.map_or(0.0, |t| t.as_secs_f64()));
-    match (status, stdout, stderr) {
-        (Some(status), Some(stdout), Some(stderr)) => Output { code: status.code().unwrap_or(-1), stdout, stderr },
-        (_, stdout, _) => Output { code: 124, stdout: stdout.unwrap_or_default(), stderr: timed_out() },
-    }
-}
-
-/// The first executable called `name` on the env's PATH (Python's `shutil.which`).
-pub fn which(ctx: &Ctx, name: &str) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    ctx.env
-        .get("PATH")
-        .unwrap_or("")
-        .split(':')
-        .filter(|d| !d.is_empty())
-        .map(|d| Path::new(d).join(name))
-        .find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
-}
-
-pub fn run_git(ctx: &Ctx, args: &[&str]) -> Output {
-    let mut argv = vec!["git"];
-    argv.extend_from_slice(args);
-    run_cmd(ctx, &argv, Opts::default())
-}
-
-/// `git <args>` stdout without its trailing newlines.
-pub fn git(ctx: &Ctx, args: &[&str]) -> String {
-    run_git(ctx, args).stdout.trim_end_matches('\n').to_owned()
-}
-
-pub fn head_commit(ctx: &Ctx) -> String {
-    git(ctx, &["rev-parse", "HEAD"])
-}
-
-pub fn author(ctx: &Ctx) -> String {
-    let name = git(ctx, &["config", "user.name"]);
-    if !name.is_empty() {
-        return name;
-    }
-    ctx.env.get("USER").unwrap_or("unknown").to_owned()
-}
-
-/// Staged, unstaged and untracked paths in one git call, limited to `paths` when given.
-pub fn changed_files(ctx: &Ctx, paths: &[&str]) -> Vec<String> {
-    let mut args = vec!["status", "--porcelain", "--untracked-files=all"];
-    if !paths.is_empty() {
-        args.push("--");
-        args.extend_from_slice(paths);
-    }
-    let mut out: Vec<String> = git(ctx, &args).lines().filter(|l| l.len() > 3).map(|l| l[3..].rsplit(" -> ").next().unwrap_or("").to_owned()).collect();
-    out.sort();
-    out
-}
-
-/// Days since 1970-01-01 to (year, month, day), proleptic Gregorian.
-fn civil(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
-}
-
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let mp = i64::from((m + 9) % 12);
-    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// Seconds since the epoch for `YYYY-MM-DDTHH:MM:SSZ`; None for anything else.
-pub fn parse_iso(s: &str) -> Option<i64> {
-    let b = s.as_bytes();
-    if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || b[19] != b'Z' {
-        return None;
-    }
-    let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
-    let days = days_from_civil(n(0..4)?, u32::try_from(n(5..7)?).ok()?, u32::try_from(n(8..10)?).ok()?);
-    Some(days * 86_400 + n(11..13)? * 3600 + n(14..16)? * 60 + n(17..19)?)
-}
-
-fn now_secs() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
-}
-
-pub fn iso(secs: i64) -> String {
-    let (y, m, d) = civil(secs.div_euclid(86_400));
-    let s = secs.rem_euclid(86_400);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", s / 3600, s / 60 % 60, s % 60)
-}
-
-pub fn now_iso() -> String {
-    iso(now_secs())
-}
-
-pub fn today() -> String {
-    now_iso()[..10].to_owned()
 }
 
 pub fn read_text(path: &Path) -> Res<String> {
@@ -487,6 +302,57 @@ pub fn private_dir(dir: &Path) -> Res<()> {
     Ok(())
 }
 
+/// What session start recorded for the session now running, under `.sdlc/` (never committed): its id, what was true
+/// when it started, and the notes already said in it.
+pub fn session_path(ctx: &Ctx) -> PathBuf {
+    ctx.root.join(".sdlc").join("session.json")
+}
+
+/// Start a session record: `fields` (e.g. whether Gortex was wired) plus the id. The said notes start empty, except on a
+/// compaction or resume (`source`) of the same session, which keeps them. A compaction or /clear runs in the Claude Code
+/// process that already started, which loaded its hooks and MCP servers then: the `fields` recorded at its start stay.
+/// Best effort.
+pub fn start_session(ctx: &Ctx, id: Option<&str>, source: Option<&str>, fields: Map<String, Value>) {
+    // A compaction or resume keeps the conversation: what was said in it stays said. A startup or /clear starts afresh.
+    let same = id.is_some() && matches!(source, Some("compact" | "resume"));
+    let previous = session(ctx);
+    let said = previous
+        .as_ref()
+        .filter(|r| same && r.get("session_id").and_then(Value::as_str) == id)
+        .and_then(|r| r.get("said").cloned())
+        .unwrap_or_else(|| json!([]));
+    let same_process = matches!(source, Some("compact" | "clear"));
+    let mut record = Map::new();
+    record.insert("session_id".into(), id.map_or(Value::Null, Value::from));
+    for (key, value) in fields {
+        let kept = previous.as_ref().filter(|_| same_process).and_then(|r| r.get(&key).cloned());
+        record.insert(key, kept.unwrap_or(value));
+    }
+    record.insert("said".into(), said);
+    let dir = ctx.root.join(".sdlc");
+    let _ = private_dir(&dir).and_then(|()| write_json(&session_path(ctx), &Value::Object(record)));
+}
+
+/// The current session record; None when session start never wrote one here.
+pub fn session(ctx: &Ctx) -> Option<Map<String, Value>> {
+    match read_json(&session_path(ctx), Value::Null) {
+        Ok(Value::Object(m)) => Some(m),
+        _ => None,
+    }
+}
+
+/// The `keys` not yet said in this session, now recorded as said (with no session record, everything, every time).
+pub fn say_once(ctx: &Ctx, keys: &[String]) -> Vec<String> {
+    let Some(mut record) = session(ctx) else { return keys.to_vec() };
+    let said: Vec<String> = strings(record.get("said"));
+    let fresh: Vec<String> = keys.iter().filter(|k| !said.contains(k)).cloned().collect();
+    if !fresh.is_empty() {
+        record.insert("said".into(), json!(said.iter().chain(&fresh).collect::<Vec<_>>()));
+        let _ = write_json(&session_path(ctx), &Value::Object(record));
+    }
+    fresh
+}
+
 pub fn write_json(path: &Path, data: &Value) -> Res<()> {
     write_whole(path, &(pyjson::dumps_pretty(data) + "\n"))
 }
@@ -541,7 +407,7 @@ pub const OFF_SWITCHES: &[&str] =
 
 /// A layer is on unless its `SDLC_<NAME>=off` switch is set or its config key (`[section] key`) is false.
 pub fn layer_on(ctx: &Ctx, switch: &str, key: &[&str]) -> Res<bool> {
-    Ok(!ctx.env.off(switch) && truthy(get(&config(ctx)?, key)))
+    Ok(!ctx.env.off(switch) && truthy(get(&*config(ctx)?, key)))
 }
 
 /// The last `n` characters of `text`.
@@ -555,6 +421,11 @@ pub fn regex(pattern: &str) -> regex::Regex {
     static CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, regex::Regex>>> = std::sync::LazyLock::new(Default::default);
     let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     cache.entry(pattern.to_owned()).or_insert_with(|| regex::Regex::new(pattern).expect("a valid pattern")).clone()
+}
+
+/// A bytes regex, for the patterns matched over file contents that need not be UTF-8; compile it once in a `LazyLock`.
+pub fn bytes_regex(pattern: &str) -> regex::bytes::Regex {
+    regex::bytes::Regex::new(pattern).expect("a valid pattern")
 }
 
 /// Python's `shlex.quote`.
@@ -577,6 +448,17 @@ pub fn git_dir(root: &Path) -> Option<PathBuf> {
     let text = fs::read_to_string(&dot).ok()?;
     let line = text.trim().strip_prefix("gitdir:")?;
     root.join(line.trim()).canonicalize().ok()
+}
+
+/// The git dir of the repository enclosing `root`: the nearest ancestor with a `.git` (a project rooted below the git
+/// top level by a nested `.sdlc.toml` has none of its own), found without spawning git, like `git rev-parse --git-dir`.
+pub fn enclosing_git_dir(root: &Path) -> Option<PathBuf> {
+    root.ancestors().find(|dir| dir.join(".git").exists()).and_then(git_dir)
+}
+
+/// Whether `root` is a linked worktree: its `.git` is a file naming the git dir, not the directory itself.
+pub fn is_linked_worktree(root: &Path) -> bool {
+    root.join(".git").is_file()
 }
 
 /// The git dir shared by every worktree of the repository checked out at `root`.

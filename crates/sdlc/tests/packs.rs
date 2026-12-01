@@ -196,20 +196,19 @@ fn pack_refuses_deploy_and_unknown_stages() {
     }
 }
 
+/// `.sdlc/graph.json` is never committed: a graph behind HEAD for a code file is rebuilt on demand, not refused (1.3).
 #[test]
-fn pack_refuses_stale_graph_by_content() {
+fn pack_rebuilds_a_graph_stale_by_content() {
     let (repo, _) = on();
     ready(&repo);
+    let placed = repo.read(".sdlc/graph.json");
     repo.commit_files("notes", &[("sdlc/feat/notes.md", "n\n")]);
     assert_eq!(pack(&repo, "plan", None)["ok"], true);
+    assert_eq!(repo.read(".sdlc/graph.json"), placed, "an exempt commit leaves the graph alone");
     repo.commit_files("util", &[("src/app/util.py", "u = 2\n")]);
     let v = pack(&repo, "plan", None);
-    assert!(
-        v["ok"] == false
-            && v["stale"].as_array().unwrap().contains(&json!("src/app/util.py"))
-            && v["reason"].as_str().unwrap().contains("sdlc knowledge refresh"),
-        "{v}"
-    );
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(sdlc::graph::built_at(&repo.read(".sdlc/graph.json")), Some(repo.head()));
 }
 
 #[test]
@@ -221,12 +220,13 @@ fn checkpoint_paths_do_not_stale_the_graph() {
 }
 
 #[test]
-fn pack_refuses_missing_graph() {
+fn pack_rebuilds_a_missing_graph() {
     let (repo, _) = on();
     ready(&repo);
     std::fs::remove_file(repo.path(".sdlc/graph.json")).unwrap();
     let v = pack(&repo, "plan", None);
-    assert!(v["ok"] == false && v["reason"].as_str().unwrap().contains("graph.json"));
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(sdlc::graph::built_at(&repo.read(".sdlc/graph.json")), Some(repo.head()));
 }
 
 #[test]
@@ -347,7 +347,7 @@ fn secret_scan_covers_every_language() {
     let (repo, _) = on();
     ready(&repo);
     repo.commit_files("intent", &[("sdlc/feat/intent.md", &INTENT.replace("src/web/api.py", "docs/guide.md"))]);
-    repo.regraph(&[("docs/guide.md", "-----BEGIN OPENSSH PRIVATE KEY-----\n")]);
+    repo.regraph(&[("docs/guide.md", concat!("-----BEGIN OPENSSH ", "PRIVATE KEY-----\n"))]);
     assert_eq!(pack(&repo, "plan", None)["findings"], json!(["docs/guide.md:1 SDLC-S002"]));
 }
 
@@ -381,6 +381,29 @@ fn budget_ladder_reports_every_rung() {
     repo.toml_config(&[("knowledge", &[("pack_max_tokens", json!(2))])]);
     assert_eq!(pack(&repo, "plan", Some(100))["steps"].as_array().unwrap().len(), 1);
     assert_eq!(pack(&repo, "plan", None)["steps"].as_array().unwrap().last().unwrap()["rung"], "seeds");
+}
+
+/// Repomix runs at most twice per pack (full, then compressed): the seeds-only rung is cut from the compressed run in Rust,
+/// using its per-file token counts, and the pack holds exactly the seeds.
+#[test]
+fn seeds_rung_is_cut_from_the_compressed_run() {
+    let (repo, tools) = on();
+    ready(&repo);
+    let v = pack(&repo, "plan", Some(5));
+    let calls = repomix_calls(&tools);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls.iter().all(|c| c.contains("--top-files-len 3")), "{calls:?}");
+    assert_eq!(
+        v["steps"],
+        json!([
+            {"rung": "full", "tokens": 28, "dropped": []},
+            {"rung": "compress", "tokens": 14, "dropped": []},
+            {"rung": "seeds", "tokens": 3, "dropped": ["src/app/core.py", "src/web/views.py"]},
+        ])
+    );
+    assert!(v["tokens"] == 3 && v["over_budget"] == false, "{v}");
+    let xml = std::fs::read_to_string(v["path"].as_str().unwrap()).unwrap();
+    assert!(xml.contains(r#"<file path="src/web/api.py">"#) && !xml.contains("core.py") && !xml.contains("views.py"), "{xml}");
 }
 
 #[test]
@@ -513,6 +536,12 @@ fn branch_with_change(repo: &Repo, changes: &[(&str, &str)]) {
     repo.write("sdlc/feat/review.md", REVIEW);
 }
 
+/// `test review` over a passing report stamped at HEAD: these tests are about the pack, so the report is written directly.
+fn run_review(repo: &Repo) -> Value {
+    repo.write("sdlc/feat/test-report.json", &json!({"passed": true, "head": repo.head()}).to_string());
+    repo.run(&["test", "review"])
+}
+
 fn reviewed() -> (Repo, FakeTools) {
     let mut repo = Repo::new();
     repo.accepted_plan();
@@ -524,9 +553,9 @@ fn reviewed() -> (Repo, FakeTools) {
 fn review_accepts_a_covering_pack() {
     let (repo, _) = reviewed();
     branch_with_change(&repo, &[("src/web/api.py", "a = 2\n")]);
-    let review = repo.run(&["test", "review"]);
+    let review = run_review(&repo);
     assert!(review["ok"] == true && review["pack"]["path"].as_str().unwrap().ends_with(".xml") && review["pack"]["rebuilt"] == true, "{review}");
-    let again = repo.run(&["test", "review"]);
+    let again = run_review(&repo);
     assert!(again["pack"].get("rebuilt").is_none() && again["pack"]["path"] == review["pack"]["path"]);
 }
 
@@ -537,7 +566,7 @@ fn review_reports_a_changed_file_missing_from_the_pack() {
     assert_eq!(repo.run(&["knowledge", "pack", "test"])["ok"], true);
     let first = repo.git(&["rev-list", "--max-parents=0", "HEAD"]);
     repo.write(".sdlc.toml", &format!("{}\n[knowledge]\npack_base = \"{first}\"\n", repo.read(".sdlc.toml").replace("[knowledge]", "[knowledge_old]")));
-    let review = repo.run(&["test", "review"]);
+    let review = run_review(&repo);
     assert!(
         review["ok"] == true && review["pack"]["ok"] == false && review["pack"]["missing"].as_array().unwrap().contains(&json!("src/app/util.py")),
         "{review}"
@@ -552,7 +581,7 @@ fn review_accounts_for_excluded_changes() {
     repo.regraph(&[]);
     let built = repo.run(&["knowledge", "pack", "test"]);
     assert!(built["ok"] == true && built["excluded"].as_array().unwrap().contains(&json!({"path": "link.py", "rule": "symlink"})), "{built}");
-    let review = repo.run(&["test", "review"]);
+    let review = run_review(&repo);
     assert_eq!(review["pack"]["excluded"], json!([{"path": "link.py", "rule": "symlink"}]));
 }
 
@@ -566,7 +595,7 @@ fn review_covers_renames_and_lock_files() {
     let built = repo.run(&["knowledge", "pack", "test"]);
     let files = built["files"].as_object().unwrap();
     assert!(built["ok"] == true && files.contains_key("src/app/helpers.py") && files.contains_key("uv.lock"), "{built}");
-    assert_eq!(repo.run(&["test", "review"])["ok"], true);
+    assert_eq!(run_review(&repo)["ok"], true);
 }
 
 #[test]
@@ -574,7 +603,7 @@ fn review_refused_for_a_secret_excluded_change() {
     let (repo, _) = reviewed();
     branch_with_change(&repo, &[("src/web/api.py", "a = 2\n"), ("deploy.pem", "k\n")]);
     assert_eq!(repo.run(&["knowledge", "pack", "test"])["ok"], true);
-    let refused = repo.run(&["test", "review"]);
+    let refused = run_review(&repo);
     assert!(refused["ok"] == false && refused["secrets"] == json!([{"path": "deploy.pem", "rule": "*.pem"}]), "{refused}");
 }
 
@@ -588,7 +617,7 @@ fn review_skips_deleted_binary_and_sdlc_owned_changes() {
     repo.regraph(&[]);
     let built = repo.run(&["knowledge", "pack", "test"]);
     assert_eq!(built["ok"], true, "{built}");
-    assert_eq!(repo.run(&["test", "review"])["ok"], true);
+    assert_eq!(run_review(&repo)["ok"], true);
 }
 
 #[test]
@@ -596,7 +625,7 @@ fn review_gate_skipped_visibly_when_off() {
     let (mut repo, _) = reviewed();
     branch_with_change(&repo, &[("src/web/api.py", "a = 2\n")]);
     repo.ctx.env.set("SDLC_PACKS", "off");
-    assert_eq!(repo.run(&["test", "review"])["pack"], json!({"ok": true, "skipped": "packs disabled (SDLC_PACKS=off)"}));
+    assert_eq!(run_review(&repo)["pack"], json!({"ok": true, "skipped": "packs disabled (SDLC_PACKS=off)"}));
 }
 
 #[test]
@@ -609,7 +638,7 @@ fn review_reports_a_change_excluded_only_by_uncommitted_state() {
     std::os::unix::fs::symlink(&elsewhere, repo.path("src/web")).unwrap();
     let built = repo.run(&["knowledge", "pack", "test"]);
     assert!(built["ok"] == true && built["excluded"].as_array().unwrap().contains(&json!({"path": "src/web/api.py", "rule": "outside root"})), "{built}");
-    let review = repo.run(&["test", "review"]);
+    let review = run_review(&repo);
     assert!(review["ok"] == true && review["pack"]["ok"] == false && review["pack"]["missing"] == json!(["src/web/api.py"]), "{review}");
 }
 
@@ -641,4 +670,35 @@ fn pack_adds_gortex_impact_files() {
     assert_eq!(v["files"]["src/app/util.py"], "gortex", "{v}");
     assert_eq!(v["files"]["src/app/core.py"], "callee", "the graph hop is kept: {v}");
     assert!(v["files"].get("other/z.py").is_none() && v["files"].get("z.py").is_none());
+}
+
+/// Repomix runs and installs are long calls: the child sees LONG_TIMEOUT (300 s), not the 30 s default.
+#[test]
+fn repomix_runs_and_installs_get_the_long_timeout() {
+    let (repo, tools) = on();
+    ready(&repo);
+    assert_eq!(pack(&repo, "plan", None)["ok"], true);
+    assert_eq!(std::fs::read_to_string(tools.bin.join("repomix.timeout")).unwrap().trim(), "300");
+    tools.uninstall("repomix");
+    repo.run(&["knowledge", "bootstrap", "--install"]);
+    assert!(tools.calls().contains(&"npm i -g repomix".to_owned()), "{:?}", tools.calls());
+    assert_eq!(std::fs::read_to_string(tools.bin.join("npm.timeout")).unwrap().trim(), "300");
+}
+
+/// A pack already built at HEAD is found before Gortex is asked anything: its key comes from the graph selection, so a
+/// reused pack costs no impact calls.
+#[test]
+fn reused_pack_asks_gortex_nothing() {
+    let (mut repo, tools) = on();
+    repo.gortex();
+    ready(&repo);
+    std::fs::write(repo.ctx.home_dir().join("impact.json"), json!({"symbols": [{"file": "x/src/app/util.py"}]}).to_string()).unwrap();
+    let first = pack(&repo, "plan", None);
+    assert_eq!(first["files"]["src/app/util.py"], "gortex", "{first}");
+    let (asked, repomix) = (repo.gortex_calls().lines().count(), repomix_calls(&tools).len());
+    let again = pack(&repo, "plan", None);
+    assert!(again["reused"] == true && again["path"] == first["path"], "{again}");
+    let since: Vec<String> = repo.gortex_calls().lines().skip(asked).map(str::to_owned).collect();
+    assert!(!since.iter().any(|c| c.contains("analyze --kind impact")), "{since:?}");
+    assert_eq!(repomix_calls(&tools).len(), repomix);
 }

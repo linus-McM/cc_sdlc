@@ -27,7 +27,7 @@ fn ok(v: &Value) -> bool {
 fn defaults_and_disabled_verdicts() {
     let mut repo = Repo::new();
     let conf = project::config(&repo.ctx).unwrap()["docs"].clone();
-    assert_eq!((conf["enabled"].clone(), conf["dir"].clone(), conf["quality"].clone()), (json!(true), json!("docs"), json!("showcase")));
+    assert_eq!((conf["enabled"].clone(), conf["dir"].clone(), conf["quality"].clone()), (json!(false), json!("docs"), json!("showcase")));
     assert_eq!((conf["open"].clone(), conf["min_node"].clone(), conf["min_version"].clone()), (json!(true), json!(18), json!("2.17")));
     assert_eq!(
         conf["types"],
@@ -70,6 +70,7 @@ fn render_delivers_html_and_receipt() {
         tools.calls().last().unwrap(),
         &format!("node archify.mjs deliver architecture {} {} --quality showcase --json update_check=1", src.display(), html.display())
     );
+    assert_eq!(std::fs::read_to_string(tools.bin.join("node-deliver.timeout")).unwrap().trim(), "300", "an Archify render is a long call");
 }
 
 #[test]

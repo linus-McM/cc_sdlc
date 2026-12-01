@@ -194,6 +194,15 @@ fn env_keeps_existing_settings_and_user_values() {
     assert_eq!(data["env"], json!({"CLAUDE_CODE_WORKFLOWS": "0", "CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS": "8"}));
 }
 
+/// A TOML boolean or number reaches the settings as TOML writes it (`true`, `8`), never as Python's `True`.
+#[test]
+fn env_writes_toml_scalars_as_toml_text() {
+    let repo = on();
+    repo.toml_config(&[("workflows.env", &[("CLAUDE_CODE_WORKFLOWS", json!(true)), ("CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS", json!(8))])]);
+    repo.run(&["workflows", "env"]);
+    assert_eq!(repo.json(SETTINGS)["env"], json!({"CLAUDE_CODE_WORKFLOWS": "true", "CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS": "8"}));
+}
+
 #[test]
 fn env_refuses_to_overwrite_unreadable_settings() {
     let repo = on();
@@ -260,15 +269,14 @@ fn pack_aware_workflows() {
     assert!(!script("release-readiness").contains("pack"));
 }
 
+/// Since 1.3 the stage entry verdict builds the facts and the pack itself (`workflow.args`): no command runs either step.
 #[test]
-fn commands_run_the_pack_step() {
-    for stage in ["plan", "design", "build", "test", "maintain"] {
-        assert!(command(stage).contains("sdlc knowledge pack"), "{stage}");
+fn commands_leave_facts_and_pack_to_the_entry_verdict() {
+    for (stage, _) in workflows::CATALOG {
+        let text = command(stage);
+        assert!(!text.contains("sdlc knowledge pack") && !text.contains("sdlc knowledge facts"), "{stage}");
+        assert!(text.contains("workflow.args") && text.contains("`args.pack`"), "{stage}");
     }
-    let (plan, test) = (command("plan"), command("test"));
-    assert!(plan.find("sdlc knowledge pack plan").unwrap() < plan.find("sdlc plan accept").unwrap());
-    assert!(test.rfind("sdlc knowledge pack test").unwrap() < test.find("`sdlc test review` validates").unwrap());
-    assert!(!command("deploy").contains("knowledge pack"));
 }
 
 #[test]
@@ -280,7 +288,8 @@ fn skeptics_get_a_narrow_ground_without_the_pack() {
         assert!(!verify.is_empty() && verify.iter().all(|l| l.contains("${NARROW}") && !l.contains("${GROUND}")), "{name}: a skeptic re-reads the pack");
         let narrow = narrow_re.captures(&text).unwrap()[1].to_owned();
         assert!(!narrow.contains("PACK_NOTE") && !narrow.contains("GROUND"), "{name}");
-        assert!(text.contains("maxItems"), "{name}");
+        // the plan critic has no cap since 1.3: one skeptic per lens checks every issue in one call
+        assert!(name == "plan-critic" || text.contains("maxItems"), "{name}");
     }
 }
 
@@ -288,12 +297,18 @@ fn skeptics_get_a_narrow_ground_without_the_pack() {
 fn stage_entry_verdicts_carry_the_workflow_gate() {
     let repo = on();
     let out = repo.run(&["plan", "new", "Some idea"]);
-    assert_eq!(out["workflow"], json!({"name": "sdlc:intent-scout", "run": false, "reason": "[workflows.run] plan is off: do the step inline"}));
+    assert_eq!(
+        out["workflow"],
+        json!({"name": "sdlc:intent-scout", "run": false, "reason": "[workflows.run] plan is off: do the step inline", "args": {"slug": "some-idea", "base": "main"}})
+    );
     assert!(repo.run(&["plan", "check"]).get("workflow").is_none());
     repo.fill("sdlc/some-idea/intent.md", INTENT_BODY);
     assert_eq!(repo.run(&["plan", "accept"])["ok"], true);
     repo.toml_config(&[("workflows.run", &[("design", json!(true))])]);
-    assert_eq!(repo.run(&["design", "new"])["workflow"], json!({"name": "sdlc:design-panel", "run": true, "reason": "[workflows.run] design is on"}));
+    assert_eq!(
+        repo.run(&["design", "new"])["workflow"],
+        json!({"name": "sdlc:design-panel", "run": true, "reason": "[workflows.run] design is on", "args": {"slug": "some-idea", "base": "main"}})
+    );
 }
 
 #[test]
@@ -382,14 +397,54 @@ fn prompts_route_code_questions_to_gortex() {
     }
 }
 
-/// Each stage fetches Gortex facts before its workflow step and passes them; each workflow reads them as data.
+/// Each stage passes the entry verdict's Gortex facts (`workflow.args.facts`) to its workflow; each workflow reads them as data.
 #[test]
 fn stages_pass_gortex_facts_to_their_workflows() {
     let plugin = common::plugin_dir();
     for (stage, name) in sdlc::workflows::CATALOG {
         let command = std::fs::read_to_string(plugin.join(format!("commands/{stage}.md"))).unwrap();
-        assert!(command.contains(&format!("sdlc knowledge facts {stage}")) && command.contains("`facts`"), "{stage}.md does not fetch and pass Gortex facts");
+        assert!(command.contains("args: workflow.args") && command.contains("`args.facts`"), "{stage}.md does not pass Gortex facts");
         let script = std::fs::read_to_string(plugin.join(format!("workflows/{name}.js"))).unwrap();
         assert!(script.contains("args.facts") && script.contains("FACTS_NOTE"), "{name}.js does not read args.facts");
+    }
+}
+
+/// The plan critic returns every issue a lens finds (no fixed cap) and one sampled skeptic per lens checks them all,
+/// instead of a skeptic per issue.
+#[test]
+fn plan_critic_has_no_issue_cap_and_one_skeptic_per_lens() {
+    let text = script("plan-critic");
+    assert!(!text.contains("maxItems: 6") && !text.contains("slice(0, 6)"), "the 6-issue cap is gone");
+    let verify: Vec<&str> = text.lines().filter(|l| l.contains("phase: 'Verify'")).collect();
+    assert_eq!(verify.len(), 1, "{verify:?}");
+    assert!(!verify[0].contains("issue, i") && verify[0].contains("verify:${lens.key}`"), "one skeptic per lens: {}", verify[0]);
+    assert!(!text.contains("found.issues.slice"), "a skeptic per issue");
+}
+
+/// review.js: the base comes from `args.base` (the entry verdict's `[knowledge] pack_base`), never a hardcoded `main`, and
+/// a requirement id such as `R1/R2` is two ids.
+#[test]
+fn review_takes_its_base_from_args_and_splits_requirement_ids() {
+    let text = script("review");
+    assert!(!text.contains("'main'"), "base is hardcoded");
+    let line = text.lines().find(|l| l.starts_with("const ids = ")).expect("a `const ids = ` requirement id parser");
+    let Ok(node) = which("node") else { return };
+    let out = std::process::Command::new(node)
+        .args(["-e", &format!("{line}\nconsole.log(JSON.stringify([ids('R1/R2'), ids('R3'), ids(4), ids('R10, R11'), ids('none')]))")])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(parsed, json!([["R1", "R2"], ["R3"], ["R4"], ["R10", "R11"], []]));
+}
+
+/// The stage commands carry the gate's contract, not the mechanics the verdicts now carry: each is under half its v1.2.0
+/// size (bytes of `git show 6c29a7f:plugin/commands/<stage>.md`).
+#[test]
+fn commands_are_under_half_their_v1_2_0_size() {
+    for (stage, v120) in [("plan", 5498), ("design", 5181), ("build", 8024), ("test", 7241), ("deploy", 5888), ("maintain", 5034)] {
+        let size = command(stage).len();
+        assert!(size * 2 < v120, "{stage}.md is {size} bytes, needs < {}", v120 / 2);
+        assert!(command(stage).contains("follow `next`") && command(stage).contains("`reason`"), "{stage}");
     }
 }

@@ -2,6 +2,7 @@
 //! authors a document, and no stage waits for one (`check` only reports).
 
 use crate::project::{self, Ctx, Opts, Res, Verdict, fail, fail_with, verdict};
+use crate::step::{Presence, Step, Stop, ran};
 use crate::{drafts, pyjson};
 use regex::Regex;
 use regex::bytes::Regex as BytesRegex;
@@ -23,11 +24,11 @@ pub const SOURCES: &[(&str, &[&str])] = &[
     ("maintain", &["bands.toml"]),
 ];
 
-static VALIDATION_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+/\d+ [a-z]+, \d+ errors, \d+ warnings$").expect("valid"));
-static STATUS_LINE: LazyLock<BytesRegex> = LazyLock::new(|| BytesRegex::new(r"\bStatus:\s*[A-Za-z-]+").expect("valid"));
-static DOCUMENTS_SECTION: LazyLock<BytesRegex> = LazyLock::new(|| BytesRegex::new(r"(?s)\n### Documents\n.*").expect("valid"));
-static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+(?:\.\d+)*").expect("valid"));
-static NODE_MAJOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^v?(\d+)").expect("valid"));
+static VALIDATION_LINE: LazyLock<Regex> = LazyLock::new(|| project::regex(r"^\d+/\d+ [a-z]+, \d+ errors, \d+ warnings$"));
+static STATUS_LINE: LazyLock<BytesRegex> = LazyLock::new(|| project::bytes_regex(r"\bStatus:\s*[A-Za-z-]+"));
+static DOCUMENTS_SECTION: LazyLock<BytesRegex> = LazyLock::new(|| project::bytes_regex(r"(?s)\n### Documents\n.*"));
+static VERSION: LazyLock<Regex> = LazyLock::new(|| project::regex(r"^\d+(?:\.\d+)*"));
+static NODE_MAJOR: LazyLock<Regex> = LazyLock::new(|| project::regex(r"^v?(\d+)"));
 
 pub fn install_cmd() -> String {
     INSTALL.join(" ")
@@ -44,7 +45,7 @@ pub fn enabled(ctx: &Ctx) -> Res<bool> {
 
 /// The [docs] table; `dir` is validated here because it becomes a path under the feature directory.
 pub fn cfg(ctx: &Ctx) -> Res<Value> {
-    let conf = project::get(&project::config(ctx)?, &["docs"]).cloned().unwrap_or_default();
+    let conf = project::get(&*project::config(ctx)?, &["docs"]).cloned().unwrap_or_default();
     let folder = match &conf["dir"] {
         Value::String(s) => s.clone(),
         other => other.to_string(),
@@ -128,7 +129,8 @@ pub fn mechanic(ctx: &Ctx, action: &str, stage: Option<&str>, slug: Option<&str>
 pub fn target(ctx: &Ctx, stage: Option<&str>, slug: Option<&str>) -> Res<PathBuf> {
     if !SOURCES.iter().any(|(s, _)| Some(*s) == stage) {
         let names: Vec<&str> = SOURCES.iter().map(|(s, _)| *s).collect();
-        return fail(format!("unknown stage {}; one of {}", stage.map_or("None".into(), pyjson::repr), names.join(", ")));
+        let shown = stage.map_or("no stage given".to_owned(), |s| format!("unknown stage {}", pyjson::repr(s)));
+        return fail(format!("{shown}; one of {}", names.join(", ")));
     }
     if stage == Some("maintain") { Ok(project::home(ctx)) } else { project::feature(ctx, slug) }
 }
@@ -142,7 +144,12 @@ pub fn sources(owner: &Path, stage: &str) -> Vec<PathBuf> {
 }
 
 pub fn sha256(data: &[u8]) -> String {
-    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    hex(&Sha256::digest(data))
+}
+
+/// Lowercase hex of a digest.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The bytes a document describes, minus what the pipeline itself rewrites after delivery: a missing source is empty,
@@ -169,7 +176,7 @@ pub fn digests(ctx: &Ctx, paths: &[PathBuf]) -> (Vec<Value>, String) {
         whole.update(format!("{rel}\n").as_bytes());
         whole.update(&data);
     }
-    (entries, whole.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    (entries, hex(&whole.finalize()))
 }
 
 /// The JSON object `deliver --json` prints (pretty-printed over many lines, after any progress text).
@@ -253,10 +260,10 @@ pub fn render(ctx: &Ctx, owner: &Path, stage: &str) -> Res {
     let script = skill_dir(ctx).join("bin").join("archify.mjs").to_string_lossy().into_owned();
     let (spec_s, html_s) = (spec.to_string_lossy().into_owned(), html.to_string_lossy().into_owned());
     let argv = ["node", script.as_str(), "deliver", kind.as_str(), spec_s.as_str(), html_s.as_str(), "--quality", quality.as_str(), "--json"];
-    let out = project::run_cmd(ctx, &argv, Opts { env: NO_NETWORK, ..Opts::default() });
+    let out = project::run_cmd(ctx, &argv, Opts { env: NO_NETWORK, ..Opts::long() });
     let receipt = if out.code == 0 { receipt_of(&out.stdout) } else { None };
     let Some(receipt) = receipt else {
-        let text = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+        let text = out.said();
         let tail = project::tail(text, 400);
         let what = if out.code != 0 { format!("exited {}", out.code) } else { "printed no receipt (exit 0)".into() };
         return fail_with(
@@ -362,11 +369,10 @@ pub fn documents(ctx: &Ctx, owner: &Path) -> Res<Vec<String>> {
         .collect())
 }
 
-// --- the `archify` bootstrap step, called from knowledge::STEPS ---
+// --- the `archify` bootstrap step, called from knowledge::bootstrap::STEPS ---
 
 /// The installed version as the step's detail (no subprocess); Skipped when docs are off or Node is unusable.
-pub fn archify_present(ctx: &Ctx, _: &Value) -> crate::knowledge::Step<crate::knowledge::Presence> {
-    use crate::knowledge::{Presence, Stop};
+pub fn archify_present(ctx: &Ctx, _: &Value) -> Step<Presence> {
     if !enabled(ctx)? {
         return Err(Stop::Skipped("docs disabled".into()));
     }
@@ -380,8 +386,7 @@ pub fn archify_present(ctx: &Ctx, _: &Value) -> crate::knowledge::Step<crate::kn
 }
 
 /// Third-party npm code runs only when the project opted in ([knowledge] auto_install); otherwise the command is reported.
-pub fn install_archify(ctx: &Ctx, conf: &Value) -> crate::knowledge::Step<String> {
-    use crate::knowledge::{Stop, ran};
+pub fn install_archify(ctx: &Ctx, conf: &Value) -> Step<String> {
     if !project::truthy(conf.get("auto_install")) {
         return Err(Stop::Skipped(format!(
             "Archify skill missing; install it with `{}`, or set [knowledge] auto_install = true and rerun `sdlc knowledge bootstrap`",

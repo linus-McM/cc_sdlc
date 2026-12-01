@@ -21,11 +21,11 @@ pub fn enabled(ctx: &Ctx) -> Res<bool> {
 /// Whether `stage` runs its workflow: `[workflows.run]` says so per stage, for every feature alike.
 pub fn gate(ctx: &Ctx, stage: Option<&str>) -> Res {
     let Some((stage, name)) = CATALOG.iter().find(|(s, _)| Some(*s) == stage) else {
-        let shown = stage.map_or("None".to_owned(), |s| format!("'{s}'"));
-        return fail(format!("unknown stage {shown}; expected one of {}", CATALOG.iter().map(|(s, _)| *s).collect::<Vec<_>>().join(", ")));
+        let shown = stage.map_or("no stage given".to_owned(), |s| format!("unknown stage '{s}'"));
+        return fail(format!("{shown}; expected one of {}", CATALOG.iter().map(|(s, _)| *s).collect::<Vec<_>>().join(", ")));
     };
     let on = enabled(ctx)?;
-    let wanted = project::truthy(project::get(&project::config(ctx)?, &["workflows", "run", stage]));
+    let wanted = project::truthy(project::get(&*project::config(ctx)?, &["workflows", "run", stage]));
     let why = if !on {
         "workflows are off".to_owned()
     } else if wanted {
@@ -38,8 +38,8 @@ pub fn gate(ctx: &Ctx, stage: Option<&str>) -> Res {
 
 pub const SETTINGS: &str = ".claude/settings.local.json";
 /// A checked-in .sdlc.toml must not reach PATH, NODE_OPTIONS or the shell.
-static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^CLAUDE_CODE_WORKFLOW[A-Z0-9_]*$").expect("valid"));
-static META: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?ms)^export const meta = (\{.*?^\})").expect("valid"));
+static KEY: LazyLock<Regex> = LazyLock::new(|| project::regex(r"^CLAUDE_CODE_WORKFLOW[A-Z0-9_]*$"));
+static META: LazyLock<Regex> = LazyLock::new(|| project::regex(r"(?ms)^export const meta = (\{.*?^\})"));
 
 /// The script's `export const meta` literal (written as JSON so the runtime can read it); phases as titles.
 pub fn meta(text: &str) -> Res<Value> {
@@ -57,18 +57,18 @@ pub fn catalog(ctx: &Ctx) -> Res {
 
 /// Merge `[workflows.env]` into the local settings; report which keys were written and which the user kept.
 pub fn env(ctx: &Ctx) -> Res {
-    let conf = project::get(&project::config(ctx)?, &["workflows"]).cloned().unwrap_or_default();
+    let conf = project::get(&*project::config(ctx)?, &["workflows"]).cloned().unwrap_or_default();
     if !(enabled(ctx)? && project::truthy(conf.get("auto_env")) && ctx.root.join(project::CONFIG_NAME).exists()) {
         return Ok(verdict(json!({"ok": true, "written": [], "kept": [], "reason": "workflow env is off (or this is not an sdlc project)"})));
     }
-    let wanted: Vec<(String, String)> = conf["env"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), crate::pyjson::str_of(v))).collect();
+    let wanted: Vec<(String, String)> = conf["env"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), crate::pyjson::scalar_text(v))).collect();
     let bad: Vec<&str> = wanted.iter().map(|(k, _)| k.as_str()).filter(|k| !KEY.is_match(k)).collect();
     if !bad.is_empty() {
         return fail(format!("[workflows.env] may only set CLAUDE_CODE_WORKFLOW* variables; refused: {}", bad.join(", ")));
     }
     let as_values: Vec<(String, Value)> = wanted.iter().map(|(k, v)| (k.clone(), Value::from(v.clone()))).collect();
     let (merged, written, kept) = merge_settings(ctx, "env", &as_values)?;
-    export(ctx, &wanted.iter().map(|(k, _)| (k.clone(), crate::pyjson::str_of(&merged[k]))).collect::<Vec<_>>())?;
+    export(ctx, &wanted.iter().map(|(k, _)| (k.clone(), crate::pyjson::scalar_text(&merged[k]))).collect::<Vec<_>>())?;
     let mut result = verdict(json!({"ok": true, "settings": SETTINGS, "written": written, "kept": kept}));
     if !written.is_empty() {
         result.insert("next".into(), "restart Claude Code so the new env reaches the Workflow tool".into());
@@ -96,7 +96,7 @@ pub fn merge_settings(ctx: &Ctx, key: &str, wanted: &[(String, Value)]) -> Res<M
     let mut merged: Map<String, Value> = wanted.iter().cloned().collect();
     merged.extend(current.clone());
     let written: Vec<String> = wanted.iter().filter(|(k, _)| !current.contains_key(k)).map(|(k, _)| k.clone()).collect();
-    let text = |v: &Value| crate::pyjson::str_of(v);
+    let text = |v: &Value| crate::pyjson::scalar_text(v);
     let kept: Vec<String> = wanted.iter().filter(|(k, v)| current.get(k).is_some_and(|c| text(c) != text(v))).map(|(k, _)| k.clone()).collect();
     if !written.is_empty() {
         let mut out = data.as_object().cloned().unwrap_or_default();

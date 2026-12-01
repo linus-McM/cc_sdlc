@@ -1,5 +1,6 @@
 //! JSON text as Python's `json.dumps` writes it (`ensure_ascii`, `", "` and `": "` separators, or
-//! `indent=2`), so verdicts and the files the Python runtime wrote compare byte for byte.
+//! `indent=2`), so the files the Python runtime wrote compare byte for byte. Printed verdicts use the same separators
+//! without `ensure_ascii` (`dumps_utf8`): Claude reads them, nothing diffs them.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -8,6 +9,7 @@ use std::io::{self, Write};
 
 struct Py {
     indent: Option<&'static [u8]>,
+    ascii: bool,
     level: usize,
     has_value: bool,
 }
@@ -76,6 +78,9 @@ impl Formatter for Py {
         Ok(())
     }
     fn write_string_fragment<W: ?Sized + Write>(&mut self, w: &mut W, fragment: &str) -> io::Result<()> {
+        if !self.ascii {
+            return w.write_all(fragment.as_bytes());
+        }
         for ch in fragment.chars() {
             if ch.is_ascii() {
                 w.write_all(&[ch as u8])?;
@@ -90,21 +95,35 @@ impl Formatter for Py {
     }
 }
 
-fn render(value: &Value, indent: Option<&'static [u8]>) -> String {
+fn render(value: &Value, indent: Option<&'static [u8]>, ascii: bool) -> String {
     let mut out = Vec::new();
-    let mut ser = Serializer::with_formatter(&mut out, Py { indent, level: 0, has_value: false });
+    let mut ser = Serializer::with_formatter(&mut out, Py { indent, ascii, level: 0, has_value: false });
     value.serialize(&mut ser).expect("a JSON value always serializes");
-    String::from_utf8(out).expect("ensure_ascii output is ASCII")
+    String::from_utf8(out).expect("serde_json writes UTF-8")
 }
 
 /// `json.dumps(value)`: one line.
 pub fn dumps(value: &Value) -> String {
-    render(value, None)
+    render(value, None, true)
+}
+
+/// `json.dumps(value, ensure_ascii=False)`: one line, non-ASCII text as is (`—`, not `\u2014`).
+pub fn dumps_utf8(value: &Value) -> String {
+    render(value, None, false)
 }
 
 /// `json.dumps(value, indent=2)`.
 pub fn dumps_pretty(value: &Value) -> String {
-    render(value, Some(b"  "))
+    render(value, Some(b"  "), true)
+}
+
+/// A TOML or JSON scalar as text the way TOML writes it: a string bare, `true`/`false`, numbers as written, null empty.
+pub fn scalar_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
 }
 
 /// Python's `repr(float)` for the values a verdict shows: `20.0`, `0.5`.

@@ -102,7 +102,7 @@ fn graph_json_has_node_link_shape() {
     assert_eq!(run["source_location"], "L9");
     assert_eq!(run["file_type"], "code");
     assert_eq!(run["_origin"], "ast");
-    assert!(run["community"].is_u64() && run["community_name"].is_string());
+    assert!(run["community"].is_string() && run["community_name"].is_string());
     let link = &g["links"][0];
     for key in ["source", "target", "relation", "confidence", "confidence_score", "source_file"] {
         assert!(link.get(key).is_some(), "link missing {key}");
@@ -173,4 +173,44 @@ fn write_retires_only_the_old_graph_sdlc_wrote() {
     let out = graph::write(&repo.ctx, &[]).unwrap();
     assert!(out.get("retired").is_none(), "{out:?}");
     assert!(repo.path("graphify-out/graph.json").exists() && repo.path("graphify-out/GRAPH_REPORT.md").exists());
+}
+
+/// A Go import path names its package directory: the longest directory it ends with wins, and every `.go` file there is
+/// imported. A Python module resolves at any depth (a `src/` layout), the first path in order when two match.
+#[test]
+fn go_and_python_imports_resolve_by_path_tail() {
+    let g = graph::build(
+        &src(&[
+            ("cmd/app/main.go", "package main\n\nimport \"example.com/m/pkg/util\"\n\nfunc main() {\n\tutil.Help()\n}\n"),
+            ("pkg/util/a.go", "package util\n\nfunc Help() {}\n"),
+            ("pkg/util/b.go", "package util\n\nfunc Other() {}\n"),
+            ("util/c.go", "package util\n\nfunc Help() {}\n"),
+            ("lib/x/mod.py", "def f():\n    return 1\n"),
+            ("src/x/mod.py", "def f():\n    return 1\n"),
+            ("app.py", "from x.mod import f\n\ndef g():\n    return f()\n"),
+        ]),
+        "abc1234",
+    );
+    let imports = links(&g, "imports");
+    assert!(imports.contains(&("cmd_app_main".into(), "pkg_util_a".into())), "{imports:?}");
+    assert!(imports.contains(&("cmd_app_main".into(), "pkg_util_b".into())), "{imports:?}");
+    assert!(!imports.iter().any(|(_, to)| to == "util_c"), "{imports:?}");
+    assert!(imports.contains(&("app".into(), "lib_x_mod".into())), "{imports:?}");
+    assert!(!imports.iter().any(|(_, to)| to == "src_x_mod"), "{imports:?}");
+}
+
+#[test]
+fn community_ids_stay_put_when_files_are_added() {
+    let mut files = src(PY);
+    files.push(("tools/a.py".into(), "from tools.b import b\n\ndef a():\n    return b()\n".into()));
+    files.push(("tools/b.py".into(), "def b():\n    return 2\n".into()));
+    let before = graph::build(&files, "abc1234");
+    // A file that sorts before every other one, in a community of its own.
+    files.push(("aaa/first.py".into(), "def first():\n    return 0\n".into()));
+    let after = graph::build(&files, "abc1234");
+    for f in ["src/app/core.py", "src/web/api.py", "tools/a.py"] {
+        assert_eq!(community(&before, f), community(&after, f), "{f}");
+    }
+    // A community is named by its lowest-sorted member path.
+    assert_eq!(community(&after, "tools/b.py"), json!("tools/a.py"));
 }

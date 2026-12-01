@@ -40,6 +40,7 @@ fn open_items_come_from_spec_concerns() {
 fn review_overwrites_with_findings() {
     let repo = Repo::new();
     repo.accepted_plan();
+    repo.tested();
     repo.write("sdlc/feat/review.md", "# Review\n\n## Bugs\n- none\n\n## Security\n- none\n\n## Compliance\n- R1: met, tests/test_feat.py\n- Nit: name\n");
     assert_eq!(repo.run(&["test", "review"])["handover"], HANDOVER);
     let text = repo.read(HANDOVER);
@@ -78,4 +79,19 @@ fn a_failed_handover_does_not_fail_the_boundary() {
     assert_eq!(out["ok"], true);
     assert_eq!(out["handover"]["ok"], false);
     assert!(out["handover"]["reason"].as_str().unwrap().starts_with("handover not written: "));
+}
+
+#[test]
+fn handover_boundaries_come_from_the_command_table() {
+    use sdlc::{cli, handover};
+    for (stage, action) in [("plan", "accept"), ("design", "accept"), ("build", "accept"), ("test", "review"), ("deploy", "record")] {
+        assert!(handover::boundary(stage, Some(action)), "{stage} {action}");
+        assert!(cli::boundary(stage, Some(action)).is_some(), "{stage} {action}");
+    }
+    for (stage, action) in [("maintain", "propose"), ("maintain", "lesson"), ("knowledge", "refresh"), ("build", "red"), ("plan", "new")] {
+        assert!(!handover::boundary(stage, Some(action)), "{stage} {action}");
+    }
+    let refreshing: Vec<(&str, Option<&str>)> = cli::COMMANDS.iter().filter(|c| c.refresh).map(|c| (c.stage, c.action)).collect();
+    assert_eq!(refreshing, [("test", Some("review")), ("deploy", Some("record")), ("maintain", Some("lesson"))]);
+    assert!(cli::COMMANDS.iter().all(|c| c.boundary.is_some() || !(c.handover || c.refresh)));
 }

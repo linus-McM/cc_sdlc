@@ -33,6 +33,12 @@ fn bundle_files(repo: &Repo) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
+/// A concept with only a title and description, for the index tests.
+fn bare(path: &str, title: &str, description: &str) -> k::Concept {
+    let front = json!({"title": title, "description": description}).as_object().unwrap().clone();
+    k::Concept { path: path.into(), front, sources: vec![], body: String::new() }
+}
+
 fn md_names(repo: &Repo) -> Vec<String> {
     bundle_files(repo).into_keys().filter(|n| n.ends_with(".md")).collect()
 }
@@ -49,8 +55,10 @@ fn refreshed() -> (Repo, common::FakeTools) {
     (repo, tools)
 }
 
-const STEP_NAMES: [&str; 9] = ["archify", "hooks", "graph", "repomix", "bundle", "claude_md", "gortex", "gortex_setup", "gortex_track"];
+const STEP_NAMES: [&str; 8] = ["archify", "graph", "repomix", "bundle", "claude_md", "gortex", "gortex_setup", "gortex_track"];
 const GORTEX_BLOCK: &str = "#!/bin/sh\n# gortex-managed:post-commit:begin\ngortex wiki .\n# gortex-managed:post-commit:end\n";
+/// The block 1.0 to 1.2 installed; bootstrap now removes it.
+const OLD_BLOCK: &str = "# sdlc-knowledge-start\n# Rebuilds the code graph and the OKF bundle after each commit. Installed by: sdlc knowledge bootstrap\n\"/p/bin/sdlc\" hook post-commit >/dev/null 2>&1 &\n# sdlc-knowledge-end\n";
 const LEGACY_BLOCK: &str = "# sdlc-knowledge-start\n# Regenerates the OKF bundle after Graphify's rebuild. Installed by: sdlc knowledge bootstrap\n[ \"${GRAPHIFY_SKIP_HOOK:-0}\" = \"1\" ] && exit 0\ncommand -v uv >/dev/null 2>&1 || exit 0\n(\n  uv run --no-project \"/old/plugin/0.10.2/scripts/sdlc.py\" knowledge refresh\n) >>\"$HOME/.cache/sdlc-knowledge.log\" 2>&1 &\n# sdlc-knowledge-end\n";
 
 #[test]
@@ -59,7 +67,7 @@ fn defaults_and_disabled_verdicts() {
     let conf = sdlc::project::config(&repo.ctx).unwrap()["knowledge"].clone();
     assert_eq!(
         conf,
-        json!({"enabled": true, "auto_install": false, "bundle": "sdlc/knowledge", "claude_md_pointer": true, "clean_every": 5, "max_behind": 1, "stale_after_days": 14,
+        json!({"enabled": true, "auto_install": false, "bundle": "sdlc/knowledge", "claude_md_pointer": false, "modules": false, "hubs": false, "clean_every": 5, "max_behind": 1, "stale_after_days": 14,
                "pack_max_tokens": 60000, "pack_hops": 1, "pack_base": "main", "min_community_nodes": 3, "god_nodes": 10,
                "ignore": ["sdlc/*/references/", "sdlc/*/docs/", "sdlc/docs/", "sdlc/knowledge/", ".sdlc/", ".venv/"], "pack_stage_tokens": {"plan": 20000, "design": 30000}})
     );
@@ -110,7 +118,6 @@ fn bootstrap_installs_in_order_and_reports_steps() {
     assert_eq!(out["steps"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect::<Vec<_>>(), STEP_NAMES);
     let want: BTreeMap<String, String> = [
         ("archify", "skipped"),
-        ("hooks", "installed"),
         ("graph", "built"),
         ("repomix", "skipped"),
         ("bundle", "built"),
@@ -137,11 +144,10 @@ fn bootstrap_healthy_project_is_all_present() {
     let mut repo = Repo::new();
     repo.knowledge();
     repo.run(&["knowledge", "bootstrap"]);
-    let hook = repo.read(".git/hooks/post-commit");
     let again = repo.run(&["knowledge", "bootstrap"]);
     assert!(states(&again).values().all(|s| s == "present" || s == "skipped"), "{again}");
     assert_eq!(again["ok"], true);
-    assert_eq!(repo.read(".git/hooks/post-commit"), hook);
+    assert!(!repo.path(".git/hooks/post-commit").exists(), "bootstrap installs no git hook");
     assert_eq!(repo.read("CLAUDE.md").matches("<!-- sdlc-knowledge-start -->").count(), 1);
     assert_eq!(sdlc::knowledge::brief(sdlc::project::verdict(again))["steps"], "all present");
 }
@@ -153,46 +159,30 @@ fn bootstrap_check_mode_installs_nothing() {
     let out = repo.run(&["knowledge", "bootstrap", "check"]);
     assert_eq!((out["ok"].clone(), out["mode"].clone()), (json!(false), json!("check")));
     let st = states(&out);
-    assert_eq!((st["hooks"].as_str(), st["graph"].as_str(), st["bundle"].as_str()), ("missing", "missing", "missing"));
-    assert_eq!(out["reason"], "missing: hooks, graph, bundle, claude_md (run `sdlc knowledge bootstrap` to install)");
+    assert_eq!((st.get("hooks"), st["graph"].as_str(), st["bundle"].as_str()), (None, "missing", "missing"));
+    assert_eq!(out["reason"], "missing: graph, bundle, claude_md (run `sdlc knowledge bootstrap` to install)");
     assert!(!repo.path("CLAUDE.md").exists() && !repo.path(".git/hooks/post-commit").exists() && !repo.path("graphify-out").exists());
 }
 
+/// The post-commit refresh is gone (1.3): bootstrap removes the block any earlier version installed, keeps every other
+/// line of the hook and its exec bit, and reports `removed_post_commit`; check mode never touches it.
 #[test]
-fn hook_block_idempotent_and_removable() {
+fn bootstrap_removes_the_old_post_commit_block() {
     let mut repo = Repo::new();
     repo.knowledge();
     let hook = repo.path(".git/hooks/post-commit");
-    repo.write(".git/hooks/post-commit", GORTEX_BLOCK);
-    assert_eq!(k::install_hook(&repo.ctx).unwrap()["ok"], true);
-    assert_eq!(k::install_hook(&repo.ctx).unwrap()["ok"], true);
-    let text = repo.read(".git/hooks/post-commit");
-    assert_eq!((text.matches("# sdlc-knowledge-start").count(), text.matches("# sdlc-knowledge-end").count()), (1, 1));
-    assert!(text.find("# gortex-managed:post-commit:end").unwrap() < text.find("# sdlc-knowledge-start").unwrap());
-    let ours = text.split("# sdlc-knowledge-start").nth(1).unwrap();
-    let plugin = common::plugin_dir();
-    assert!(ours.contains(&format!("\"{}/bin/sdlc\" hook post-commit", plugin.display())), "{ours}");
-    assert!(!ours.contains("uv") && !ours.contains("python") && !ours.contains("sdlc.py"), "{ours}");
-    assert_eq!(ours.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).count(), 1, "one line runs the binary");
-    use std::os::unix::fs::PermissionsExt;
-    assert!(std::fs::metadata(&hook).unwrap().permissions().mode() & 0o111 != 0);
-    assert_eq!(repo.run(&["knowledge", "unhook"])["removed"], true);
-    assert_eq!(repo.read(".git/hooks/post-commit"), GORTEX_BLOCK);
-    std::fs::remove_file(&hook).unwrap();
-    k::install_hook(&repo.ctx).unwrap();
-    assert!(repo.read(".git/hooks/post-commit").starts_with("#!/bin/sh\n"));
-}
-
-#[test]
-fn rewrites_legacy_post_commit_block() {
-    let mut repo = Repo::new();
-    repo.knowledge();
-    repo.write(".git/hooks/post-commit", &format!("#!/bin/sh\n{LEGACY_BLOCK}"));
-    let out = repo.run(&["knowledge", "bootstrap"]);
-    assert_eq!(states(&out)["hooks"], "installed");
-    let text = repo.read(".git/hooks/post-commit");
-    assert!(!text.contains("uv run --no-project") && !text.contains("sdlc.py") && text.contains("hook post-commit"));
-    assert_eq!(text.matches("# sdlc-knowledge-start").count(), 1);
+    for block in [OLD_BLOCK, LEGACY_BLOCK] {
+        repo.write(".git/hooks/post-commit", &format!("{GORTEX_BLOCK}{block}"));
+        std::process::Command::new("chmod").args(["755", hook.to_str().unwrap()]).status().unwrap();
+        assert_eq!(repo.run(&["knowledge", "bootstrap", "check"]).get("removed_post_commit"), None);
+        assert!(repo.read(".git/hooks/post-commit").contains("# sdlc-knowledge-start"));
+        let out = repo.run(&["knowledge", "bootstrap"]);
+        assert_eq!(out["removed_post_commit"], true, "{out}");
+        assert_eq!(repo.read(".git/hooks/post-commit"), GORTEX_BLOCK);
+        use std::os::unix::fs::PermissionsExt;
+        assert!(std::fs::metadata(&hook).unwrap().permissions().mode() & 0o111 != 0);
+        assert_eq!(repo.run(&["knowledge", "bootstrap"])["removed_post_commit"], false);
+    }
 }
 
 #[test]
@@ -203,7 +193,7 @@ fn unhook_removes_legacy_and_new_block() {
     let out = repo.run(&["knowledge", "unhook"]);
     assert_eq!(out["removed"], true);
     assert_eq!(repo.read(".git/hooks/post-commit"), GORTEX_BLOCK);
-    k::install_hook(&repo.ctx).unwrap();
+    repo.write(".git/hooks/post-commit", &format!("{GORTEX_BLOCK}{OLD_BLOCK}"));
     assert_eq!(repo.run(&["knowledge", "unhook"])["removed"], true);
     assert_eq!(repo.read(".git/hooks/post-commit"), GORTEX_BLOCK);
     assert_eq!(repo.run(&["knowledge", "unhook"])["removed"], false);
@@ -215,9 +205,10 @@ fn gortex_githook_block_reported() {
     repo.knowledge();
     repo.write(".git/hooks/post-commit", GORTEX_BLOCK);
     let out = repo.run(&["knowledge", "bootstrap"]);
-    assert!(step(&out, "hooks")["detail"].as_str().unwrap().contains("`gortex githook uninstall post-commit`"), "{out}");
+    assert!(out["notes"][0].as_str().unwrap().contains("`gortex githook uninstall post-commit`"), "{out}");
     let again = repo.run(&["knowledge", "bootstrap"]);
-    assert!(step(&again, "hooks")["detail"].as_str().unwrap().contains("`gortex githook uninstall post-commit`"), "{again}");
+    assert!(again["notes"][0].as_str().unwrap().contains("`gortex githook uninstall post-commit`"), "{again}");
+    assert_eq!(repo.read(".git/hooks/post-commit"), GORTEX_BLOCK, "another tool's block is left alone");
 }
 
 #[test]
@@ -309,8 +300,9 @@ fn refresh_builds_bundle_from_graph_and_artifacts() {
     let (m, body) = k::split_document(&repo.read("sdlc/knowledge/modules/api-py.md"));
     assert_eq!((m["type"].clone(), m["resource"].clone()), (json!("Module"), json!("src/web")));
     assert!(m["description"].as_str().unwrap().starts_with("Code community ") && !m["tags"].to_string().contains("graphify"));
-    assert!(body.split("# Depends on").nth(1).unwrap().split("# Inferred").next().unwrap().contains("[core.py](/modules/core-py.md)"));
-    assert!(body.split("# Inferred").nth(1).unwrap().split("# Features").next().unwrap().contains("[core.py](/modules/core-py.md)"));
+    // sdlc's graph writes only EXTRACTED links, so every link to another module is a dependency: no Inferred section.
+    assert!(body.split("# Depends on").nth(1).unwrap().split("# Features").next().unwrap().contains("[core.py](/modules/core-py.md)"));
+    assert!(!body.contains("# Inferred"), "{body}");
     assert!(body.contains("get() (src/web/api.py:L12)"));
     let (h, body) = k::split_document(&repo.read("sdlc/knowledge/hubs/run.md"));
     assert!(h["type"] == "Hub" && body.contains("[core.py](/modules/core-py.md)") && h["description"].as_str().unwrap().starts_with("God node with degree"));
@@ -329,7 +321,8 @@ fn refresh_builds_bundle_from_graph_and_artifacts() {
     assert_eq!(log.matches("**Creation**").count(), 10);
     let state = repo.json("sdlc/knowledge/.state.json");
     assert_eq!((state["commit"].clone(), state["updates"].clone()), (json!(repo.head()), json!(1)));
-    let rows: Vec<Value> = repo.read("sdlc/metrics.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert!(!repo.read("sdlc/metrics.jsonl").contains("knowledge_"), "the user's metrics file holds no knowledge rows");
+    let rows: Vec<Value> = repo.read(".sdlc/knowledge-metrics.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let tail = &rows[rows.len() - 5..];
     assert_eq!(
         tail.iter().map(|r| r["metric"].as_str().unwrap()).collect::<Vec<_>>(),
@@ -352,7 +345,7 @@ fn top_index_shortens_descriptions_on_a_word_boundary() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = sdlc::project::Ctx::new(dir.path(), common::base_env());
     let long = format!("src/app/{}", (0..40).map(|i| format!("file{i}.py")).collect::<Vec<_>>().join(" "));
-    k::write_indexes(&ctx, dir.path(), &[k::Concept::bare("modules/app.md", "app", &long)]).unwrap();
+    k::write_indexes(&ctx, dir.path(), &[bare("modules/app.md", "app", &long)]).unwrap();
     let top = std::fs::read_to_string(dir.path().join("index.md")).unwrap();
     let line = top.lines().find(|x| x.starts_with("* [app]")).unwrap();
     let desc = line.split_once(" - ").unwrap().1;
@@ -365,7 +358,7 @@ fn top_index_shortens_descriptions_on_a_word_boundary() {
 fn top_index_caps_each_section_and_points_at_the_sub_index() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = sdlc::project::Ctx::new(dir.path(), common::base_env());
-    let concepts: Vec<k::Concept> = (0..18).map(|i| k::Concept::bare(&format!("modules/m{i:02}.md"), &format!("m{i:02}"), "short")).collect();
+    let concepts: Vec<k::Concept> = (0..18).map(|i| bare(&format!("modules/m{i:02}.md"), &format!("m{i:02}"), "short")).collect();
     k::write_indexes(&ctx, dir.path(), &concepts).unwrap();
     let top = std::fs::read_to_string(dir.path().join("index.md")).unwrap();
     let modules: Vec<&str> = top.split("# Modules\n").nth(1).unwrap().split("\n\n").next().unwrap().lines().collect();
@@ -383,7 +376,8 @@ fn refresh_is_idempotent() {
     assert_eq!((out["created"].clone(), out["updated"].clone()), (json!(0), json!(0)), "{out}");
     let after = bundle_files(&repo);
     let changed: Vec<&String> = after.keys().filter(|n| before.get(*n) != after.get(*n)).collect();
-    assert!(changed.iter().all(|n| *n == ".state.json"), "{changed:?}");
+    assert!(changed.is_empty(), "a refresh with nothing to do writes nothing, not even .state.json: {changed:?}");
+    assert_eq!(out["changed"], false);
 }
 
 #[test]
@@ -520,17 +514,17 @@ fn status_reports_behind_and_clean_cadence() {
     repo.write("src/app/util.py", "# changed twice\n");
     repo.commit_all("two");
     let out = repo.run(&["knowledge", "status"]);
-    assert_eq!((out["ok"].clone(), out["rebuild"].clone()), (json!(false), json!("clean")));
+    assert_eq!((out["ok"].clone(), out["rebuild"].clone()), (json!(false), json!("incremental")), "being behind never forces a clean rebuild");
     let reasons: Vec<&str> = out["reasons"].as_array().unwrap().iter().map(|r| r.as_str().unwrap()).collect();
     assert!(
         reasons.iter().any(|r| r.contains("bundle") && r.contains("2 commits")) && reasons.iter().any(|r| r.starts_with("graph is 2 commits behind")),
         "{reasons:?}"
     );
     let out = repo.run(&["knowledge", "refresh"]);
-    assert_eq!(out["rebuild"], "clean");
+    assert_eq!(out["rebuild"], "incremental");
     assert_eq!(sdlc::graph::built_at(&repo.read(".sdlc/graph.json")), Some(repo.head()), "the refresh rebuilt the graph at HEAD");
     let state = repo.json("sdlc/knowledge/.state.json");
-    assert_eq!((state["updates"].clone(), state["commit"].clone()), (json!(1), json!(repo.head())));
+    assert!(state["updates"].as_i64().unwrap() > 1 && state["commit"] == json!(repo.head()), "{state}");
     let out = repo.run(&["knowledge", "status"]);
     assert_eq!((out["ok"].clone(), out["graph"]["behind"].clone(), out["bundle"]["behind"].clone()), (json!(true), json!(0), json!(0)));
     let mut st = state.clone();
@@ -543,30 +537,21 @@ fn status_reports_behind_and_clean_cadence() {
 }
 
 #[test]
-fn linked_worktree_leaves_shared_hook_to_primary() {
+fn linked_worktree_bootstrap_removes_the_shared_block() {
     let mut repo = Repo::new();
     repo.knowledge();
-    repo.run(&["knowledge", "bootstrap"]);
-    let hook = ".git/hooks/post-commit";
-    let plugin = common::plugin_dir().to_string_lossy().into_owned();
-    let stale = repo.read(hook).replace(&plugin, "/elsewhere/plugin");
-    repo.write(hook, &stale);
+    repo.write(".git/hooks/post-commit", &format!("{GORTEX_BLOCK}{OLD_BLOCK}"));
     let wt = repo.tmp.path().join("wt");
     repo.git(&["worktree", "add", "-q", "--detach", wt.to_str().unwrap(), "HEAD"]);
     let ctx = sdlc::project::Ctx::new(&wt, repo.ctx.env.clone());
     let out = Value::Object(sdlc::cli::main(&["knowledge", "bootstrap"], &ctx).unwrap());
-    assert_eq!(out["ok"], true, "{out}");
-    assert_eq!(states(&out)["hooks"], "present");
-    assert_eq!(repo.read(hook), stale);
-    assert!(k::install_hook(&ctx).unwrap_err().verdict["reason"].as_str().unwrap().contains("linked worktree"));
+    assert!(out["ok"] == true && out["removed_post_commit"] == true, "{out}");
+    assert_eq!(repo.read(".git/hooks/post-commit"), GORTEX_BLOCK);
     repo.git(&["worktree", "remove", "--force", wt.to_str().unwrap()]);
-    let out = repo.run(&["knowledge", "bootstrap"]);
-    assert_eq!(states(&out)["hooks"], "installed");
-    assert!(repo.read(hook).contains(&plugin) && !repo.read(hook).contains("/elsewhere/plugin"));
 }
 
 #[test]
-fn linked_worktree_bootstrap_skips_hooks_and_continues() {
+fn linked_worktree_bootstrap_builds_graph_and_bundle() {
     let mut repo = Repo::new();
     repo.knowledge();
     let wt = repo.tmp.path().join("wt2");
@@ -574,8 +559,7 @@ fn linked_worktree_bootstrap_skips_hooks_and_continues() {
     let ctx = sdlc::project::Ctx::new(&wt, repo.ctx.env.clone());
     let out = Value::Object(sdlc::cli::main(&["knowledge", "bootstrap"], &ctx).unwrap());
     let st = states(&out);
-    assert!(out["ok"] == true && st["hooks"] == "skipped" && st["graph"] == "built" && st["bundle"] == "built", "{out}");
-    assert!(step(&out, "hooks")["detail"].as_str().unwrap().contains("primary checkout"));
+    assert!(out["ok"] == true && !st.contains_key("hooks") && st["graph"] == "built" && st["bundle"] == "built", "{out}");
     repo.git(&["worktree", "remove", "--force", wt.to_str().unwrap()]);
 }
 
@@ -654,7 +638,7 @@ fn bootstrap_archify_step_skips_installs_and_reports() {
     assert_eq!(step(&out, "archify")["state"], "skipped", "{out}");
     let detail = step(&out, "archify")["detail"].as_str().unwrap().to_owned();
     assert!(detail.contains("node >= 18") && detail.contains("npx -y skills add tt-a1i/archify"));
-    assert_eq!(states(&out)["hooks"], "present");
+    assert_eq!(states(&out)["graph"], "present");
     tools.install("node", common::FAKE_NODE);
     let out = repo.run(&["knowledge", "bootstrap", "check"]);
     assert!(
@@ -674,7 +658,7 @@ fn bootstrap_archify_step_skips_installs_and_reports() {
     );
     assert!(
         out["reason"].as_str().unwrap().starts_with("bootstrap step archify failed")
-            && states(&out)["hooks"] == "present"
+            && states(&out)["graph"] == "present"
             && states(&out)["bundle"] == "present"
     );
     tools.install("npx", common::FAKE_NPX);
@@ -707,6 +691,7 @@ fn feature_concept_lists_documents() {
     let humans: Vec<Value> =
         front(&repo, concept)["verified"].as_array().unwrap().iter().filter(|v| v["by"].as_str().unwrap().starts_with("human:")).cloned().collect();
     repo.on("SDLC_DOCS");
+    repo.enable("docs", "enabled");
     let tools = repo.sandbox();
     tools.install("node", common::FAKE_NODE);
     common::install_fake_archify(&tools.config_dir);
@@ -763,97 +748,50 @@ fn entry_verdict_carries_knowledge_note() {
 }
 
 #[test]
-fn post_commit_rules_run_in_binary() {
-    let mut repo = Repo::new();
-    repo.knowledge();
-    repo.on("SDLC_CHECKPOINT");
-    repo.write(".sdlc.toml", "");
-    repo.commit_all("config");
-    assert_eq!(repo.run(&["knowledge", "bootstrap"])["ok"], true);
-    repo.commit_all("bootstrap output");
-    let log = repo.tmp.path().join("home/.cache/sdlc-knowledge.log");
-    let before = repo.git(&["log", "--format=%s"]).lines().count();
-    repo.ctx.env.set("SDLC_SKIP_HOOK", "1");
-    k::post_commit(&repo.ctx).unwrap();
-    assert_eq!(repo.git(&["log", "--format=%s"]).lines().count(), before, "skipped under SDLC_SKIP_HOOK");
-    repo.ctx.env.remove("SDLC_SKIP_HOOK");
-    repo.write(".git/MERGE_HEAD", &repo.head());
-    k::post_commit(&repo.ctx).unwrap();
-    std::fs::remove_file(repo.path(".git/MERGE_HEAD")).unwrap();
-    assert_eq!(repo.git(&["log", "--format=%s"]).lines().count(), before, "skipped during a merge");
-    repo.write("sdlc/knowledge/log.md", "# only the bundle\n");
-    repo.commit_all("bundle only");
-    let only = repo.git(&["log", "--format=%s"]).lines().count();
-    k::post_commit(&repo.ctx).unwrap();
-    assert_eq!(repo.git(&["log", "--format=%s"]).lines().count(), only, "a bundle-only commit never refreshes");
-    repo.write("src/a.py", "def a():\n    return 1\n");
-    repo.commit_all("code");
-    let code = repo.head();
-    k::post_commit(&repo.ctx).unwrap();
-    assert!(repo.git(&["log", "-1", "--format=%s"]).starts_with("knowledge: refresh — sdlc/knowledge"));
-    assert_eq!(sdlc::graph::built_at(&repo.read(".sdlc/graph.json")), Some(code.clone()));
-    let text = std::fs::read_to_string(&log).unwrap();
-    assert!(text.contains("[sdlc knowledge]") && text.contains("refresh after"), "{text}");
-    assert!(!k::superseded(&repo.ctx, &code), "the commit that ran is the pending one");
-    std::fs::write(repo.path(".git/sdlc/refresh-pending"), "deadbeef\n").unwrap();
-    assert!(k::superseded(&repo.ctx, &repo.head()));
-    let wt = repo.tmp.path().join("wt3");
-    repo.git(&["worktree", "add", "-q", "--detach", wt.to_str().unwrap(), "HEAD"]);
-    let linked = sdlc::project::Ctx::new(&wt, repo.ctx.env.clone());
-    let tip = repo.git(&["log", "--format=%s"]).lines().count();
-    k::post_commit(&linked).unwrap();
-    assert_eq!(repo.git(&["log", "--format=%s"]).lines().count(), tip, "a linked worktree leaves the refresh to the primary");
-    repo.git(&["worktree", "remove", "--force", wt.to_str().unwrap()]);
-}
-
-#[test]
 fn session_start_context_lists_steps() {
     let mut repo = Repo::new();
     repo.knowledge();
     let payload = json!({"hook_event_name": "SessionStart", "cwd": repo.root});
     let out = sdlc::hooks::session_start(&payload, &repo.ctx).unwrap().unwrap();
     let text = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_owned();
-    assert!(text.contains("hooks: missing") && text.contains("sdlc knowledge bootstrap") && text.contains("archify: skipped"), "{text}");
+    assert!(text.contains("graph: missing") && text.contains("sdlc knowledge bootstrap") && text.contains("archify: skipped"), "{text}");
     assert!(!repo.path(".git/hooks/post-commit").exists());
     repo.toml_config(&[("knowledge", &[("auto_install", json!(true))])]);
     let text = sdlc::hooks::session_start(&payload, &repo.ctx).unwrap().unwrap()["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_owned();
-    assert!(text.contains("hooks: installed") && text.contains("bundle: built") && text.contains("sdlc/knowledge/index.md"), "{text}");
+    assert!(text.contains("graph: built") && text.contains("bundle: built") && text.contains("sdlc/knowledge/index.md"), "{text}");
+    assert!(!repo.path(".git/hooks/post-commit").exists());
     let text = sdlc::hooks::session_start(&payload, &repo.ctx).unwrap().unwrap()["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_owned();
     assert!(text.contains("all present") && text.contains("sdlc knowledge status") && !text.contains("graphify query"), "{text}");
 }
 
 #[test]
-fn session_start_repairs_a_stale_hook_block_without_auto_install() {
+fn session_start_removes_the_old_block_without_auto_install() {
     let mut repo = Repo::new();
     repo.knowledge();
     let payload = json!({"cwd": repo.root});
     repo.toml_config(&[("knowledge", &[("auto_install", json!(true))])]);
     sdlc::hooks::session_start(&payload, &repo.ctx).unwrap();
     repo.toml_config(&[("knowledge", &[("auto_install", json!(false))])]);
-    let plugin = common::plugin_dir().to_string_lossy().into_owned();
-    repo.write(".git/hooks/post-commit", &repo.read(".git/hooks/post-commit").replace(&plugin, "/old/plugin/0.3.0"));
+    repo.write(".git/hooks/post-commit", &format!("#!/bin/sh\n{OLD_BLOCK}"));
     let text = sdlc::hooks::session_start(&payload, &repo.ctx).unwrap().unwrap()["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_owned();
-    assert!(!repo.read(".git/hooks/post-commit").contains("/old/plugin/0.3.0") && repo.read(".git/hooks/post-commit").contains(&plugin));
-    assert!(text.contains("all present") && text.contains("post-commit block repointed"), "{text}");
+    assert_eq!(repo.read(".git/hooks/post-commit"), "#!/bin/sh\n");
+    assert!(text.contains("all present") && text.contains("Removed the old sdlc post-commit block"), "{text}");
 }
 
+/// The bundle refreshes at stage boundaries, so a commit between them is never worth a staleness note.
 #[test]
-fn post_bash_flags_stale_after_commit() {
+fn post_bash_says_nothing_after_commits() {
     let mut repo = Repo::new();
     repo.knowledge();
     repo.accepted_plan();
     repo.run(&["knowledge", "bootstrap"]);
     repo.run(&["knowledge", "refresh"]);
     let bash = |c: &str| json!({"tool_name": "Bash", "tool_input": {"command": c}});
-    assert!(sdlc::hooks::post_bash(&bash("git commit -m x"), &repo.ctx).unwrap().is_none());
-    for n in 0..2 {
-        repo.write(&format!("f{n}.txt"), "x\n");
+    for n in 0..3 {
+        repo.write(&format!("f{n}.py"), "def f():\n    return 1\n");
         repo.commit_all(&format!("c{n}"));
     }
-    assert!(sdlc::hooks::post_bash(&bash("ls -la"), &repo.ctx).unwrap().is_none());
-    let out = sdlc::hooks::post_bash(&bash("git -c user.name=t commit -qm done"), &repo.ctx).unwrap().unwrap();
-    let text = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
-    assert!(text.contains("bundle is 2 commits behind") && text.contains("sdlc knowledge refresh"), "{text}");
+    assert!(sdlc::hooks::post_bash(&bash("git -c user.name=t commit -qm done"), &repo.ctx).unwrap().is_none());
 }
 
 #[test]
@@ -873,20 +811,20 @@ fn post_edit_names_module_concepts() {
 }
 
 #[test]
-fn knowledge_refresh_is_a_boundary_that_skips_the_post_commit_hooks() {
+fn knowledge_refresh_is_a_boundary_that_commits_only_the_bundle() {
     let (mut repo, _) = refreshed();
     repo.on("SDLC_CHECKPOINT");
     repo.commit_all("seed bundle");
-    repo.write("src/app/util.py", "# moved on\n");
-    repo.commit_all("code");
-    repo.write(".git/hooks/post-commit", "#!/bin/sh\necho \"skip=${SDLC_SKIP_HOOK:-unset}\" >> \"$(git rev-parse --show-toplevel)/hook.log\"\n");
-    std::process::Command::new("chmod").args(["755", repo.path(".git/hooks/post-commit").to_str().unwrap()]).status().unwrap();
+    repo.write("sdlc/lessons.md", &(repo.read("sdlc/lessons.md") + "- 2026-09-10: a lesson the refresh picks up\n"));
+    repo.write("sdlc/feat/notes.md", "pending\n");
     let out = repo.run(&["knowledge", "refresh"]);
     assert_eq!(out["checkpoint"]["committed"], true, "{out}");
     assert!(repo.git(&["log", "-1", "--format=%s"]).starts_with("knowledge: refresh — sdlc/knowledge"));
-    assert_eq!(repo.read("hook.log"), "skip=1\n");
-    assert_eq!(repo.run(&["maintain", "lesson", "cache bug"])["ok"], true);
-    assert_eq!(repo.read("hook.log"), "skip=1\nskip=unset\n");
+    let files = repo.git(&["show", "--name-only", "--format=", "HEAD"]);
+    assert!(files.lines().all(|f| f.starts_with("sdlc/knowledge/")), "{files}");
+    let out = repo.run(&["maintain", "lesson", "cache bug"]);
+    assert!(out["ok"] == true && out["refresh"]["ok"] == true, "{out}");
+    assert!(repo.git(&["log", "-1", "--format=%s"]).starts_with("maintain: lesson — lessons.md"));
 }
 
 #[test]
@@ -952,9 +890,23 @@ fn pr_body_has_knowledge_section() {
     assert!(text.contains("sdlc/knowledge/index.md") && text.contains("sdlc/knowledge/features/feat.md"), "{text}");
 }
 
-/// git runs the post-commit block in the checkout it committed in; CLAUDE_PROJECT_DIR (the session's root) never redirects it.
+/// The Knowledge section diffs against `[knowledge] pack_base`, not a hardcoded `main`.
 #[test]
-fn post_commit_refreshes_the_checkout_git_ran_in() {
+fn pr_body_diffs_the_bundle_against_pack_base() {
+    let mut repo = Repo::new();
+    repo.knowledge();
+    repo.accepted_plan();
+    repo.git(&["branch", "-m", "main", "trunk"]);
+    repo.toml_config(&[("knowledge", &[("pack_base", json!("trunk"))])]);
+    repo.run(&["deploy", "pr"]);
+    let text = repo.read("sdlc/feat/pr-body.md").split("### Knowledge").nth(1).unwrap().to_owned();
+    assert!(text.contains("against trunk") && !text.contains("diff unavailable"), "{text}");
+}
+
+/// git runs an old install's post-commit block in the checkout it committed in; CLAUDE_PROJECT_DIR (the session's root)
+/// never redirects it. The hook refreshes nothing any more: it removes that block.
+#[test]
+fn post_commit_cleans_up_the_checkout_git_ran_in() {
     let mut repo = Repo::new();
     repo.knowledge();
     repo.on("SDLC_CHECKPOINT");
@@ -964,9 +916,221 @@ fn post_commit_refreshes_the_checkout_git_ran_in() {
     repo.commit_all("bootstrap output");
     repo.write("src/a.py", "def a():\n    return 1\n");
     repo.commit_all("code");
+    repo.write(".git/hooks/post-commit", &format!("#!/bin/sh\n{OLD_BLOCK}"));
     let elsewhere = repo.tmp.path().join("session-root");
     std::fs::create_dir_all(&elsewhere).unwrap();
     repo.ctx.env.set("CLAUDE_PROJECT_DIR", elsewhere.to_str().unwrap());
-    sdlc::hooks::entry_for("post-commit", "", &repo.ctx);
-    assert!(repo.git(&["log", "-1", "--format=%s"]).starts_with("knowledge: refresh — sdlc/knowledge"), "{}", repo.git(&["log", "-3", "--format=%s"]));
+    assert_eq!(sdlc::hooks::entry_for("post-commit", "", &repo.ctx), None);
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "code", "no refresh commit");
+    assert_eq!(repo.read(".git/hooks/post-commit"), "#!/bin/sh\n");
+}
+
+/// A pack rebuilds `.sdlc/graph.json` at HEAD on demand; the bundle, built from an earlier graph of the same history, is
+/// behind (refreshed at the next boundary), not missing.
+#[test]
+fn bootstrap_check_keeps_a_bundle_behind_a_rebuilt_graph_present() {
+    let (repo, _) = refreshed();
+    repo.write("src/app/util.py", "# changed\n");
+    repo.commit_all("code");
+    repo.place_graph();
+    let out = repo.run(&["knowledge", "bootstrap", "check"]);
+    assert_eq!(states(&out)["bundle"], "present", "{out}");
+    let path = "sdlc/knowledge/.state.json";
+    let mut state = repo.json(path);
+    state["graph_commit"] = json!("0123456789abcdef0123456789abcdef01234567");
+    repo.write(path, &state.to_string());
+    let _ = std::fs::remove_file(repo.path(".sdlc/knowledge-checked.json"));
+    let out = repo.run(&["knowledge", "bootstrap", "check"]);
+    assert_eq!(states(&out)["bundle"], "missing", "a bundle from a graph outside this history is rebuilt: {out}");
+}
+
+/// Exempt paths outside the repository (an absolute SDLC_HOME or `[checkpoint] paths` entry) are dropped, so git can
+/// still count how far behind each index is.
+#[test]
+fn exempt_paths_outside_the_repo_are_dropped() {
+    let (mut repo, _) = refreshed();
+    let outside = repo.tmp.path().join("elsewhere");
+    repo.write(".sdlc.toml", &format!("[checkpoint]\npaths = [\"{}\", \"{}/notes.md\"]\n", outside.display(), repo.root.display()));
+    repo.commit_all("config");
+    let exempt = sdlc::knowledge::exempt_paths(&repo.ctx).unwrap();
+    assert!(exempt.iter().all(|p| !p.starts_with('/')) && exempt.contains(&"notes.md".to_owned()), "{exempt:?}");
+    let out = repo.run(&["knowledge", "status"]);
+    assert!(out["bundle"]["behind"].is_number() && out["graph"]["behind"].is_number(), "{out}");
+    assert!(!out["reasons"].to_string().contains("not in this repository's history"), "{out}");
+    repo.ctx.env.set("SDLC_HOME", outside.to_str().unwrap());
+    let exempt = sdlc::knowledge::exempt_paths(&repo.ctx).unwrap();
+    assert!(exempt.iter().all(|p| !p.starts_with('/') && !p.starts_with("..")), "{exempt:?}");
+}
+
+/// A start marker with no end marker is not a block: nothing is removed, and nothing is reported removed.
+#[test]
+fn remove_block_reports_only_a_real_removal() {
+    let mut repo = Repo::new();
+    repo.knowledge();
+    let broken = format!("{GORTEX_BLOCK}# sdlc-knowledge-start\necho half a block\n");
+    repo.write(".git/hooks/post-commit", &broken);
+    assert!(!sdlc::knowledge::remove_block(&repo.ctx).unwrap());
+    assert_eq!(repo.read(".git/hooks/post-commit"), broken);
+    assert_eq!(repo.run(&["knowledge", "bootstrap"])["removed_post_commit"], false);
+}
+
+/// A `[maintain] metrics` path outside the repository is dropped too: git refuses it, which would force a clean rebuild.
+#[test]
+fn exempt_paths_drop_an_out_of_repo_metrics_file() {
+    let (repo, _) = refreshed();
+    let outside = repo.tmp.path().join("metrics.jsonl");
+    repo.write(".sdlc.toml", &format!("[maintain]\nmetrics = \"{}\"\n", outside.display()));
+    repo.commit_all("config");
+    let exempt = sdlc::knowledge::exempt_paths(&repo.ctx).unwrap();
+    assert!(exempt.iter().all(|p| !p.starts_with('/')), "{exempt:?}");
+    let out = repo.run(&["knowledge", "status"]);
+    assert!(out["bundle"]["behind"].is_number() && out["graph"]["behind"].is_number(), "{out}");
+    repo.write(".sdlc.toml", &format!("[maintain]\nmetrics = \"{}/ops/metrics.jsonl\"\n", repo.root.display()));
+    let exempt = sdlc::knowledge::exempt_paths(&repo.ctx).unwrap();
+    assert!(exempt.contains(&"ops/metrics.jsonl".to_owned()), "{exempt:?}");
+}
+
+/// A post-commit hook symlinked into a shared hooks repo is edited through the link: the link stays, the target changes.
+#[test]
+fn remove_block_writes_through_a_symlinked_hook() {
+    let mut repo = Repo::new();
+    repo.knowledge();
+    let shared = repo.tmp.path().join("shared-post-commit");
+    std::fs::write(&shared, format!("{GORTEX_BLOCK}{OLD_BLOCK}")).unwrap();
+    let hook = repo.path(".git/hooks/post-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&shared, &hook).unwrap();
+    assert!(sdlc::knowledge::remove_block(&repo.ctx).unwrap());
+    assert!(std::fs::symlink_metadata(&hook).unwrap().file_type().is_symlink(), "the link survives");
+    assert_eq!(std::fs::read_to_string(&shared).unwrap(), GORTEX_BLOCK);
+}
+
+/// An old block in a hook bootstrap cannot rewrite is reported, not fatal: the install run still returns its steps.
+#[test]
+fn bootstrap_survives_an_unwritable_hook_with_an_old_block() {
+    let mut repo = Repo::new();
+    repo.knowledge();
+    repo.write(".git/hooks/post-commit", &format!("{GORTEX_BLOCK}{OLD_BLOCK}"));
+    let dir = repo.path(".git/hooks");
+    let chmod = |mode: &str| std::process::Command::new("chmod").args([mode, dir.to_str().unwrap()]).status().unwrap();
+    chmod("555");
+    let out = repo.run(&["knowledge", "bootstrap"]);
+    chmod("755");
+    assert!(out["steps"].is_array(), "{out}");
+    assert_eq!(out["removed_post_commit"], false, "{out}");
+    assert!(out["notes"].to_string().contains("post-commit"), "{out}");
+}
+
+#[test]
+fn status_names_an_unreadable_concept_instead_of_counting_it() {
+    let (repo, _tools) = refreshed();
+    let bad = repo.path("sdlc/knowledge/lessons/broken.md");
+    std::fs::write(&bad, [0xff, 0xfe, 0x00, 0x80]).unwrap();
+    let out = repo.run(&["knowledge", "status"]);
+    assert_eq!(out["ok"], false, "{out}");
+    assert!(out["reason"].as_str().unwrap().contains("broken.md"), "{out}");
+}
+
+#[test]
+fn refresh_refuses_a_source_it_cannot_read_instead_of_hashing_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let (repo, _tools) = refreshed();
+    let src = repo.path("src/app/core.py");
+    std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&src).is_ok() {
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o644)).unwrap();
+        return; // running as root: nothing is unreadable
+    }
+    let out = repo.run(&["knowledge", "refresh"]);
+    std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(out["ok"], false, "{out}");
+    assert!(out["reason"].as_str().unwrap().contains("src/app/core.py"), "{out}");
+}
+
+#[test]
+fn hub_slug_collisions_take_a_hash_of_the_node_id() {
+    let mut repo = Repo::new();
+    let _tools = repo.knowledge();
+    repo.accepted_plan();
+    seed_sources(&repo);
+    assert_eq!(repo.run(&["knowledge", "bootstrap"])["ok"], true);
+    let node = |id: &str, label: &str, file: &str| json!({"id": id, "label": label, "community": file, "community_name": file, "source_file": file, "source_location": "L1", "_origin": "ast", "file_type": "code"});
+    let link = |s: &str, t: &str| json!({"source": s, "target": t, "relation": "calls", "confidence": "EXTRACTED"});
+    let graph = json!({
+        "directed": false, "multigraph": false, "graph": {}, "built_at_commit": repo.head(),
+        "nodes": [node("a_run", "run()", "src/app/core.py"), node("b_run", "run()", "src/app/util.py"), node("c_x", "x()", "src/web/api.py")],
+        "links": [link("c_x", "a_run"), link("b_run", "a_run"), link("c_x", "a_run"), link("c_x", "b_run")],
+    });
+    repo.write(".sdlc/graph.json", &graph.to_string());
+    let out = repo.run(&["knowledge", "refresh"]);
+    assert_eq!(out["ok"], true, "{out}");
+    let suffix: String = sdlc::docs::sha256(b"b_run").chars().take(6).collect();
+    let hubs: Vec<String> = md_names(&repo).into_iter().filter(|n| n.starts_with("hubs/") && !n.ends_with("index.md")).collect();
+    assert_eq!(hubs, [format!("hubs/run-{suffix}.md"), "hubs/run.md".to_owned(), "hubs/x.md".to_owned()]);
+}
+
+#[test]
+fn modules_hubs_documents_gortex_and_the_pointer_are_opt_in() {
+    let mut repo = Repo::new();
+    let conf = sdlc::project::config(&repo.ctx).unwrap();
+    assert_eq!((conf["knowledge"]["modules"].clone(), conf["knowledge"]["hubs"].clone()), (json!(false), json!(false)));
+    assert_eq!(conf["knowledge"]["claude_md_pointer"], false);
+    assert_eq!((conf["docs"]["enabled"].clone(), conf["gortex"]["enabled"].clone()), (json!(false), json!(false)));
+    repo.on("SDLC_KNOWLEDGE");
+    repo.on("SDLC_DOCS");
+    repo.on("SDLC_GORTEX");
+    repo.sandbox();
+    repo.accepted_plan();
+    seed_sources(&repo);
+    let boot = repo.run(&["knowledge", "bootstrap"]);
+    assert_eq!(boot["ok"], true, "{boot}");
+    for name in ["archify", "claude_md", "gortex", "gortex_setup", "gortex_track"] {
+        assert_eq!(step(&boot, name)["state"], "skipped", "{name}: {boot}");
+    }
+    assert!(!repo.path("CLAUDE.md").exists());
+    repo.place_graph();
+    let out = repo.run(&["knowledge", "refresh"]);
+    assert_eq!(out["ok"], true, "{out}");
+    let names = md_names(&repo);
+    assert!(names.iter().all(|n| !n.starts_with("modules/") && !n.starts_with("hubs/") || n.ends_with("index.md")), "{names:?}");
+    assert!(names.contains(&"features/feat.md".to_owned()), "{names:?}");
+    assert_eq!(repo.run(&["docs", "check", "plan"])["skipped"], "docs disabled");
+    // An explicit setting is respected.
+    repo.write(".sdlc.toml", "[knowledge]\nmodules = true\nhubs = true\n");
+    assert_eq!(repo.run(&["knowledge", "refresh"])["ok"], true);
+    let names = md_names(&repo);
+    assert!(names.iter().any(|n| n.starts_with("modules/") && !n.ends_with("index.md")), "{names:?}");
+    assert!(names.iter().any(|n| n.starts_with("hubs/") && !n.ends_with("index.md")), "{names:?}");
+}
+
+#[test]
+fn refresh_refuses_an_unreadable_lessons_md_instead_of_dropping_its_lessons() {
+    let (repo, _tools) = refreshed();
+    std::fs::write(repo.path("sdlc/lessons.md"), [0xff, 0xfe, 0x00, 0x80]).unwrap();
+    let out = repo.run(&["knowledge", "refresh"]);
+    assert_eq!(out["ok"], false, "{out}");
+    assert!(out["reason"].as_str().unwrap().contains("lessons.md"), "{out}");
+}
+
+/// The bootstrap step providers (and `step.rs`, their shared types) never import `knowledge`, which lists their steps:
+/// the knowledge layer's switch and paths they need live in the leaf module `layer.rs`.
+#[test]
+fn step_providers_never_import_knowledge() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![src.join("docs.rs"), src.join("step.rs"), src.join("layer.rs")];
+    for dir in ["gortex", "packs"] {
+        files.extend(std::fs::read_dir(src.join(dir)).unwrap().flatten().map(|e| e.path()));
+    }
+    let word = regex::Regex::new(r"\bknowledge\b").unwrap();
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        for (n, line) in text.lines().enumerate() {
+            let code = line.trim_start();
+            if code.starts_with("//") {
+                continue;
+            }
+            let imports = code.starts_with("use crate") && word.is_match(code);
+            assert!(!imports && !code.contains("knowledge::"), "{}:{} imports knowledge: {line}", file.display(), n + 1);
+        }
+    }
 }

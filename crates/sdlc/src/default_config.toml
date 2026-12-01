@@ -1,9 +1,11 @@
 # sdlc plugin configuration (read by every stage; commit it)
 [commands]
 test = "pytest -q"          # must exit non-zero on failure
-lint = ""                   # optional
+lint = ""                   # optional; `build green` and `build simplify` run it
+typecheck = ""              # optional, e.g. "cargo check" or "tsc --noEmit"; `build green` runs it after the tests pass
 build = ""                  # optional
 test_one = ""               # optional: one test, with {selector}, e.g. "pytest -q {selector}"; `build red|green <step> --only <selector>` runs it
+timeout = 300               # seconds any of these may run (0 = no limit); test (and test_one) runs in its own process group, killed when it ends
 
 [build]
 require_tdd = true          # `test run` refuses unless every numbered plan.md step has a recorded red->green cycle
@@ -13,7 +15,7 @@ protected_paths = []        # globs Claude may never edit, e.g. "src/gen/**"
 test_globs = ["tests/**", "test_*.py", "*_test.py", "*.test.*", "*.spec.*"]
 
 [test]
-builtin_review = ["code-review", "security-review", "gortex-pr-review"]   # skills `test review` needs a line for under review.md "## Built-in review" (a gortex-* skill only while [gortex] is on); [] turns the gate off
+builtin_review = ["code-review", "security-review"]   # skills `test review` needs a line for under review.md "## Built-in review"; add "gortex-pr-review" to opt in to Gortex's advisory review (counted only while [gortex] is on, and it may be recorded as skipped); [] turns the gate off
 
 [deploy]
 command = ""                # release command with {env}, e.g. "./deploy.sh {env}"; the pre-bash hook gates it
@@ -30,6 +32,7 @@ paths = [".sdlc.toml", ".claude/settings.local.json"]   # committed alongside th
 
 [evals]
 threshold = 1.0             # minimum pass rate for `test evals`
+timeout = 900               # seconds one `claude -p` eval may run (0 = no limit)
 
 [maintain]
 metrics = "sdlc/metrics.jsonl"   # {"metric": str, "value": float, "ts": str} per line
@@ -38,7 +41,9 @@ metrics = "sdlc/metrics.jsonl"   # {"metric": str, "value": float, "ts": str} pe
 enabled = true              # code graph + OKF bundle; SDLC_KNOWLEDGE=off also disables
 auto_install = false        # SessionStart installs missing tools only when true; stage commands always do
 bundle = "sdlc/knowledge"   # OKF bundle root, relative to the project root
-claude_md_pointer = true    # add a two-line pointer block to CLAUDE.md
+claude_md_pointer = false   # add a two-line pointer block to CLAUDE.md
+modules = false             # Module concepts: one per code community of the graph
+hubs = false                # Hub concepts: the most connected code nodes (god_nodes)
 clean_every = 5             # force a clean graph rebuild after this many incremental refreshes
 max_behind = 1              # `knowledge status` fails when an index is behind HEAD by more commits
 stale_after_days = 14       # concept stale_after = generation time + this
@@ -53,7 +58,7 @@ plan = 20000
 design = 30000
 
 [docs]
-enabled = true              # Archify stage documents; SDLC_DOCS=off also disables
+enabled = false             # Archify stage documents; SDLC_DOCS=off also disables
 dir = "docs"                # per-feature subdirectory for <stage>.json, <stage>.html, <stage>.receipt.json
 quality = "showcase"        # Archify quality profile passed to `deliver`
 open = true                 # `docs open` launches the HTML locally (never when CI is set)
@@ -68,7 +73,7 @@ deploy = "lifecycle"
 maintain = "lifecycle"
 
 [gortex]
-enabled = true              # Gortex code intelligence for Claude: `knowledge bootstrap` installs the binary pinned in the plugin's bin/GORTEX_SHA256SUMS, wires it into Claude Code (`gortex install`) and tracks the project; SDLC_GORTEX=off also disables
+enabled = false             # Gortex code intelligence for Claude: `knowledge bootstrap` installs the binary pinned in the plugin's bin/GORTEX_SHA256SUMS, wires it into Claude Code (`gortex install`) and tracks the project; SDLC_GORTEX=off also disables
 hook_mode = "consult-unlock" # `gortex install --hook-mode` when Claude Code has no Gortex hooks yet (deny, enrich, consult-unlock, nudge); existing hooks are never changed
 track = true                # `gortex track` the project from its primary checkout
 install_dir = "~/.local/bin" # where the downloaded binary goes when no gortex at the pinned version is on PATH

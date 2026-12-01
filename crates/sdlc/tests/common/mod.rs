@@ -43,6 +43,9 @@ pub struct Repo {
     pub tmp: TempDir,
     pub root: PathBuf,
     pub ctx: Ctx,
+    /// Default-off `[table] key` switches a helper turned on: `run` keeps them true in .sdlc.toml (written from the
+    /// defaults when missing) until a test sets the key itself with `toml_config`.
+    pub switches: std::cell::RefCell<Vec<(String, String)>>,
 }
 
 impl Repo {
@@ -58,12 +61,47 @@ impl Repo {
         sh(&root, &["git", "add", "-A"]);
         sh(&root, &["git", "commit", "-qm", "init"]);
         let ctx = Ctx::new(&root, base_env());
-        Self { tmp, root, ctx }
+        Self { tmp, root, ctx, switches: Default::default() }
     }
 
     /// Invoke the CLI in-process; the verdict as JSON.
     pub fn run(&self, argv: &[&str]) -> Value {
+        self.apply_switches();
         Value::Object(cli::main(argv, &self.ctx).unwrap_or_else(|e| panic!("bad argv {argv:?}: {e}")))
+    }
+
+    /// Turn a default-off `[table] key` on for every later `run`.
+    pub fn enable(&self, table: &str, key: &str) {
+        let mut switches = self.switches.borrow_mut();
+        if !switches.iter().any(|(t, k)| t == table && k == key) {
+            switches.push((table.to_owned(), key.to_owned()));
+        }
+        drop(switches);
+        self.apply_switches();
+    }
+
+    /// Write the switches into .sdlc.toml, from the default config when there is none yet; an unparseable file stays.
+    pub fn apply_switches(&self) {
+        let switches = self.switches.borrow();
+        if switches.is_empty() {
+            return;
+        }
+        let path = self.path(".sdlc.toml");
+        let text = fs::read_to_string(&path).unwrap_or_else(|_| sdlc::project::DEFAULT_CONFIG.to_owned());
+        let Ok(mut doc) = text.parse::<toml::Table>() else { return };
+        let mut changed = !path.exists();
+        for (table, key) in switches.iter() {
+            let entry = doc.entry(table.clone()).or_insert_with(|| toml::Value::Table(toml::Table::new()));
+            if let toml::Value::Table(t) = entry {
+                if t.get(key) != Some(&toml::Value::Boolean(true)) {
+                    t.insert(key.clone(), toml::Value::Boolean(true));
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            fs::write(&path, toml::to_string(&doc).unwrap()).unwrap();
+        }
     }
 
     pub fn on(&mut self, key: &str) -> &mut Self {
@@ -108,6 +146,16 @@ impl Repo {
             lines.push(format!("[{table}]"));
             for (k, v) in *values {
                 lines.push(format!("{k} = {v}"));
+                // The test sets this key itself: the switch no longer overrides it.
+                self.switches.borrow_mut().retain(|(t, key)| !(t == table && key == k));
+            }
+        }
+        let switches: Vec<(String, String)> = self.switches.borrow().clone();
+        for (table, key) in switches {
+            if let Some(i) = lines.iter().position(|l| *l == format!("[{table}]")) {
+                lines.insert(i + 1, format!("{key} = true"));
+            } else {
+                lines.extend([format!("[{table}]"), format!("{key} = true")]);
             }
         }
         self.write(".sdlc.toml", &(lines.join("\n") + "\n"));
@@ -174,6 +222,15 @@ impl Repo {
     pub fn commands(&self, commands: &[(&str, &str)]) {
         let values: Vec<(&str, Value)> = commands.iter().map(|(k, v)| (*k, Value::from(*v))).collect();
         self.toml_config(&[("commands", &values)]);
+    }
+
+    /// The build done and committed, then a passing `test run`: what `test review` and the deploy gates need.
+    pub fn tested(&self) {
+        self.cycle("1");
+        self.build_out();
+        self.commit_all("build");
+        let out = self.run(&["test", "run"]);
+        assert_eq!(out["ok"], true, "{out}");
     }
 
     pub fn json(&self, rel: &str) -> Value {
@@ -251,6 +308,7 @@ case "$1" in
 esac
 SCRIPT=$(basename "$1"); shift
 echo "node $SCRIPT $* update_check=${ARCHIFY_UPDATE_CHECK_DISABLED:-unset}" >> "$BIN/calls.log"
+echo "${SDLC_CALL_TIMEOUT:-none}" > "$BIN/node-$1.timeout"
 case "$SCRIPT $1" in
   "archify.mjs deliver")
     IN=$3; OUT=$4
@@ -289,6 +347,7 @@ impl Repo {
     /// Stage documents on, with fake `node` and `npx` in the sandbox and a fake Archify skill installed.
     pub fn docs_tools(&mut self) -> FakeTools {
         self.on("SDLC_DOCS");
+        self.enable("docs", "enabled");
         self.ctx.env.remove("CI");
         let tools = self.sandbox();
         tools.install("node", FAKE_NODE);
@@ -338,9 +397,13 @@ pub fn seed_sources(repo: &Repo) {
 /// The fake `gortex`: calls go to $HOME/gortex.log; `version` prints the version in a `gortex.version` file beside it
 /// (else 0.64.11); `install` writes settings.json with one hook in the requested mode; `track` and `repos --json` keep the
 /// tracked paths in $HOME/tracked; `analyze --kind impact` prints $HOME/impact.json (else no symbols), `analyze` of any other
-/// kind an empty list, and `call <tool>` `{"tool": <tool>}` unless $HOME/fail-<tool> exists.
+/// kind an empty list, and `call <tool>` `{"tool": <tool>}` unless $HOME/fail-<tool> exists; `daemon status` fails when
+/// $HOME/daemon-down exists and hangs when $HOME/daemon-hang does.
 pub const FAKE_GORTEX: &str = r#"#!/bin/sh
 echo "gortex $*" >> "$HOME/gortex.log"
+echo "${SDLC_CALL_TIMEOUT:-none}" > "$HOME/gortex-$1.timeout"
+[ -f "$HOME/gortex-hang" ] && sleep 60
+[ -f "$HOME/gortex-hang-$1" ] && sleep 60
 case "$1" in
   version) echo "gortex v$(cat "$(dirname "$0")/gortex.version" 2>/dev/null || echo 0.64.11)+c7abb9b"; echo "  commit:  c7abb9b" ;;
   install)
@@ -353,6 +416,10 @@ case "$1" in
     [ -f "$HOME/tracked" ] && while read -r P; do printf '%s{"name": "x", "path": "%s"}' "$SEP" "$P"; SEP=,; done < "$HOME/tracked"
     echo ']' ;;
   track) echo "$2" >> "$HOME/tracked"; echo "tracked $2" ;;
+  daemon)
+    [ -f "$HOME/daemon-hang" ] && sleep 60
+    [ -f "$HOME/daemon-down" ] && { echo "Error: daemon not running" >&2; exit 1; }
+    echo " state     ready" ;;
   analyze)
     case "$*" in
       *"--kind impact"*) cat "$HOME/impact.json" 2>/dev/null || echo '{"symbols": []}' ;;
@@ -368,6 +435,7 @@ esac
 /// The fake `curl`: logs the call and writes the tarball named by FAKE_GORTEX_TARBALL to the `-o` path.
 pub const FAKE_CURL: &str = r#"#!/bin/sh
 echo "curl $*" >> "$HOME/gortex.log"
+echo "${SDLC_CALL_TIMEOUT:-none}" > "$HOME/curl.timeout"
 OUT=
 while [ $# -gt 0 ]; do [ "$1" = "-o" ] && { OUT=$2; shift; }; shift; done
 cp "$FAKE_GORTEX_TARBALL" "$OUT"
@@ -379,6 +447,7 @@ impl Repo {
     pub fn gortex(&mut self) -> FakeTools {
         let tools = self.knowledge();
         self.on("SDLC_GORTEX");
+        self.enable("gortex", "enabled");
         tools.install("curl", FAKE_CURL);
         let base = self.tmp.path();
         let release = base.join("gortex-release");
@@ -412,8 +481,12 @@ impl Repo {
     }
 
     /// The knowledge layer on, in a sandbox (no real tools on PATH).
+    /// Knowledge on, Module and Hub concepts and the CLAUDE.md pointer too, in the sandbox.
     pub fn knowledge(&mut self) -> FakeTools {
         self.on("SDLC_KNOWLEDGE");
+        for key in ["modules", "hubs", "claude_md_pointer"] {
+            self.enable("knowledge", key);
+        }
         self.sandbox()
     }
 
@@ -437,9 +510,10 @@ pub const FAKE_REPOMIX: &str = r#"#!/bin/sh
 BIN=$(dirname "$0")
 if [ "$*" = "--version" ]; then echo 1.18.0; exit 0; fi
 echo "repomix $*" >> "$BIN/calls.log"
-OUT=""; CONFIG=""; COMPRESS=0; PREV=""
+echo "${SDLC_CALL_TIMEOUT:-none}" > "$BIN/repomix.timeout"
+OUT=""; CONFIG=""; COMPRESS=0; PREV=""; TOP=5
 for a in "$@"; do
-  case "$PREV" in --output) OUT=$a ;; --config) CONFIG=$a ;; esac
+  case "$PREV" in --output) OUT=$a ;; --config) CONFIG=$a ;; --top-files-len) TOP=$a ;; esac
   [ "$a" = "--compress" ] && COMPRESS=1
   PREV=$a
 done
@@ -452,7 +526,7 @@ fi
 cat | grep -v '^$' > "$BIN/.paths"
 cat "$BIN/.paths" >> "$BIN/stdin.log"
 esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&#x27;/g"; }
-TOKENS=0; NSUS=0; : > "$BIN/.sus"; : > "$BIN/.blocks"
+TOKENS=0; NSUS=0; : > "$BIN/.sus"; : > "$BIN/.blocks"; : > "$BIN/.counts"
 while IFS= read -r p; do
   base=$(basename "$p")
   if [ "$DEFAULTS" = 1 ]; then case "$base" in uv.lock|package-lock.json|yarn.lock|poetry.lock) continue ;; esac; fi
@@ -461,13 +535,13 @@ while IFS= read -r p; do
   header=$(printf '%s' "$p" | esc)
   if [ "$PARSABLE" = 1 ]; then body=$(esc < "$p"); else body=$(cat "$p"); fi
   printf '<file path="%s">\n%s\n</file>\n' "$header" "$body" >> "$BIN/.blocks"
-  TOKENS=$((TOKENS + $(wc -c < "$p" | tr -d ' ')))
+  T=$(wc -c < "$p" | tr -d ' '); [ "$COMPRESS" = 1 ] && T=$((T / 2))
+  TOKENS=$((TOKENS + T)); echo "$T $p" >> "$BIN/.counts"
   grep -q FAKE_EXTRA "$p" && printf '<file path="unrequested.txt">\nx\n</file>\n' >> "$BIN/.blocks"
 done < "$BIN/.paths"
-[ "$COMPRESS" = 1 ] && TOKENS=$((TOKENS / 2))
 { echo "<files>"; cat "$BIN/.blocks"; echo "</files>"; } > "$OUT"
-echo "Top 5 Files by Token Count:"
-i=0; while IFS= read -r p; do i=$((i + 1)); [ $i -le 5 ] && echo "$i.  $p (1 tokens, 1 chars, 1%)"; done < "$BIN/.paths"
+echo "Top $TOP Files by Token Count:"
+i=0; while read -r T p; do i=$((i + 1)); [ $i -le "$TOP" ] && echo "$i.  $p ($T tokens, $T chars, 1%)"; done < "$BIN/.counts"
 echo "Security Check:"
 if [ "$NSUS" -gt 0 ]; then
   echo "$NSUS suspicious file(s) detected and excluded from the output:"
@@ -484,6 +558,7 @@ exit "${FAKE_REPOMIX_EXIT:-0}"
 pub const FAKE_NPM: &str = r#"#!/bin/sh
 BIN=$(dirname "$0")
 echo "npm $*" >> "$BIN/calls.log"
+echo "${SDLC_CALL_TIMEOUT:-none}" > "$BIN/npm.timeout"
 if [ "$1 $2 $3" = "i -g repomix" ]; then cp "$BIN/repomix.hidden" "$BIN/repomix"; fi
 exit "${FAKE_NPM_EXIT:-0}"
 "#;

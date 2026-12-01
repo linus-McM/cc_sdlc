@@ -3,12 +3,12 @@
 
 use crate::artifacts as a;
 use crate::project::{self, Ctx, Res, Verdict, fail};
-use crate::stages;
+use crate::{build, stages};
 use std::path::{Path, PathBuf};
 
-/// The boundaries that write a handover: every accept, the review, and a release record.
+/// The boundaries that write a handover: every accept, the review, and a release record (`cli::COMMANDS` marks them).
 pub fn boundary(stage: &str, action: Option<&str>) -> bool {
-    matches!((stage, action), ("plan" | "design" | "build", Some("accept")) | ("test", Some("review")) | ("deploy", Some("record")))
+    crate::cli::boundary(stage, action).is_some() && crate::cli::command(stage, action).is_some_and(|c| c.handover)
 }
 
 /// Read best-effort, when present.
@@ -17,7 +17,7 @@ const OPEN_ITEMS: &[(&str, &[&str])] = &[("spec.md", &["Concerns"]), ("review.md
 const MAX_ITEMS: usize = 8;
 
 pub fn enabled(ctx: &Ctx) -> Res<bool> {
-    Ok(project::truthy(project::get(&project::config(ctx)?, &["checkpoint", "handover"])))
+    Ok(project::truthy(project::get(&*project::config(ctx)?, &["checkpoint", "handover"])))
 }
 
 /// Filled, non-"none" lines from spec.md Concerns and the review.md findings sections.
@@ -41,20 +41,50 @@ pub fn open_items(feature: &Path) -> Vec<String> {
     items
 }
 
-/// Overwrite the feature's HANDOVER.md from the verdict; its path relative to the root.
+/// Overwrite the feature's HANDOVER.md from a boundary's verdict; its path relative to the root.
 pub fn write(ctx: &Ctx, stage: &str, action: &str, verdict: &Verdict) -> Res<String> {
     let produced = PathBuf::from(verdict.get("path").and_then(|p| p.as_str()).unwrap_or(""));
     let feature = produced.parent().unwrap_or(&ctx.root).to_path_buf();
-    let title = std::fs::read_to_string(feature.join("intent.md")).map_or_else(|_| stages::name(&feature), |t| a::title(&t));
-    let next = verdict.get("next").and_then(|n| n.as_str()).filter(|n| !n.is_empty()).map_or_else(|| stages::next_command(stage).to_owned(), str::to_owned);
-    let items = open_items(&feature);
+    let next = verdict.get("next").and_then(|n| n.as_str()).filter(|n| !n.is_empty()).map_or_else(|| stages::next_command(stage), |n| Ok(n.to_owned()))?;
+    write_for(ctx, &feature, stage, action, &produced, &next)
+}
+
+/// The agent-owned `## Notes` section of an earlier HANDOVER.md, verbatim from its heading to the next `## ` or the end.
+pub fn notes(text: &str) -> Option<&str> {
+    let start = if text.starts_with("## Notes") { 0 } else { text.find("\n## Notes")? + 1 };
+    let heading_end = text[start..].find('\n').map_or(text.len(), |i| start + i + 1);
+    if text[start..heading_end].trim_end() != "## Notes" {
+        return None;
+    }
+    let end = text[heading_end..].find("\n## ").map_or(text.len(), |i| heading_end + i + 1);
+    Some(&text[start..end])
+}
+
+/// Overwrite the feature's HANDOVER.md atomically: the generated summary, a `## Progress` block once plan.md has steps,
+/// and the earlier file's `## Notes` section kept verbatim.
+pub fn write_for(ctx: &Ctx, feature: &Path, stage: &str, action: &str, produced: &Path, next: &str) -> Res<String> {
+    let title = std::fs::read_to_string(feature.join("intent.md")).map_or_else(|_| project::file_name(feature), |t| a::title(&t));
+    let items = open_items(feature);
     let items = if items.is_empty() { "- none".to_owned() } else { items.join("\n") };
+    let progress = build::progress(feature)?.map_or_else(String::new, |p| p + "\n");
     let date = project::today();
-    let artifact = project::rel(ctx, &produced);
-    let fields =
-        [("title", title.as_str()), ("stage", stage), ("action", action), ("date", &date), ("artifact", &artifact), ("next", &next), ("items", &items)];
+    let artifact = project::rel(ctx, produced);
+    let fields = [
+        ("title", title.as_str()),
+        ("stage", stage),
+        ("action", action),
+        ("date", &date),
+        ("artifact", &artifact),
+        ("next", next),
+        ("progress", &progress),
+        ("items", &items),
+    ];
     let path = feature.join("HANDOVER.md");
-    let text = a::render(&ctx.templates().join("handover.md"), &fields)?;
-    std::fs::write(&path, text).or_else(|e| fail(format!("handover not written: {e}")))?;
+    let mut text = a::render(&ctx.templates().join("handover.md"), &fields)?;
+    if let Some(kept) = std::fs::read_to_string(&path).ok().as_deref().and_then(notes) {
+        text = format!("{}\n\n{kept}", text.trim_end());
+    }
+    project::write_whole(&path, &text)
+        .or_else(|b| fail(format!("handover not written: {}", b.verdict.get("reason").and_then(|r| r.as_str()).unwrap_or(""))))?;
     Ok(project::rel(ctx, &path))
 }

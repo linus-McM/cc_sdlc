@@ -1,6 +1,6 @@
 {
   "name": "sdlc",
-  "version": "1.2.0",
+  "version": "2.0.0",
   "description": "Six AI-native SDLC stage commands (/sdlc:plan, design, build, test, deploy, maintain). Each stage ends by committing an artifact that gates the next; deterministic checks and hooks in one Rust binary enforce the gates, TDD drives build to maintain.",
   "author": {
     "name": "Linus McManamey",

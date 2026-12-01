@@ -247,9 +247,28 @@ fn join(dir: &str, rel: &str) -> String {
 
 struct Files<'a> {
     paths: &'a BTreeSet<String>,
+    /// Every `/`-bounded tail of every path (`c.py`, `b/c.py`, `a/b/c.py`) to the first path in order that ends with it.
+    tails: HashMap<&'a str, &'a String>,
+    /// Each directory holding a `.go` file, with its `.go` files in order.
+    go_dirs: BTreeMap<&'a str, Vec<&'a String>>,
 }
 
-impl Files<'_> {
+impl<'a> Files<'a> {
+    fn new(paths: &'a BTreeSet<String>) -> Self {
+        let mut tails: HashMap<&'a str, &'a String> = HashMap::new();
+        let mut go_dirs: BTreeMap<&'a str, Vec<&'a String>> = BTreeMap::new();
+        for path in paths {
+            tails.entry(path.as_str()).or_insert(path);
+            for (i, _) in path.match_indices('/') {
+                tails.entry(&path[i + 1..]).or_insert(path);
+            }
+            if path.ends_with(".go") {
+                go_dirs.entry(parent(path)).or_default().push(path);
+            }
+        }
+        Self { paths, tails, go_dirs }
+    }
+
     fn first(&self, candidates: impl IntoIterator<Item = String>) -> Option<String> {
         candidates.into_iter().find(|c| self.paths.contains(c))
     }
@@ -261,7 +280,7 @@ impl Files<'_> {
         if let Some(base) = base {
             return self.first(forms.iter().map(|f| join(base, f)));
         }
-        forms.iter().find_map(|f| self.paths.iter().find(|p| *p == f || p.ends_with(&format!("/{f}"))).cloned())
+        forms.iter().find_map(|f| self.tails.get(f.as_str()).map(|p| (*p).clone()))
     }
 
     fn relative(&self, from: &str, spec: &str) -> Option<String> {
@@ -305,12 +324,10 @@ impl Files<'_> {
         self.rust_module(&dir, rest)
     }
 
+    /// The `.go` files of the longest Go directory `path` ends with (an import path names its package directory).
     fn go(&self, path: &str) -> Vec<String> {
-        let dirs: BTreeSet<&str> = self.paths.iter().filter(|p| p.ends_with(".go")).map(|p| parent(p)).collect();
-        let Some(dir) = dirs.into_iter().filter(|d| !d.is_empty() && (path == *d || path.ends_with(&format!("/{d}")))).max_by_key(|d| d.len()) else {
-            return vec![];
-        };
-        self.paths.iter().filter(|p| p.ends_with(".go") && parent(p) == dir).cloned().collect()
+        let tails = std::iter::once(path).chain(path.match_indices('/').map(|(i, _)| &path[i + 1..]));
+        tails.filter(|t| !t.is_empty()).find_map(|t| self.go_dirs.get(t)).map(|files| files.iter().map(|f| (*f).clone()).collect()).unwrap_or_default()
     }
 
     fn resolve(&self, from: &str, import: &Import) -> Vec<String> {
@@ -336,7 +353,8 @@ impl Files<'_> {
 }
 
 /// Label propagation over the undirected, weighted file graph: files in sorted order, ties to the smallest label,
-/// so the same tree always gives the same communities. Communities are numbered by their first file.
+/// so the same tree always gives the same communities. Communities are numbered by their first file; `build` names each by
+/// that file, its lowest-sorted member path, so adding a file elsewhere never renames it.
 fn communities(files: &[String], edges: &BTreeMap<(usize, usize), usize>) -> Vec<usize> {
     let mut adj: Vec<BTreeMap<usize, usize>> = vec![BTreeMap::new(); files.len()];
     for (&(a, b), &w) in edges {
@@ -398,7 +416,7 @@ pub fn build(sources: &[(String, String)], commit: &str) -> Value {
     let files: Vec<String> = parsed.keys().cloned().collect();
     let index: HashMap<&str, usize> = files.iter().enumerate().map(|(i, f)| (f.as_str(), i)).collect();
     let paths: BTreeSet<String> = files.iter().cloned().collect();
-    let lookup = Files { paths: &paths };
+    let lookup = Files::new(&paths);
 
     let mut global: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
     for (fi, f) in parsed.values().enumerate() {
@@ -440,9 +458,10 @@ pub fn build(sources: &[(String, String)], commit: &str) -> Value {
         members.entry(community[i]).or_default().push(f);
     }
     let names: BTreeMap<usize, String> = members.iter().map(|(c, fs)| (*c, community_name(fs))).collect();
+    let ids: BTreeMap<usize, &String> = members.iter().filter_map(|(c, fs)| fs.iter().min().map(|f| (*c, *f))).collect();
     let mut nodes = vec![];
     for (fi, (path, f)) in parsed.iter().enumerate() {
-        let node = |id: &str, label: &str, line: usize| json!({"id": id, "label": label, "community": community[fi], "community_name": names[&community[fi]], "source_file": path, "source_location": format!("L{line}"), "_origin": "ast", "file_type": "code"});
+        let node = |id: &str, label: &str, line: usize| json!({"id": id, "label": label, "community": ids[&community[fi]], "community_name": names[&community[fi]], "source_file": path, "source_location": format!("L{line}"), "_origin": "ast", "file_type": "code"});
         let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         nodes.push(node(&file_id(path), &name, 1));
         nodes.extend(f.defs.iter().map(|d| node(&d.id, &d.label, d.line)));
@@ -454,24 +473,72 @@ pub fn build(sources: &[(String, String)], commit: &str) -> Value {
     json!({"directed": false, "multigraph": false, "graph": {}, "built_at_commit": commit, "nodes": nodes, "links": links})
 }
 
-static BUILT_AT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""built_at_commit"\s*:\s*"([0-9a-f]{7,40})""#).expect("valid"));
+static BUILT_AT: LazyLock<Regex> = LazyLock::new(|| project::regex(r#""built_at_commit"\s*:\s*"([0-9a-f]{7,40})""#));
 
 /// The commit a graph.json was built at, read with a regex so a large file is never parsed for it.
 pub fn built_at(text: &str) -> Option<String> {
     BUILT_AT.captures(text).map(|c| c[1].to_owned())
 }
 
-/// Tracked code files with their text; unreadable, binary and very large files are skipped.
+/// HEAD's code files with their text, read from git's blobs (never the working tree, so the graph is exactly the commit
+/// it is stamped with); symlinks, submodules, non-UTF-8 and very large files are skipped.
 pub fn sources(ctx: &Ctx, ignore: &[String]) -> Vec<(String, String)> {
-    project::git(ctx, &["ls-files", "-z"])
+    let listing = project::run_git(ctx, &["ls-tree", "-r", "-l", "-z", "HEAD"]);
+    if listing.code != 0 {
+        return vec![];
+    }
+    let wanted: Vec<(String, String)> = listing
+        .stdout
         .split('\0')
-        .filter(|p| is_code(p) && !crate::artifacts::ignored(p, ignore))
-        .filter_map(|p| {
-            let path = ctx.root.join(p);
-            let meta = std::fs::symlink_metadata(&path).ok()?;
-            (meta.is_file() && meta.len() <= MAX_BYTES).then(|| std::fs::read_to_string(&path).ok().map(|t| (p.to_owned(), t)))?
+        .filter_map(|entry| {
+            let (meta, path) = entry.split_once('\t')?;
+            let mut fields = meta.split_whitespace();
+            let (mode, kind, sha, size) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
+            let small = size.parse::<u64>().is_ok_and(|n| n <= MAX_BYTES);
+            (kind == "blob" && mode != "120000" && small && is_code(path) && !crate::artifacts::ignored(path, ignore))
+                .then(|| (path.to_owned(), sha.to_owned()))
         })
-        .collect()
+        .collect();
+    if wanted.is_empty() {
+        return vec![];
+    }
+    let input: String = wanted.iter().map(|(_, sha)| format!("{sha}\n")).collect();
+    let Some(bytes) = cat_blobs(ctx, input) else { return vec![] };
+    let mut pos = 0;
+    let mut texts = vec![];
+    for (path, _) in &wanted {
+        let Some(nl) = bytes.get(pos..).and_then(|rest| rest.iter().position(|b| *b == b'\n')) else { break };
+        let header = String::from_utf8_lossy(&bytes[pos..pos + nl]);
+        let Some(size) = header.rsplit(' ').next().and_then(|n| n.parse::<usize>().ok()) else { break };
+        let start = pos + nl + 1;
+        let Some(body) = bytes.get(start..start + size) else { break };
+        if let Ok(text) = std::str::from_utf8(body) {
+            texts.push((path.clone(), text.to_owned()));
+        }
+        pos = start + size + 1;
+    }
+    texts
+}
+
+/// `git cat-file --batch` over `input` (one object id per line): its raw stdout, None when git fails.
+fn cat_blobs(ctx: &Ctx, input: String) -> Option<Vec<u8>> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("git")
+        .args(["cat-file", "--batch"])
+        .current_dir(&ctx.root)
+        .env_clear()
+        .envs(ctx.env.vars())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdin = child.stdin.take()?;
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let out = child.wait_with_output().ok()?;
+    let _ = writer.join();
+    out.status.success().then_some(out.stdout)
 }
 
 /// Build the graph of HEAD's tracked code (minus `[knowledge] ignore`), write .sdlc/graph.json and retire the old one.

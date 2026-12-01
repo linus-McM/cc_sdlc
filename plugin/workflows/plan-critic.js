@@ -1,10 +1,10 @@
 export const meta = {
   "name": "plan-critic",
-  "description": "Build stage: attack a draft plan.md from four lenses (blast radius, test-first, ordering, coverage of the spec), then have a skeptic try to refute each finding",
+  "description": "Build stage: attack a draft plan.md from four lenses (blast radius, test-first, ordering, coverage of the spec), then one skeptic per lens tries to refute its findings",
   "whenToUse": "After filling plan.md and before `sdlc build check`, to interrogate the plan. args: {slug}",
   "phases": [
     {"title": "Critique", "detail": "one critic per lens"},
-    {"title": "Verify", "detail": "a skeptic per finding; refuted findings are dropped", "model": "sonnet"}
+    {"title": "Verify", "detail": "one skeptic per lens checks all its findings; refuted findings are dropped", "model": "sonnet"}
   ]
 }
 
@@ -28,7 +28,6 @@ const ISSUES = {
   properties: {
     issues: {
       type: 'array',
-      maxItems: 6,
       items: {
         type: 'object',
         properties: {
@@ -43,14 +42,15 @@ const ISSUES = {
   },
   required: ['issues'],
 }
-// a skeptic checks one issue: no pack, only the plan and the files the issue's evidence names
-const NARROW = `Check one critique of sdlc/${slug}/plan.md: read plan.md, the spec.md requirement it cites (if any) and only the files its evidence names. ` +
+// one skeptic per lens checks that lens's issues: no pack, only the plan and the files the issues' evidence names
+const NARROW = `Check critiques of sdlc/${slug}/plan.md: read plan.md, the spec.md requirements they cite (if any) and only the files their evidence names. ` +
   'Read-only: never edit, write or commit a file. ' +
   'Return only the JSON the schema asks for; never paste file or pack contents.'
 
+// the numbers (from 1) of the issues the skeptic refuted
 const VERDICT = {
   type: 'object',
-  properties: { refuted: { type: 'boolean' }, why: { type: 'string' } },
+  properties: { refuted: { type: 'array', items: { type: 'integer' } }, why: { type: 'string' } },
   required: ['refuted', 'why'],
 }
 
@@ -64,9 +64,17 @@ const LENSES = [
 const results = await pipeline(
   LENSES,
   (lens) => agent(`${GROUND}\n\nLens: ${lens.key}. ${lens.ask} Give the concrete plan.md edit for each issue.`, { label: `critic:${lens.key}`, phase: 'Critique', schema: ISSUES }),
-  (found, lens) => parallel((found ? found.issues.slice(0, 6) : []).map((issue, i) => () =>
-    agent(`${NARROW}\n\nTry to refute this plan critique; default to refuted=true when the code and the plan do not support it.\n${JSON.stringify(issue, null, 2)}`, { label: `verify:${lens.key}#${i + 1}`, phase: 'Verify', schema: VERDICT, effort: 'low', model: 'sonnet' })
-      .then((v) => (v && !v.refuted ? { lens: lens.key, ...issue } : null)))),
+  (found, lens) => {
+    const issues = (found && found.issues) || []
+    if (!issues.length) return []
+    const numbered = JSON.stringify(issues.map((issue, i) => ({ n: i + 1, ...issue })), null, 2)
+    return agent(`${NARROW}\n\nTry to refute each of these ${lens.key} critiques; list in refuted the number of every one the code and the plan do not support.\n${numbered}`, { label: `verify:${lens.key}`, phase: 'Verify', schema: VERDICT, effort: 'low', model: 'sonnet' })
+      .then((v) => {
+        if (!v) log(`no skeptic verdict for ${lens.key}: its ${issues.length} issue(s) are kept unverified`)
+        const refuted = new Set((v && v.refuted) || [])
+        return issues.filter((_, i) => !refuted.has(i + 1)).map((issue) => ({ lens: lens.key, ...issue }))
+      })
+  },
 )
 const confirmed = results.filter(Boolean).flat().filter(Boolean)
 log(`${confirmed.length} confirmed plan issue(s)`)
