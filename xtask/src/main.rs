@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use xtask::{EVENTS, Report, Runner, Runtime, bench, parity, repo_root, slower, table, walk};
+use xtask::{EVENTS, LINE_EVENTS, Report, Runner, Runtime, SH_FLOOR, bench, over_target, parity, repo_root, slower, table, walk};
 
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
@@ -18,12 +18,16 @@ fn release_bin() -> PathBuf {
     xtask::release_bin(&repo_root())
 }
 
-/// Time each hook event of `--bin` (default the release build) and compare it with `--baseline`.
+/// Time each hook event of `--bin` (default the release build), bare and through the hooks.json line (`line:<event>`), and
+/// compare it with `--baseline`; the line's pre-edit median, less the `sh -c` floor, must stay under `LINE_TARGET_MS`.
 fn bench_hooks(args: &[String]) -> Result<bool, String> {
     let runs = flag(args, "--runs").map_or(Ok(50), |r| r.parse().map_err(|e| format!("--runs: {e}")))?;
-    let runner = Runner::Bin(flag(args, "--bin").map_or_else(release_bin, PathBuf::from));
+    let bin = flag(args, "--bin").map_or_else(release_bin, PathBuf::from);
     let dir = scratch().map_err(|e| e.to_string())?;
-    let report = bench(&runner, runs, EVENTS, &dir).map_err(|e| e.to_string())?;
+    let mut report = bench(&Runner::Bin(bin.clone()), runs, EVENTS, &dir.join("bin")).map_err(|e| e.to_string())?;
+    let line = Runner::line(&bin, &dir).map_err(|e| e.to_string())?;
+    report.merge(&bench(&line, runs, LINE_EVENTS, &dir.join("line")).map_err(|e| e.to_string())?);
+    report.merge(&bench(&Runner::Shell("exec true".into()), runs, &[SH_FLOOR], &dir.join("floor")).map_err(|e| e.to_string())?);
     let _ = std::fs::remove_dir_all(&dir);
     if let Some(out) = flag(args, "--out") {
         std::fs::write(&out, format!("{:#}\n", report.to_json())).map_err(|e| format!("{out}: {e}"))?;
@@ -36,7 +40,8 @@ fn bench_hooks(args: &[String]) -> Result<bool, String> {
         None => None,
     };
     print!("{}", table(baseline.as_ref(), &report));
-    let worse = baseline.map(|b| slower(&b, &report)).unwrap_or_default();
+    let mut worse = baseline.map(|b| slower(&b, &report)).unwrap_or_default();
+    worse.extend(over_target(&report));
     for line in &worse {
         eprintln!("slower than the baseline: {line}");
     }

@@ -1,4 +1,4 @@
-//! Dev and CI tasks: `bench-hooks` times each hook event of a binary on a fixture repo, `parity` walks two binaries through
+//! Dev and CI tasks: `bench-hooks` times each hook event of a binary on a fixture repo, bare and through the hooks.json line, `parity` walks two binaries through
 //! every stage and diffs their verdicts, `bump` and `gen-launcher` keep the version and the launcher line in step.
 
 use serde_json::{Value, json};
@@ -96,6 +96,16 @@ pub fn payload(root: &Path, event: &str) -> Value {
     }
 }
 
+/// The tool-use events hooks.json starts through the launcher line (post-commit is a git hook, not a hooks.json entry).
+pub const LINE_EVENTS: &[&str] = &["pre-edit", "pre-bash", "post-edit", "post-bash"];
+
+/// The median the hooks.json pre-edit line should stay under, in milliseconds, net of [`SH_FLOOR`].
+pub const LINE_TARGET_MS: f64 = 4.0;
+
+/// The report key for `sh -c 'exec true'`: what any hooks.json line costs before it runs anything (about 4 ms where
+/// `sh` is bash, as on macOS).
+pub const SH_FLOOR: &str = "sh-floor";
+
 /// How each event is started.
 #[derive(Debug, Clone)]
 pub enum Runner {
@@ -103,26 +113,54 @@ pub enum Runner {
     Bin(PathBuf),
     /// A shell line with `{event}` substituted (tests).
     Shell(String),
+    /// The hooks.json command line (`sdlc::launcher::hook`) with CLAUDE_PLUGIN_ROOT at `plugin`, whose bin/sdlc is the
+    /// binary under test; reported as `line:<event>`.
+    Line { plugin: PathBuf },
 }
 
 impl Runner {
-    fn line(&self, event: &str) -> io::Result<String> {
+    /// A line runner for `bin`: a plugin dir under `scratch` whose bin/sdlc links to it.
+    pub fn line(bin: &Path, scratch: &Path) -> io::Result<Self> {
+        let plugin = scratch.join("line-plugin");
+        fs::create_dir_all(plugin.join("bin"))?;
+        let link = plugin.join("bin/sdlc");
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(fs::canonicalize(bin)?, &link)?;
+        Ok(Runner::Line { plugin })
+    }
+
+    fn command(&self, event: &str) -> String {
         match self {
-            Runner::Shell(line) => Ok(line.replace("{event}", event)),
-            Runner::Bin(bin) => Ok(format!("'{}' hook {event}", bin.display())),
+            Runner::Shell(line) => line.replace("{event}", event),
+            Runner::Bin(bin) => format!("'{}' hook {event}", bin.display()),
+            Runner::Line { .. } => sdlc::launcher::hook(env!("CARGO_PKG_VERSION"), event),
+        }
+    }
+
+    fn plugin_root(&self) -> PathBuf {
+        match self {
+            Runner::Line { plugin } => plugin.clone(),
+            _ => repo_root().join("plugin"),
+        }
+    }
+
+    fn key(&self, event: &str) -> String {
+        match self {
+            Runner::Line { .. } => format!("line:{event}"),
+            _ => event.to_owned(),
         }
     }
 }
 
 /// Wall time of one run in milliseconds; the event must exit 0.
 fn time_once(runner: &Runner, root: &Path, event: &str) -> io::Result<f64> {
-    let line = runner.line(event)?;
+    let line = runner.command(event);
     let input = payload(root, event).to_string();
     let start = Instant::now();
     let mut child = Command::new("sh")
         .args(["-c", &line])
         .current_dir(root)
-        .env("CLAUDE_PLUGIN_ROOT", repo_root().join("plugin"))
+        .env("CLAUDE_PLUGIN_ROOT", runner.plugin_root())
         .env("CLAUDE_PROJECT_DIR", root)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -162,6 +200,19 @@ impl Report {
         let medians = v["median_ms"].as_object()?.iter().map(|(k, v)| Some((k.clone(), v.as_f64()?))).collect::<Option<_>>()?;
         Some(Self { runs: v["runs"].as_u64()? as usize, medians })
     }
+
+    /// Add `other`'s medians (e.g. the `line:` ones) to this report.
+    pub fn merge(&mut self, other: &Report) {
+        self.medians.extend(other.medians.iter().map(|(k, v)| (k.clone(), *v)));
+    }
+}
+
+/// `line:pre-edit` when its median, less the shell's own start-up ([`SH_FLOOR`], when measured), is at or over
+/// [`LINE_TARGET_MS`].
+pub fn over_target(report: &Report) -> Option<String> {
+    let floor = report.medians.get(SH_FLOOR).copied().unwrap_or(0.0);
+    let ms = *report.medians.get("line:pre-edit")?;
+    (ms - floor >= LINE_TARGET_MS).then(|| format!("line:pre-edit: {ms:.1} ms ({:.1} ms over the sh floor), target < {LINE_TARGET_MS:.1} ms", ms - floor))
 }
 
 pub fn bench(runner: &Runner, runs: usize, events: &[&str], scratch: &Path) -> io::Result<Report> {
@@ -176,7 +227,7 @@ pub fn bench(runner: &Runner, runs: usize, events: &[&str], scratch: &Path) -> i
             }
             samples.push(time_once(runner, &root, event)?);
         }
-        medians.insert((*event).to_owned(), median(&mut samples));
+        medians.insert(runner.key(event), median(&mut samples));
     }
     Ok(Report { runs, medians })
 }

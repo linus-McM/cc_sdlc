@@ -54,7 +54,8 @@
 
 ### Performance
 
-- **Faster tool hooks.** The PreToolUse and PostToolUse lines in hooks.json no longer run `sdlc --version` or `uname` on every Edit and Bash call; they only exec the installed `bin/sdlc` and skip the hook while it is missing. Session start still installs, verifies and updates the binary for the plugin's version.
+- **Faster tool hooks.** The PreToolUse and PostToolUse lines in hooks.json no longer run `sdlc --version` or `uname` on every Edit and Bash call; they only exec the installed `bin/sdlc` and skip the hook while it is missing. Session start still installs, verifies and updates the binary for the plugin's version. On macOS the pre-edit line went from 11.5 ms to 5.0 ms median, of which 4.0 ms is `sh` itself.
+- **`xtask bench-hooks` times the hooks.json line.** It reports each tool event through the generated line as `line:<event>` beside the bare binary, plus `sh-floor` (`sh -c 'exec true'`), and fails when `line:pre-edit` less that floor reaches 4 ms.
 
 ## 1.2.0
 

@@ -74,3 +74,28 @@ fn graph_build_within_post_commit_budget() {
     let graph = std::fs::read_to_string(fixture.join(".sdlc/graph.json")).expect("the refresh built the graph");
     assert!(graph.contains("src_app_core_run"), "the graph names the fixture's code");
 }
+
+/// The line runner times the exact hooks.json command through `sh -c`, with CLAUDE_PLUGIN_ROOT at a plugin dir whose
+/// bin/sdlc is the binary under test; its medians are reported as `line:<event>` beside the bare binary's.
+#[test]
+fn line_runner_times_the_hooks_json_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = dir.path().join("fake-sdlc");
+    std::fs::write(&fake, "#!/bin/sh\n[ \"$1 $2\" = \"hook pre-edit\" ] || exit 3\ncat >/dev/null\n").unwrap();
+    std::process::Command::new("chmod").args(["755", fake.to_str().unwrap()]).status().unwrap();
+    let runner = Runner::line(&fake, &dir.path().join("scratch")).unwrap();
+    let report = bench(&runner, 5, &["pre-edit"], &dir.path().join("scratch")).unwrap();
+    assert_eq!(report.medians.keys().collect::<Vec<_>>(), ["line:pre-edit"]);
+    let mut both = Report { runs: 5, medians: [("pre-edit".to_owned(), 3.0)].into() };
+    both.merge(&report);
+    assert_eq!(both.medians.len(), 2);
+    let fast = Report { runs: 5, medians: [("line:pre-edit".to_owned(), 3.9)].into() };
+    assert_eq!(xtask::over_target(&fast), None);
+    let slow = Report { runs: 5, medians: [("line:pre-edit".to_owned(), 4.2)].into() };
+    assert_eq!(xtask::over_target(&slow).as_deref(), Some("line:pre-edit: 4.2 ms (4.2 ms over the sh floor), target < 4.0 ms"));
+    // A host whose `sh -c` alone takes 4 ms (bash as sh on macOS) is judged on what the line adds to that floor.
+    let floored = Report { runs: 5, medians: [("line:pre-edit".to_owned(), 5.0), (xtask::SH_FLOOR.to_owned(), 4.1)].into() };
+    assert_eq!(xtask::over_target(&floored), None);
+    let floor = bench(&Runner::Shell("exec true".into()), 3, &[xtask::SH_FLOOR], &dir.path().join("floor")).unwrap();
+    assert!(floor.medians[xtask::SH_FLOOR] > 0.0);
+}
