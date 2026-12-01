@@ -383,6 +383,29 @@ fn budget_ladder_reports_every_rung() {
     assert_eq!(pack(&repo, "plan", None)["steps"].as_array().unwrap().last().unwrap()["rung"], "seeds");
 }
 
+/// Repomix runs at most twice per pack (full, then compressed): the seeds-only rung is cut from the compressed run in Rust,
+/// using its per-file token counts, and the pack holds exactly the seeds.
+#[test]
+fn seeds_rung_is_cut_from_the_compressed_run() {
+    let (repo, tools) = on();
+    ready(&repo);
+    let v = pack(&repo, "plan", Some(5));
+    let calls = repomix_calls(&tools);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls.iter().all(|c| c.contains("--top-files-len 3")), "{calls:?}");
+    assert_eq!(
+        v["steps"],
+        json!([
+            {"rung": "full", "tokens": 28, "dropped": []},
+            {"rung": "compress", "tokens": 14, "dropped": []},
+            {"rung": "seeds", "tokens": 3, "dropped": ["src/app/core.py", "src/web/views.py"]},
+        ])
+    );
+    assert!(v["tokens"] == 3 && v["over_budget"] == false, "{v}");
+    let xml = std::fs::read_to_string(v["path"].as_str().unwrap()).unwrap();
+    assert!(xml.contains(r#"<file path="src/web/api.py">"#) && !xml.contains("core.py") && !xml.contains("views.py"), "{xml}");
+}
+
 #[test]
 fn cli_knowledge_pack_row() {
     let (repo, _) = on();

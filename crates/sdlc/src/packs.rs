@@ -58,6 +58,8 @@ static LINE_SUFFIX: LazyLock<Regex> = LazyLock::new(|| re(r":\d+(-\d+)?$"));
 static SUSPICIOUS: LazyLock<Regex> = LazyLock::new(|| re(r"suspicious file\(s\) detected"));
 static LISTED: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*\d+\.\s+(\S.*?)\s*$"));
 static TOTAL: LazyLock<Regex> = LazyLock::new(|| re(r"Total Tokens:\s*([\d,]+)"));
+/// A `--top-files-len` line: `1.  src/a.py (1,234 tokens, 5,678 chars, 12.3%)`.
+static FILE_TOKENS: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\s*\d+\.\s+(\S.*?) \(([\d,]+) tokens"));
 static PACKED: LazyLock<Regex> = LazyLock::new(|| re(r#"<file path="([^"]+)">"#));
 
 /// Tracked paths, NUL-separated so git never quotes unusual names.
@@ -484,13 +486,22 @@ fn verdict_of(manifest: &Value) -> Verdict {
     v
 }
 
-/// Step down the ladder, recording every rung tried with its tokens and dropped files; seeds are never dropped.
+/// Step down the ladder, recording every rung tried with its tokens and dropped files; seeds are never dropped. A rung
+/// that only drops files from the run before it (same compression) is cut from that run's pack in Rust, by its per-file
+/// token counts, so Repomix runs at most once per compression setting.
 fn ladder(ctx: &Ctx, admitted: &[String], seed_set: &BTreeSet<&String>, budget: i64, out: &Path) -> Res<(Vec<String>, Vec<Value>)> {
     let mut steps = vec![];
     let mut files = admitted.to_vec();
+    let mut last: Option<(bool, Packed)> = None;
     for (rung, compress, seeds_only) in LADDER {
         files = if *seeds_only { admitted.iter().filter(|f| seed_set.contains(f)).cloned().collect() } else { admitted.to_vec() };
-        let tokens = run_repomix(ctx, &files, out, *compress)?;
+        let cut = last.as_ref().filter(|(c, _)| c == compress).and_then(|(_, run)| cut_pack(run, &files, out).transpose()).transpose()?;
+        let run = match cut {
+            Some(run) => run,
+            None => run_repomix(ctx, &files, out, *compress)?,
+        };
+        let tokens = run.total;
+        last = Some((*compress, run));
         let kept: BTreeSet<&String> = files.iter().collect();
         let dropped: Vec<&String> = admitted.iter().filter(|f| !kept.contains(f)).collect::<BTreeSet<_>>().into_iter().collect();
         steps.push(json!({"rung": rung, "tokens": tokens, "dropped": dropped}));
@@ -505,15 +516,66 @@ fn config_path(ctx: &Ctx) -> PathBuf {
     ctx.templates().join("knowledge").join("repomix.config.json")
 }
 
-/// Pack `files` into `out` with the plugin's config (secret check forced on); the token count, or a refusal.
+/// One pack written: the files it holds, its total tokens and each file's (as far as Repomix listed them).
+struct Packed {
+    files: Vec<String>,
+    total: i64,
+    per_file: BTreeMap<String, i64>,
+}
+
+fn count(text: &str) -> Option<i64> {
+    text.replace(',', "").parse().ok()
+}
+
+/// `xml` without the `<file path=...>...</file>` blocks of files not in `keep`; None when a block has no end. File
+/// contents are escaped (the config sets `parsableStyle`), so a literal `</file>` only ever closes a block.
+fn without_blocks(xml: &str, keep: &BTreeSet<&String>) -> Option<String> {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(m) = PACKED.captures(rest) {
+        let whole = m.get(0).expect("whole match");
+        let path = unescape(&m[1]);
+        out.push_str(&rest[..whole.start()]);
+        let end = whole.start() + rest[whole.start()..].find("</file>")? + "</file>".len();
+        if keep.contains(&path) {
+            out.push_str(&rest[whole.start()..end]);
+            rest = &rest[end..];
+        } else {
+            rest = rest[end..].strip_prefix('\n').unwrap_or(&rest[end..]);
+        }
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// The pack at `out` cut down to `keep` (a subset of what it holds), its tokens the total less the dropped files'. None
+/// when a file's count is unknown or the cut pack does not hold exactly `keep`: the caller runs Repomix instead.
+fn cut_pack(run: &Packed, keep: &[String], out: &Path) -> Res<Option<Packed>> {
+    let kept: BTreeSet<&String> = keep.iter().collect();
+    if run.files.iter().any(|f| !run.per_file.contains_key(f)) || keep.iter().any(|f| !run.files.contains(f)) {
+        return Ok(None);
+    }
+    let xml = std::fs::read_to_string(out).or_else(|e| fail(format!("cannot read {}: {e}", out.display())))?;
+    let Some(cut) = without_blocks(&xml, &kept) else { return Ok(None) };
+    if scan_output("", keep, &cut).is_err() {
+        return Ok(None);
+    }
+    project::write_text(out, &cut)?;
+    let total = run.total - run.files.iter().filter(|f| !kept.contains(f)).map(|f| run.per_file[f]).sum::<i64>();
+    let per_file = run.per_file.iter().filter(|(f, _)| kept.contains(f)).map(|(f, t)| (f.clone(), *t)).collect();
+    Ok(Some(Packed { files: keep.to_vec(), total, per_file }))
+}
+
+/// Pack `files` into `out` with the plugin's config (secret check forced on); the token counts, or a refusal.
 /// An empty selection writes an empty pack: repomix given no paths would pack the whole repository.
-fn run_repomix(ctx: &Ctx, files: &[String], out: &Path, compress: bool) -> Res<i64> {
+fn run_repomix(ctx: &Ctx, files: &[String], out: &Path, compress: bool) -> Res<Packed> {
     if files.is_empty() {
         project::write_text(out, "<files>\n</files>\n")?;
-        return Ok(0);
+        return Ok(Packed { files: vec![], total: 0, per_file: BTreeMap::new() });
     }
     let (config, output) = (config_path(ctx).to_string_lossy().into_owned(), out.to_string_lossy().into_owned());
-    let mut argv = vec!["repomix", "--stdin", "--config", config.as_str(), "--style", "xml", "--output", output.as_str()];
+    let top = files.len().to_string();
+    let mut argv = vec!["repomix", "--stdin", "--config", config.as_str(), "--style", "xml", "--output", output.as_str(), "--top-files-len", top.as_str()];
     if compress {
         argv.push("--compress");
     }
@@ -524,7 +586,11 @@ fn run_repomix(ctx: &Ctx, files: &[String], out: &Path, compress: bool) -> Res<i
         return fail_with(format!("repomix exited {}; no pack written", result.code), json!({"stderr": err}));
     }
     scan_output(&result.stdout, files, &std::fs::read_to_string(out).unwrap_or_default())?;
-    Ok(TOTAL.captures(&result.stdout).and_then(|m| m[1].replace(',', "").parse().ok()).unwrap_or(0))
+    let total = TOTAL.captures(&result.stdout).and_then(|m| count(&m[1])).unwrap_or(0);
+    let wanted: BTreeSet<&String> = files.iter().collect();
+    let per_file =
+        FILE_TOKENS.captures_iter(&result.stdout).filter_map(|c| Some((c[1].to_owned(), count(&c[2])?))).filter(|(f, _)| wanted.contains(f)).collect();
+    Ok(Packed { files: files.to_vec(), total, per_file })
 }
 
 /// Files Repomix's secret check flagged, read from its Security Check block only (the top-files list looks alike).
