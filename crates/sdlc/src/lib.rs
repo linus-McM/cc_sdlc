@@ -21,5 +21,6 @@ pub mod project;
 pub mod pyjson;
 pub mod secrets;
 pub mod stages;
+pub mod step;
 pub mod testing;
 pub mod workflows;

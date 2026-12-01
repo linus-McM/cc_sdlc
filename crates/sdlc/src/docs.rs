@@ -2,6 +2,7 @@
 //! authors a document, and no stage waits for one (`check` only reports).
 
 use crate::project::{self, Ctx, Opts, Res, Verdict, fail, fail_with, verdict};
+use crate::step::{Presence, Step, Stop, ran};
 use crate::{drafts, pyjson};
 use regex::Regex;
 use regex::bytes::Regex as BytesRegex;
@@ -363,11 +364,10 @@ pub fn documents(ctx: &Ctx, owner: &Path) -> Res<Vec<String>> {
         .collect())
 }
 
-// --- the `archify` bootstrap step, called from knowledge::STEPS ---
+// --- the `archify` bootstrap step, called from knowledge::bootstrap::STEPS ---
 
 /// The installed version as the step's detail (no subprocess); Skipped when docs are off or Node is unusable.
-pub fn archify_present(ctx: &Ctx, _: &Value) -> crate::knowledge::Step<crate::knowledge::Presence> {
-    use crate::knowledge::{Presence, Stop};
+pub fn archify_present(ctx: &Ctx, _: &Value) -> Step<Presence> {
     if !enabled(ctx)? {
         return Err(Stop::Skipped("docs disabled".into()));
     }
@@ -381,8 +381,7 @@ pub fn archify_present(ctx: &Ctx, _: &Value) -> crate::knowledge::Step<crate::kn
 }
 
 /// Third-party npm code runs only when the project opted in ([knowledge] auto_install); otherwise the command is reported.
-pub fn install_archify(ctx: &Ctx, conf: &Value) -> crate::knowledge::Step<String> {
-    use crate::knowledge::{Stop, ran};
+pub fn install_archify(ctx: &Ctx, conf: &Value) -> Step<String> {
     if !project::truthy(conf.get("auto_install")) {
         return Err(Stop::Skipped(format!(
             "Archify skill missing; install it with `{}`, or set [knowledge] auto_install = true and rerun `sdlc knowledge bootstrap`",

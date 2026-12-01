@@ -3,8 +3,8 @@
 //! project from its primary checkout. Every call is a subprocess and nothing here is a gate: a missing or failed step is
 //! reported and the stage goes on.
 
-use crate::knowledge::{Presence, Step, Stop};
 use crate::project::{self, Ctx, Opts, Res};
+use crate::step::{Presence, Step, Stop};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -371,7 +371,7 @@ pub fn install_setup(ctx: &Ctx, _: &Value) -> Step<String> {
     ]
     .map(str::to_owned);
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    crate::knowledge::ran(ctx, &argv, || {
+    crate::step::ran(ctx, &argv, || {
         forget(&bin);
         hook_mode(ctx).is_some()
     })?;
@@ -419,7 +419,7 @@ pub fn track_present(ctx: &Ctx, _: &Value) -> Step<Presence> {
 pub fn install_track(ctx: &Ctx, _: &Value) -> Step<String> {
     let bin = need_binary(ctx)?;
     let root = primary_root(ctx).to_string_lossy().into_owned();
-    crate::knowledge::ran(ctx, &[&bin.to_string_lossy(), "track", &root], || {
+    crate::step::ran(ctx, &[&bin.to_string_lossy(), "track", &root], || {
         forget(&bin);
         tracked(ctx, &bin)
     })?;

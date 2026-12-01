@@ -8,6 +8,7 @@
 use crate::artifacts as a;
 use crate::build::{is_sdlc_owned, planned_files};
 use crate::project::{self, Ctx, Opts, Res, Verdict, fail, fail_with, verdict};
+use crate::step::{Presence, Step, Stop, ran};
 use crate::{deploy, graph, knowledge, pyjson, secrets};
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -267,19 +268,19 @@ fn missing_repomix(ctx: &Ctx) -> Option<String> {
 }
 
 /// The knowledge bootstrap's `repomix` step.
-pub fn repomix_present(ctx: &Ctx, _: &Value) -> knowledge::Step<knowledge::Presence> {
+pub fn repomix_present(ctx: &Ctx, _: &Value) -> Step<Presence> {
     if ctx.env.off("SDLC_PACKS") {
-        return Err(knowledge::Stop::Skipped("packs disabled (SDLC_PACKS=off)".into()));
+        return Err(Stop::Skipped("packs disabled (SDLC_PACKS=off)".into()));
     }
-    Ok(if repomix_on_path(ctx) { knowledge::Presence::Yes(None) } else { knowledge::Presence::No })
+    Ok(if repomix_on_path(ctx) { Presence::Yes(None) } else { Presence::No })
 }
 
-pub fn install_repomix(ctx: &Ctx, _: &Value) -> knowledge::Step<String> {
-    knowledge::ran(ctx, REPOMIX_INSTALL, || repomix_on_path(ctx))
+pub fn install_repomix(ctx: &Ctx, _: &Value) -> Step<String> {
+    ran(ctx, REPOMIX_INSTALL, || repomix_on_path(ctx))
 }
 
-pub fn update_repomix(ctx: &Ctx, _: &Value) -> knowledge::Step<String> {
-    knowledge::ran(ctx, &["npm", "update", "-g", "repomix"], || repomix_on_path(ctx))
+pub fn update_repomix(ctx: &Ctx, _: &Value) -> Step<String> {
+    ran(ctx, &["npm", "update", "-g", "repomix"], || repomix_on_path(ctx))
 }
 
 /// Paths whose change never makes the graph stale: `knowledge::exempt_paths` plus [knowledge] ignore.
