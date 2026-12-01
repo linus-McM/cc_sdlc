@@ -88,7 +88,7 @@ Each stage ships one read-only [Workflow](https://code.claude.com/docs/en/workfl
 | Plan | `sdlc:intent-scout` `{slug, title}` | four scouts (systems, users, constraints, prior art) → draft | intent.md section drafts, interview questions |
 | Design | `sdlc:design-panel` `{slug}` | three designs + four concern lenses → two judges → synthesis | spec.md section drafts, concerns with mitigations, rejected options |
 | Build | `sdlc:plan-critic` `{slug}` | four critics (blast radius, test-first, ordering, coverage), no issue cap → one skeptic per lens | confirmed plan.md issues with the edit |
-| Test | `sdlc:review` `{slug, base}` | Bugs, Security, Compliance passes → two skeptics per finding | review.md markdown (one Compliance line per requirement) and counts |
+| Test | `sdlc:review` `{slug, base}` | Bugs, Security, Compliance passes → two skeptics per finding | findings JSON (passes, one requirement verdict each, counts) for `sdlc test review --from -` |
 | Deploy | `sdlc:release-readiness` `{slug, env}` | PR/CI, rollback scope, PR body, rollout ordering in parallel | blockers and warnings (advisory; `deploy check` is the gate) |
 | Maintain | `sdlc:diagnose` `{metric}` | lessons, deploys, CI, trend → two skeptics per hypothesis → SITREP | three-line SITREP and surviving hypotheses |
 

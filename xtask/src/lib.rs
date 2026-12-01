@@ -510,7 +510,7 @@ pub mod launcher {
     /// The sentence each stage command opens with.
     pub fn run_sentence(version: &str) -> String {
         format!(
-            "Run every `sdlc` call as `{BINARY} ...` from the project root (the SessionStart hook installs that binary; when it is missing, run `{} --version` once: it downloads this host's release binary, checks it against `bin/SHA256SUMS` and prints one refusal verdict when it cannot).",
+            "Run every `sdlc` call as `{BINARY} ...` from the project root (if that binary is missing, run `{} --version` once: it installs the checksummed release binary or prints one refusal verdict).",
             sdlc::launcher::command(version)
         )
     }
@@ -520,7 +520,7 @@ pub mod launcher {
         let hooks = root.join("plugin/hooks/hooks.json");
         std::fs::write(&hooks, format!("{:#}\n", hooks_json(&version))).map_err(|e| e.to_string())?;
         let mut written = vec![hooks];
-        let sentence = Regex::new(r"Run every `sdlc` call as `[^\n]*? from the project root(?: \(the SessionStart hook installs that binary;[^\n]*?\))?\.")
+        let sentence = Regex::new(r"Run every `sdlc` call as `[^\n]*? from the project root(?: \((?:the SessionStart hook installs that binary;|if that binary is missing,)[^\n]*?\))?\.")
             .expect("valid");
         let commands = root.join("plugin/commands");
         let mut files: Vec<PathBuf> =

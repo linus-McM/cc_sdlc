@@ -269,15 +269,14 @@ fn pack_aware_workflows() {
     assert!(!script("release-readiness").contains("pack"));
 }
 
+/// Since 1.3 the stage entry verdict builds the facts and the pack itself (`workflow.args`): no command runs either step.
 #[test]
-fn commands_run_the_pack_step() {
-    for stage in ["plan", "design", "build", "test", "maintain"] {
-        assert!(command(stage).contains("sdlc knowledge pack"), "{stage}");
+fn commands_leave_facts_and_pack_to_the_entry_verdict() {
+    for (stage, _) in workflows::CATALOG {
+        let text = command(stage);
+        assert!(!text.contains("sdlc knowledge pack") && !text.contains("sdlc knowledge facts"), "{stage}");
+        assert!(text.contains("workflow.args") && text.contains("`args.pack`"), "{stage}");
     }
-    let (plan, test) = (command("plan"), command("test"));
-    assert!(plan.find("sdlc knowledge pack plan").unwrap() < plan.find("sdlc plan accept").unwrap());
-    assert!(test.rfind("sdlc knowledge pack test").unwrap() < test.find("`sdlc test review` validates").unwrap());
-    assert!(!command("deploy").contains("knowledge pack"));
 }
 
 #[test]
@@ -398,13 +397,13 @@ fn prompts_route_code_questions_to_gortex() {
     }
 }
 
-/// Each stage fetches Gortex facts before its workflow step and passes them; each workflow reads them as data.
+/// Each stage passes the entry verdict's Gortex facts (`workflow.args.facts`) to its workflow; each workflow reads them as data.
 #[test]
 fn stages_pass_gortex_facts_to_their_workflows() {
     let plugin = common::plugin_dir();
     for (stage, name) in sdlc::workflows::CATALOG {
         let command = std::fs::read_to_string(plugin.join(format!("commands/{stage}.md"))).unwrap();
-        assert!(command.contains(&format!("sdlc knowledge facts {stage}")) && command.contains("`facts`"), "{stage}.md does not fetch and pass Gortex facts");
+        assert!(command.contains("args: workflow.args") && command.contains("`args.facts`"), "{stage}.md does not pass Gortex facts");
         let script = std::fs::read_to_string(plugin.join(format!("workflows/{name}.js"))).unwrap();
         assert!(script.contains("args.facts") && script.contains("FACTS_NOTE"), "{name}.js does not read args.facts");
     }
