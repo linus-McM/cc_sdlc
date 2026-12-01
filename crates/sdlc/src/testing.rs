@@ -101,7 +101,9 @@ pub fn run(ctx: &Ctx, feature: &Path) -> Res {
     }
     project::attempt(|| knowledge::publish(ctx, feature, "process:sdlc-test"));
     let brief: Vec<Value> = results.iter().map(|r| json!({"name": r["name"], "exit": r["exit"]})).collect();
-    let mut out = verdict(json!({"ok": true, "failed": [], "results": brief, "next": "write sdlc/<slug>/review.md against REVIEW.md, then `test review`"}));
+    let mut out = verdict(
+        json!({"ok": true, "failed": [], "results": brief, "next": "run the review (`workflow`, else the sdlc:reviewer agent inline) and pipe its findings JSON to `sdlc test review --from -`; pipe each built-in review to `sdlc test merge <skill> --from -`; then `sdlc test review`"}),
+    );
     if !deviations.is_empty() {
         out.insert("deviations".into(), Value::Object(deviations));
     }

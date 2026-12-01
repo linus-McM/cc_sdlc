@@ -129,6 +129,9 @@ fn test_run_writes_report() {
     let out = repo.run(&["test", "run"]);
     assert_eq!(out["ok"], true, "{out}");
     assert_eq!(out["results"], json!([{"name": "test", "exit": 0}, {"name": "lint", "exit": 0}]));
+    // review.md comes from the review workflow's findings JSON, never from hand-written lines.
+    let next = out["next"].as_str().unwrap();
+    assert!(next.contains("sdlc test review --from -") && !next.contains("write sdlc/"), "{next}");
     let report = repo.json("sdlc/feat/test-report.json");
     assert_eq!(report["passed"], true);
     assert_eq!(report["cycles"], 1);

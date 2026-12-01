@@ -100,3 +100,20 @@ fn maintain_watch_survives_a_malformed_deploy_json() {
     assert_eq!(out["ok"], true, "{out}");
     assert_eq!(out["slug"], "shipped", "{out}");
 }
+
+/// With the build workflow off, a passing `build check` builds no facts or pack: the args would only be thrown away.
+#[test]
+fn build_check_builds_no_args_when_the_plan_critic_is_off() {
+    let mut repo = Repo::new();
+    repo.gortex();
+    repo.accepted_spec();
+    assert_eq!(repo.run(&["knowledge", "bootstrap"])["ok"], true);
+    repo.run(&["build", "new"]);
+    repo.fill("sdlc/feat/plan.md", PLAN_BODY);
+    let facts = repo.path(".sdlc/facts/feat/build.json");
+    let _ = std::fs::remove_file(&facts);
+    let out = repo.run(&["build", "check"]);
+    assert_eq!(out["ok"], true, "{out}");
+    assert!(out.get("workflow").is_none(), "{out}");
+    assert!(!facts.exists(), "build check wrote facts for a workflow that does not run");
+}

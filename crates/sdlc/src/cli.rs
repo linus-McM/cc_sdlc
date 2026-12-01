@@ -317,10 +317,11 @@ pub fn workflow_args(ctx: &Ctx, stage: &str, slug: Option<&str>) -> Res<Verdict>
     Ok(args)
 }
 
-/// The stage's workflow gate as a verdict field, with `args`; None when the gate cannot be read.
-fn workflow_field(ctx: &Ctx, stage: &str, slug: Option<&str>) -> Option<Value> {
+/// The stage's workflow gate as a verdict field, with `args`; None when the gate cannot be read, or when `only_if_run` and
+/// the workflow does not run (so no facts or pack are built only to be dropped).
+fn workflow_field(ctx: &Ctx, stage: &str, slug: Option<&str>, only_if_run: bool) -> Option<Value> {
     let gate = project::attempt(|| workflows::gate(ctx, Some(stage)));
-    if gate["ok"] != true {
+    if gate["ok"] != true || (only_if_run && gate["run"] != true) {
         return None;
     }
     let args = workflow_args(ctx, stage, slug).unwrap_or_default();
@@ -336,7 +337,7 @@ fn entry_notes(ctx: &Ctx, ns: &Args, result: &mut Verdict) {
         result.insert("config_warnings".into(), json!(warnings));
     }
     let slug = entry_slug(ctx, stage, ns, result);
-    if let Some(workflow) = workflow_field(ctx, stage, slug.as_deref()) {
+    if let Some(workflow) = workflow_field(ctx, stage, slug.as_deref(), false) {
         result.insert("workflow".into(), workflow);
     }
     if let Some(ready) = gortex::readiness(ctx) {
@@ -394,7 +395,7 @@ pub fn main(argv: &[&str], ctx: &Ctx) -> Result<Verdict, clap::Error> {
     // The plan critic reads the filled plan: a passing `build check` carries the build workflow when it runs.
     if ok && (ns.stage.as_str(), action) == ("build", Some("check")) {
         let slug = result.get("slug").and_then(Value::as_str).map(str::to_owned);
-        if let Some(workflow) = workflow_field(ctx, "build", slug.as_deref()).filter(|w| w["run"] == true) {
+        if let Some(workflow) = workflow_field(ctx, "build", slug.as_deref(), true) {
             result.insert("workflow".into(), workflow);
         }
     }
